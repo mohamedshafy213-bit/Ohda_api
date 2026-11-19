@@ -492,6 +492,7 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Supplier>
     }
 }
 
+
 public class UntrackedItemConfiguration : IEntityTypeConfiguration<UntrackedItem>
 {
     public void Configure(EntityTypeBuilder<UntrackedItem> builder)
@@ -599,4 +600,43 @@ public class StockMovementConfiguration : IEntityTypeConfiguration<StockMovement
             .OnDelete(DeleteBehavior.Restrict);
     }
 }
+
+public class WorkshopServiceConfiguration : IEntityTypeConfiguration<WorkshopService>
+{
+    public void Configure(EntityTypeBuilder<WorkshopService> builder)
+    {
+        builder.HasKey(s => s.Id);
+        builder.HasIndex(s => s.BranchId);
+        builder.HasIndex(s => s.Category);
+
+        builder.Property(s => s.Name).IsRequired().HasMaxLength(200);
+        builder.Property(s => s.Category).IsRequired().HasMaxLength(100);
+        builder.Property(s => s.Price).HasPrecision(18, 2);
+        builder.Property(s => s.Description).HasMaxLength(500);
+
+        builder.HasMany(s => s.ConsumedProducts)
+            .WithOne(c => c.WorkshopService)
+            .HasForeignKey(c => c.WorkshopServiceId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class WorkshopServiceConsumptionConfiguration : IEntityTypeConfiguration<WorkshopServiceConsumption>
+{
+    public void Configure(EntityTypeBuilder<WorkshopServiceConsumption> builder)
+    {
+        builder.HasKey(c => c.Id);
+        builder.HasIndex(c => c.WorkshopServiceId);
+        builder.HasIndex(c => c.ProductId);
+
+        builder.Property(c => c.Quantity).HasPrecision(18, 2);
+        builder.Property(c => c.Notes).HasMaxLength(200);
+
+        builder.HasOne(c => c.Product)
+            .WithMany()
+            .HasForeignKey(c => c.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
 

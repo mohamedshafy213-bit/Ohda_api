@@ -307,6 +307,89 @@ public static class DatabaseSeeder
                 }
                 await context.SaveChangesAsync();
             }
+
+            // 7. Ensure Default Workshop Services (Price List)
+            var servicesExist = await context.WorkshopServices.IgnoreQueryFilters().AnyAsync(s => !s.IsDeleted && s.BranchId == branchId);
+            if (!servicesExist)
+            {
+                var oilProduct = await context.Products.FirstOrDefaultAsync(p => p.SKU == "OIL-SHL-5W40" && !p.IsDeleted);
+                var filterProduct = await context.Products.FirstOrDefaultAsync(p => p.SKU == "FLT-TOY-01" && !p.IsDeleted);
+
+                var sampleServices = new List<WorkshopService>
+                {
+                    new WorkshopService
+                    {
+                        Name = "تغيير زيت وفلتر (شامل المصنعية)",
+                        Category = "تغيير زيوت وسوائل",
+                        Price = 150m,
+                        EstimatedDurationMinutes = 25,
+                        Description = "تغيير زيت المحرك وفلتر الزيت وفحص سوائل السيارة بالكامل",
+                        BranchId = branchId,
+                        ConsumedProducts = (oilProduct != null && filterProduct != null) ? new List<WorkshopServiceConsumption>
+                        {
+                            new WorkshopServiceConsumption { ProductId = oilProduct.Id, Quantity = 1m, Notes = "جالون 4 لتر زيت شل", BranchId = branchId },
+                            new WorkshopServiceConsumption { ProductId = filterProduct.Id, Quantity = 1m, Notes = "فلتر زيت أصلي", BranchId = branchId }
+                        } : new List<WorkshopServiceConsumption>()
+                    },
+                    new WorkshopService
+                    {
+                        Name = "تغيير تيل فرامل أمامي",
+                        Category = "ميكانيكا",
+                        Price = 250m,
+                        EstimatedDurationMinutes = 40,
+                        Description = "فك وتنظيف الطنابير وتركيب تيل الفرامل الجديد وتجربة الفرامل",
+                        BranchId = branchId
+                    },
+                    new WorkshopService
+                    {
+                        Name = "فحص كمبيوتر وكشف أعطال كامل",
+                        Category = "كهرباء",
+                        Price = 350m,
+                        EstimatedDurationMinutes = 20,
+                        Description = "كشف أجهزة وكمبيوتر السيارة ومسح سجل الأعطال واختبار الحساسات",
+                        BranchId = branchId
+                    },
+                    new WorkshopService
+                    {
+                        Name = "شحن وتفريغ دورة تكييف (فريون R134a)",
+                        Category = "كهرباء",
+                        Price = 500m,
+                        EstimatedDurationMinutes = 45,
+                        Description = "اختبار تسريب الدورة، شفط رطوبة، وشحن فريون أمريكي مع زيت الكمبروسر",
+                        BranchId = branchId
+                    },
+                    new WorkshopService
+                    {
+                        Name = "غسيل سيارة فابريكة وتلميع داخلي وخارجي",
+                        Category = "غسيل وتلميع",
+                        Price = 350m,
+                        EstimatedDurationMinutes = 50,
+                        Description = "غسيل خارجي بالرغوة والواكس، تنظيف فرش بالبخار، وتلميع التابلوه والكاوتش",
+                        BranchId = branchId
+                    },
+                    new WorkshopService
+                    {
+                        Name = "تلميع فوانيس أمامية بالبخار والبوليمر",
+                        Category = "غسيل وتلميع",
+                        Price = 200m,
+                        EstimatedDurationMinutes = 30,
+                        Description = "إزالة الاصفرار والخدوش من الفوانيس وإعادة الشفافية بطبقة بوليمر نانو",
+                        BranchId = branchId
+                    },
+                    new WorkshopService
+                    {
+                        Name = "ضبط زوايا وترصيص 4 عجلات",
+                        Category = "ميكانيكا",
+                        Price = 300m,
+                        EstimatedDurationMinutes = 35,
+                        Description = "فحص العفشة، ترصيص ليزر، وضبط زوايا كمبيوتر 3D",
+                        BranchId = branchId
+                    }
+                };
+
+                await context.WorkshopServices.AddRangeAsync(sampleServices);
+                await context.SaveChangesAsync();
+            }
         }
         catch (Exception ex)
         {
