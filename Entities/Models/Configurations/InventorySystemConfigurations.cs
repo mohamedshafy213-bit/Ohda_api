@@ -735,5 +735,35 @@ public class JobCardPaymentConfiguration : IEntityTypeConfiguration<JobCardPayme
     }
 }
 
+public class ExpenseConfiguration : IEntityTypeConfiguration<Expense>
+{
+    public void Configure(EntityTypeBuilder<Expense> builder)
+    {
+        builder.HasKey(e => e.Id);
+        builder.HasIndex(e => e.BranchId);
+        builder.HasIndex(e => e.ExpenseType);
+        builder.HasIndex(e => e.ExpenseDate);
+
+        builder.Property(e => e.Amount).HasPrecision(18, 2);
+        builder.Property(e => e.PurchasedQuantity).HasPrecision(18, 2);
+        builder.Property(e => e.UnitCost).HasPrecision(18, 2);
+        builder.Property(e => e.SupplierName).HasMaxLength(150);
+        builder.Property(e => e.InvoiceNumber).HasMaxLength(100);
+        builder.Property(e => e.Notes).HasMaxLength(500);
+        builder.Property(e => e.ReceiptAttachmentPath).HasMaxLength(500);
+
+        builder.HasOne(e => e.Supplier)
+            .WithMany()
+            .HasForeignKey(e => e.SupplierId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(e => e.Product)
+            .WithMany()
+            .HasForeignKey(e => e.ProductId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+
 
 

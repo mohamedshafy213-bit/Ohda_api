@@ -89,5 +89,18 @@ public enum PaymentMethod
     Other = 5          // أخرى
 }
 
+public enum ExpenseType
+{
+    Water = 1,            // مياه
+    Electricity = 2,      // كهرباء
+    Rent = 3,             // إيجار الورشة
+    Internet = 4,         // إنترنت واتصالات
+    SupplierPurchase = 5, // مشتريات بضاعة وقطع غيار
+    Salaries = 6,         // رواتب عمال وموظفين
+    Maintenance = 7,      // صيانة معدات الورشة
+    Other = 8             // مصاريف ونثريات أخرى
+}
+
+
 
 
