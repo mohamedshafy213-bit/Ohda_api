@@ -41,6 +41,10 @@ public class RepositoryContext : DbContext
     public virtual DbSet<StockMovement> StockMovements { get; set; } = null!;
     public virtual DbSet<WorkshopService> WorkshopServices { get; set; } = null!;
     public virtual DbSet<WorkshopServiceConsumption> WorkshopServiceConsumptions { get; set; } = null!;
+    public virtual DbSet<JobCard> JobCards { get; set; } = null!;
+    public virtual DbSet<JobCardService> JobCardServices { get; set; } = null!;
+    public virtual DbSet<JobCardProduct> JobCardProducts { get; set; } = null!;
+    public virtual DbSet<JobCardPayment> JobCardPayments { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

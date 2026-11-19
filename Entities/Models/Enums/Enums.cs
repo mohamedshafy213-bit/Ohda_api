@@ -72,4 +72,22 @@ public enum ProductItemStatus
     InMaintenance = 4
 }
 
+public enum JobCardStatus
+{
+    Open = 1,      // قيد التنفيذ / مفتوح
+    Done = 2,      // تم الانتهاء من العمل
+    Paid = 3,      // مدفوع ومغلق
+    Cancelled = 4  // ملغي
+}
+
+public enum PaymentMethod
+{
+    Cash = 1,          // نقدي (كاش)
+    Card = 2,          // بطاقة بنكية (فيزا / ماستركارد)
+    InstaPay = 3,      // إنستاباي / محفظة إلكترونية
+    BankTransfer = 4,  // تحويل بنكي
+    Other = 5          // أخرى
+}
+
+
 

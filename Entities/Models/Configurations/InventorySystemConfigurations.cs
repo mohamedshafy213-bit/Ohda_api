@@ -639,4 +639,101 @@ public class WorkshopServiceConsumptionConfiguration : IEntityTypeConfiguration<
     }
 }
 
+public class JobCardConfiguration : IEntityTypeConfiguration<JobCard>
+{
+    public void Configure(EntityTypeBuilder<JobCard> builder)
+    {
+        builder.HasKey(j => j.Id);
+        builder.HasIndex(j => j.JobNumber).IsUnique();
+        builder.HasIndex(j => j.BranchId);
+        builder.HasIndex(j => j.Status);
+        builder.HasIndex(j => j.CarPlate);
+
+        builder.Property(j => j.JobNumber).IsRequired().HasMaxLength(50);
+        builder.Property(j => j.CustomerName).IsRequired().HasMaxLength(150);
+        builder.Property(j => j.CustomerPhone).HasMaxLength(50);
+        builder.Property(j => j.CarPlate).IsRequired().HasMaxLength(50);
+        builder.Property(j => j.CarModel).HasMaxLength(100);
+        builder.Property(j => j.SubTotal).HasPrecision(18, 2);
+        builder.Property(j => j.Discount).HasPrecision(18, 2);
+        builder.Property(j => j.Tax).HasPrecision(18, 2);
+        builder.Property(j => j.TotalAmount).HasPrecision(18, 2);
+        builder.Property(j => j.PaidAmount).HasPrecision(18, 2);
+        builder.Property(j => j.RemainingBalance).HasPrecision(18, 2);
+
+        builder.HasMany(j => j.Services)
+            .WithOne(s => s.JobCard)
+            .HasForeignKey(s => s.JobCardId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasMany(j => j.Products)
+            .WithOne(p => p.JobCard)
+            .HasForeignKey(p => p.JobCardId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasMany(j => j.Payments)
+            .WithOne(p => p.JobCard)
+            .HasForeignKey(p => p.JobCardId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class JobCardServiceConfiguration : IEntityTypeConfiguration<JobCardService>
+{
+    public void Configure(EntityTypeBuilder<JobCardService> builder)
+    {
+        builder.HasKey(s => s.Id);
+        builder.HasIndex(s => s.JobCardId);
+
+        builder.Property(s => s.ServiceName).IsRequired().HasMaxLength(200);
+        builder.Property(s => s.Category).HasMaxLength(100);
+        builder.Property(s => s.Price).HasPrecision(18, 2);
+        builder.Property(s => s.Notes).HasMaxLength(300);
+
+        builder.HasOne(s => s.WorkshopService)
+            .WithMany()
+            .HasForeignKey(s => s.WorkshopServiceId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class JobCardProductConfiguration : IEntityTypeConfiguration<JobCardProduct>
+{
+    public void Configure(EntityTypeBuilder<JobCardProduct> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.JobCardId);
+        builder.HasIndex(p => p.ProductId);
+
+        builder.Property(p => p.ProductName).IsRequired().HasMaxLength(200);
+        builder.Property(p => p.ProductSKU).HasMaxLength(100);
+        builder.Property(p => p.Unit).HasMaxLength(50);
+        builder.Property(p => p.Quantity).HasPrecision(18, 2);
+        builder.Property(p => p.UnitPrice).HasPrecision(18, 2);
+        builder.Property(p => p.CostPrice).HasPrecision(18, 2);
+        builder.Property(p => p.TotalPrice).HasPrecision(18, 2);
+        builder.Property(p => p.Notes).HasMaxLength(300);
+
+        builder.HasOne(p => p.Product)
+            .WithMany()
+            .HasForeignKey(p => p.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class JobCardPaymentConfiguration : IEntityTypeConfiguration<JobCardPayment>
+{
+    public void Configure(EntityTypeBuilder<JobCardPayment> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.JobCardId);
+        builder.HasIndex(p => p.PaymentDate);
+
+        builder.Property(p => p.Amount).HasPrecision(18, 2);
+        builder.Property(p => p.Reference).HasMaxLength(100);
+        builder.Property(p => p.Notes).HasMaxLength(300);
+    }
+}
+
+
 

@@ -1,0 +1,578 @@
+using Contracts.DTOs.JobCard;
+using Contracts.Responses;
+using Entities.Models.Databases;
+using Entities.Models.Enums;
+using Entities.Models.Tables;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Service_API.Controllers;
+
+[Authorize]
+[ApiController]
+[Route("api/[controller]")]
+public class JobCardController : ControllerBase
+{
+    private readonly RepositoryContext _context;
+
+    public JobCardController(RepositoryContext context)
+    {
+        _context = context;
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> GetAll([FromQuery] JobCardStatus? status = null)
+    {
+        var query = _context.JobCards
+            .Include(j => j.Services.Where(s => !s.IsDeleted))
+            .Include(j => j.Products.Where(p => !p.IsDeleted))
+            .Include(j => j.Payments.Where(p => !p.IsDeleted))
+            .Where(j => !j.IsDeleted);
+
+        if (status.HasValue)
+        {
+            query = query.Where(j => j.Status == status.Value);
+        }
+
+        var list = await query
+            .OrderByDescending(j => j.InsertDate)
+            .Select(j => MapToDto(j))
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب أوامر الشغل بنجاح",
+            Objects = list
+        });
+    }
+
+    [HttpGet("{id}")]
+    public async Task<IActionResult> GetById([FromRoute] int id)
+    {
+        var job = await _context.JobCards
+            .Include(j => j.Services.Where(s => !s.IsDeleted))
+            .Include(j => j.Products.Where(p => !p.IsDeleted))
+            .Include(j => j.Payments.Where(p => !p.IsDeleted))
+            .FirstOrDefaultAsync(j => j.Id == id && !j.IsDeleted);
+
+        if (job == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب بيانات أمر الشغل بنجاح",
+            SingleObject = MapToDto(job)
+        });
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] JobCardCreateDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان." });
+
+        var userName = User.Identity?.Name ?? "Admin";
+        long? userId = null;
+        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+
+        // Generate Job Number: JOB-YYMM-XXXX
+        var datePrefix = $"JOB-{DateTime.UtcNow:yyMM}";
+        var countThisMonth = await _context.JobCards.IgnoreQueryFilters().CountAsync(j => j.JobNumber.StartsWith(datePrefix));
+        var jobNumber = $"{datePrefix}-{(countThisMonth + 1):D4}";
+
+        var job = new JobCard
+        {
+            JobNumber = jobNumber,
+            CustomerName = dto.CustomerName.Trim(),
+            CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
+            CarPlate = dto.CarPlate.Trim(),
+            CarModel = dto.CarModel?.Trim() ?? "",
+            Odometer = dto.Odometer,
+            Notes = dto.Notes,
+            Status = JobCardStatus.Open,
+            Discount = dto.Discount,
+            Tax = dto.Tax,
+            UserId = userId,
+            UserName = userName,
+            InsertDate = DateTime.UtcNow
+        };
+
+        decimal subTotal = 0;
+
+        // 1. Add Services
+        if (dto.Services != null && dto.Services.Any())
+        {
+            foreach (var s in dto.Services.Where(x => !string.IsNullOrWhiteSpace(x.ServiceName)))
+            {
+                job.Services.Add(new JobCardService
+                {
+                    WorkshopServiceId = s.WorkshopServiceId,
+                    ServiceName = s.ServiceName.Trim(),
+                    Category = s.Category ?? "ميكانيكا",
+                    Price = s.Price,
+                    Notes = s.Notes,
+                    InsertDate = DateTime.UtcNow
+                });
+                subTotal += s.Price;
+            }
+        }
+
+        // 2. Add Products
+        if (dto.Products != null && dto.Products.Any())
+        {
+            var productIds = dto.Products.Select(p => p.ProductId).Distinct().ToList();
+            var productsDb = await _context.Products.Where(p => productIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id);
+
+            foreach (var p in dto.Products.Where(x => x.ProductId > 0 && x.Quantity > 0))
+            {
+                productsDb.TryGetValue(p.ProductId, out var prod);
+                var unitPrice = p.UnitPrice > 0 ? p.UnitPrice : (prod?.UnitPrice ?? 0);
+                var costPrice = prod?.PurchasePrice ?? 0;
+                var total = p.Quantity * unitPrice;
+
+                job.Products.Add(new JobCardProduct
+                {
+                    ProductId = p.ProductId,
+                    ProductName = prod?.Name ?? p.ProductName ?? "صنف",
+                    ProductSKU = prod?.SKU ?? "",
+                    Unit = prod?.Unit ?? "قطعة",
+                    Quantity = p.Quantity,
+                    UnitPrice = unitPrice,
+                    CostPrice = costPrice,
+                    TotalPrice = total,
+                    Notes = p.Notes,
+                    InsertDate = DateTime.UtcNow
+                });
+                subTotal += total;
+            }
+        }
+
+        job.SubTotal = subTotal;
+        job.TotalAmount = Math.Max(0, subTotal - dto.Discount + dto.Tax);
+
+        // 3. Optional Initial Payment
+        if (dto.InitialPaidAmount.HasValue && dto.InitialPaidAmount.Value > 0)
+        {
+            var paid = Math.Min(dto.InitialPaidAmount.Value, job.TotalAmount);
+            job.PaidAmount = paid;
+            job.RemainingBalance = job.TotalAmount - paid;
+            job.PaymentMethod = dto.PaymentMethod ?? PaymentMethod.Cash;
+
+            job.Payments.Add(new JobCardPayment
+            {
+                Amount = paid,
+                PaymentMethod = job.PaymentMethod.Value,
+                PaymentDate = DateTime.UtcNow,
+                Reference = "دفعة أولى عند فتح أمر الشغل",
+                UserId = userId,
+                UserName = userName,
+                InsertDate = DateTime.UtcNow
+            });
+
+            if (job.RemainingBalance == 0)
+            {
+                job.Status = JobCardStatus.Paid;
+            }
+        }
+        else
+        {
+            job.PaidAmount = 0;
+            job.RemainingBalance = job.TotalAmount;
+        }
+
+        await _context.JobCards.AddAsync(job);
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إنشاء أمر الشغل بنجاح برقم {job.JobNumber}",
+            SingleObject = MapToDto(job)
+        });
+    }
+
+    [HttpPut("{id}")]
+    public async Task<IActionResult> Update([FromRoute] int id, [FromBody] JobCardUpdateDto dto)
+    {
+        var job = await _context.JobCards
+            .Include(j => j.Services)
+            .Include(j => j.Products)
+            .Include(j => j.Payments)
+            .FirstOrDefaultAsync(j => j.Id == id && !j.IsDeleted);
+
+        if (job == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+        if (job.Status == JobCardStatus.Paid && job.IsStockDeducted)
+        {
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن تعديل بنود أمر شغل مغلق ومدفوع بالكامل." });
+        }
+
+        job.CustomerName = dto.CustomerName.Trim();
+        job.CustomerPhone = dto.CustomerPhone?.Trim() ?? "";
+        job.CarPlate = dto.CarPlate.Trim();
+        job.CarModel = dto.CarModel?.Trim() ?? "";
+        job.Odometer = dto.Odometer;
+        job.Notes = dto.Notes;
+        job.Discount = dto.Discount;
+        job.Tax = dto.Tax;
+        job.LastUpdate = DateTime.UtcNow;
+
+        // Replace Services
+        if (dto.Services != null)
+        {
+            foreach (var s in job.Services.Where(x => !x.IsDeleted))
+            {
+                s.IsDeleted = true;
+                s.DeleteDate = DateTime.UtcNow;
+            }
+            foreach (var s in dto.Services.Where(x => !string.IsNullOrWhiteSpace(x.ServiceName)))
+            {
+                job.Services.Add(new JobCardService
+                {
+                    JobCardId = job.Id,
+                    WorkshopServiceId = s.WorkshopServiceId,
+                    ServiceName = s.ServiceName.Trim(),
+                    Category = s.Category ?? "ميكانيكا",
+                    Price = s.Price,
+                    Notes = s.Notes,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+        }
+
+        // Replace Products
+        if (dto.Products != null)
+        {
+            foreach (var p in job.Products.Where(x => !x.IsDeleted))
+            {
+                p.IsDeleted = true;
+                p.DeleteDate = DateTime.UtcNow;
+            }
+
+            var productIds = dto.Products.Select(p => p.ProductId).Distinct().ToList();
+            var productsDb = await _context.Products.Where(p => productIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id);
+
+            foreach (var p in dto.Products.Where(x => x.ProductId > 0 && x.Quantity > 0))
+            {
+                productsDb.TryGetValue(p.ProductId, out var prod);
+                var unitPrice = p.UnitPrice > 0 ? p.UnitPrice : (prod?.UnitPrice ?? 0);
+                var costPrice = prod?.PurchasePrice ?? 0;
+
+                job.Products.Add(new JobCardProduct
+                {
+                    JobCardId = job.Id,
+                    ProductId = p.ProductId,
+                    ProductName = prod?.Name ?? p.ProductName ?? "صنف",
+                    ProductSKU = prod?.SKU ?? "",
+                    Unit = prod?.Unit ?? "قطعة",
+                    Quantity = p.Quantity,
+                    UnitPrice = unitPrice,
+                    CostPrice = costPrice,
+                    TotalPrice = p.Quantity * unitPrice,
+                    Notes = p.Notes,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+        }
+
+        decimal subTotal = job.Services.Where(s => !s.IsDeleted).Sum(s => s.Price) +
+                           job.Products.Where(p => !p.IsDeleted).Sum(p => p.TotalPrice);
+
+        job.SubTotal = subTotal;
+        job.TotalAmount = Math.Max(0, subTotal - job.Discount + job.Tax);
+        job.PaidAmount = job.Payments.Where(p => !p.IsDeleted).Sum(p => p.Amount);
+        job.RemainingBalance = Math.Max(0, job.TotalAmount - job.PaidAmount);
+
+        if (job.RemainingBalance == 0 && job.Status == JobCardStatus.Done)
+        {
+            job.Status = JobCardStatus.Paid;
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تحديث أمر الشغل بنجاح",
+            SingleObject = MapToDto(job)
+        });
+    }
+
+    [HttpPost("status")]
+    public async Task<IActionResult> UpdateStatus([FromBody] JobCardStatusUpdateDto dto)
+    {
+        var job = await _context.JobCards
+            .Include(j => j.Services.Where(s => !s.IsDeleted))
+            .Include(j => j.Products.Where(p => !p.IsDeleted))
+            .Include(j => j.Payments.Where(p => !p.IsDeleted))
+            .FirstOrDefaultAsync(j => j.Id == dto.Id && !j.IsDeleted);
+
+        if (job == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+        var previousStatus = job.Status;
+        job.Status = dto.Status;
+        job.LastUpdate = DateTime.UtcNow;
+
+        // Stock Deduction Trigger: When status moves to Done or Paid
+        if ((dto.Status == JobCardStatus.Done || dto.Status == JobCardStatus.Paid) && !job.IsStockDeducted)
+        {
+            await DeductStockForJobCardAsync(job);
+            job.IsStockDeducted = true;
+            job.ClosedDate = DateTime.UtcNow;
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تحديث حالة أمر الشغل إلى: {MapStatusText(dto.Status)}",
+            SingleObject = MapToDto(job)
+        });
+    }
+
+    [HttpPost("payment")]
+    public async Task<IActionResult> AddPayment([FromBody] JobCardAddPaymentDto dto)
+    {
+        if (dto.Amount <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المبلغ المدفوع يجب أن يكون أكبر من صفر." });
+
+        var job = await _context.JobCards
+            .Include(j => j.Services.Where(s => !s.IsDeleted))
+            .Include(j => j.Products.Where(p => !p.IsDeleted))
+            .Include(j => j.Payments.Where(p => !p.IsDeleted))
+            .FirstOrDefaultAsync(j => j.Id == dto.JobCardId && !j.IsDeleted);
+
+        if (job == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+        var userName = User.Identity?.Name ?? "Admin";
+        long? userId = null;
+        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+
+        var payment = new JobCardPayment
+        {
+            JobCardId = job.Id,
+            Amount = dto.Amount,
+            PaymentMethod = dto.PaymentMethod,
+            PaymentDate = DateTime.UtcNow,
+            Reference = dto.Reference,
+            Notes = dto.Notes,
+            UserId = userId,
+            UserName = userName,
+            InsertDate = DateTime.UtcNow
+        };
+
+        job.Payments.Add(payment);
+
+        job.PaidAmount += dto.Amount;
+        job.RemainingBalance = Math.Max(0, job.TotalAmount - job.PaidAmount);
+        job.PaymentMethod = dto.PaymentMethod;
+
+        // Auto transition status: if paid in full and finished work
+        if (job.RemainingBalance == 0)
+        {
+            job.Status = JobCardStatus.Paid;
+            if (!job.IsStockDeducted)
+            {
+                await DeductStockForJobCardAsync(job);
+                job.IsStockDeducted = true;
+                job.ClosedDate = DateTime.UtcNow;
+            }
+        }
+
+        job.LastUpdate = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تسجيل دفعة بقيمة {dto.Amount} ج.م بنجاح. المتبقي: {job.RemainingBalance} ج.م",
+            SingleObject = MapToDto(job)
+        });
+    }
+
+    [HttpDelete("{id}")]
+    public async Task<IActionResult> Delete([FromRoute] int id)
+    {
+        var job = await _context.JobCards
+            .Include(j => j.Services)
+            .Include(j => j.Products)
+            .Include(j => j.Payments)
+            .FirstOrDefaultAsync(j => j.Id == id && !j.IsDeleted);
+
+        if (job == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+        job.IsDeleted = true;
+        job.DeleteDate = DateTime.UtcNow;
+        job.Status = JobCardStatus.Cancelled;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = "تم حذف / إلغاء أمر الشغل بنجاح."
+        });
+    }
+
+    private async Task DeductStockForJobCardAsync(JobCard job)
+    {
+        var userName = User.Identity?.Name ?? "Admin";
+
+        // 1. Deduct directly added spare parts
+        foreach (var item in job.Products.Where(p => !p.IsDeleted))
+        {
+            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == item.ProductId && !p.IsDeleted);
+            if (product != null)
+            {
+                decimal before = product.CurrentQuantity;
+                product.CurrentQuantity = Math.Max(0, product.CurrentQuantity - item.Quantity);
+                product.LastUpdate = DateTime.UtcNow;
+
+                var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && !i.IsDeleted);
+                if (inventory != null)
+                {
+                    inventory.Quantity = (int)product.CurrentQuantity;
+                    inventory.LastUpdate = DateTime.UtcNow;
+                }
+
+                await _context.StockMovements.AddAsync(new StockMovement
+                {
+                    ProductId = product.Id,
+                    BranchId = product.BranchId,
+                    MovementType = StockMovementType.JobUsed,
+                    Quantity = -item.Quantity,
+                    QuantityBefore = before,
+                    QuantityAfter = product.CurrentQuantity,
+                    CostPrice = item.CostPrice,
+                    UnitPrice = item.UnitPrice,
+                    Reference = $"أمر شغل رقم {job.JobNumber}",
+                    Notes = $"صرف لسيارة: {job.CarPlate} ({job.CarModel})",
+                    MovementDate = DateTime.UtcNow,
+                    UserName = userName
+                });
+            }
+        }
+
+        // 2. Deduct items linked to workshop services (e.g. oil change consumes 4L oil + 1 filter)
+        var serviceIds = job.Services.Where(s => s.WorkshopServiceId.HasValue && !s.IsDeleted).Select(s => s.WorkshopServiceId!.Value).ToList();
+        if (serviceIds.Any())
+        {
+            var consumptions = await _context.WorkshopServiceConsumptions
+                .Include(c => c.Product)
+                .Where(c => serviceIds.Contains(c.WorkshopServiceId) && !c.IsDeleted)
+                .ToListAsync();
+
+            foreach (var cons in consumptions)
+            {
+                if (cons.Product != null && !cons.Product.IsDeleted)
+                {
+                    decimal before = cons.Product.CurrentQuantity;
+                    cons.Product.CurrentQuantity = Math.Max(0, cons.Product.CurrentQuantity - cons.Quantity);
+                    cons.Product.LastUpdate = DateTime.UtcNow;
+
+                    var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == cons.ProductId && !i.IsDeleted);
+                    if (inventory != null)
+                    {
+                        inventory.Quantity = (int)cons.Product.CurrentQuantity;
+                        inventory.LastUpdate = DateTime.UtcNow;
+                    }
+
+                    await _context.StockMovements.AddAsync(new StockMovement
+                    {
+                        ProductId = cons.ProductId,
+                        BranchId = cons.Product.BranchId,
+                        MovementType = StockMovementType.JobUsed,
+                        Quantity = -cons.Quantity,
+                        QuantityBefore = before,
+                        QuantityAfter = cons.Product.CurrentQuantity,
+                        CostPrice = cons.Product.PurchasePrice,
+                        UnitPrice = cons.Product.UnitPrice,
+                        Reference = $"أمر شغل رقم {job.JobNumber}",
+                        Notes = $"استهلاك خدمة تلقائي: {cons.Notes ?? "صيانة"}",
+                        MovementDate = DateTime.UtcNow,
+                        UserName = userName
+                    });
+                }
+            }
+        }
+    }
+
+    private static JobCardDto MapToDto(JobCard j)
+    {
+        return new JobCardDto
+        {
+            Id = j.Id,
+            JobNumber = j.JobNumber,
+            CustomerName = j.CustomerName,
+            CustomerPhone = j.CustomerPhone,
+            CarPlate = j.CarPlate,
+            CarModel = j.CarModel,
+            Odometer = j.Odometer,
+            Notes = j.Notes,
+            Status = j.Status,
+            SubTotal = j.SubTotal,
+            Discount = j.Discount,
+            Tax = j.Tax,
+            TotalAmount = j.TotalAmount,
+            PaidAmount = j.PaidAmount,
+            RemainingBalance = j.RemainingBalance,
+            PaymentMethod = j.PaymentMethod,
+            IsStockDeducted = j.IsStockDeducted,
+            ClosedDate = j.ClosedDate,
+            InsertDate = j.InsertDate,
+            UserId = j.UserId,
+            UserName = j.UserName,
+            Services = j.Services.Where(s => !s.IsDeleted).Select(s => new JobCardServiceDto
+            {
+                Id = s.Id,
+                WorkshopServiceId = s.WorkshopServiceId,
+                ServiceName = s.ServiceName,
+                Category = s.Category,
+                Price = s.Price,
+                Notes = s.Notes
+            }).ToList(),
+            Products = j.Products.Where(p => !p.IsDeleted).Select(p => new JobCardProductDto
+            {
+                Id = p.Id,
+                ProductId = p.ProductId,
+                ProductName = p.ProductName,
+                ProductSKU = p.ProductSKU,
+                Unit = p.Unit,
+                Quantity = p.Quantity,
+                UnitPrice = p.UnitPrice,
+                CostPrice = p.CostPrice,
+                TotalPrice = p.TotalPrice,
+                Notes = p.Notes
+            }).ToList(),
+            Payments = j.Payments.Where(p => !p.IsDeleted).Select(p => new JobCardPaymentDto
+            {
+                Id = p.Id,
+                Amount = p.Amount,
+                PaymentMethod = p.PaymentMethod,
+                PaymentDate = p.PaymentDate,
+                Reference = p.Reference,
+                Notes = p.Notes,
+                UserName = p.UserName
+            }).ToList()
+        };
+    }
+
+    private static string MapStatusText(JobCardStatus s) => s switch
+    {
+        JobCardStatus.Open => "قيد العمل",
+        JobCardStatus.Done => "مكتمل (جاهز للدفع)",
+        JobCardStatus.Paid => "مدفوع ومغلق",
+        JobCardStatus.Cancelled => "ملغي",
+        _ => "غير محدد"
+    };
+}
