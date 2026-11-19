@@ -55,7 +55,7 @@ public class UserPagePermissionRepository
             var userInfo = await RepositoryContext.Users
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .Where(u => u.MilitaryNumber == userId && !u.IsDeleted)
+                .Where(u => u.Id == userId && !u.IsDeleted)
                 .Select(u => new { u.Role, u.UserGroupId })
                 .FirstOrDefaultAsync();
 
@@ -243,7 +243,7 @@ public class UserPagePermissionRepository
     {
         var user = await RepositoryContext.Users
             .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(u => u.MilitaryNumber == userId && !u.IsDeleted);
+            .FirstOrDefaultAsync(u => u.Id == userId && !u.IsDeleted);
         if (user == null)
             return false;
 
@@ -298,8 +298,8 @@ public class UserPagePermissionRepository
         var user = await RepositoryContext.Users
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(u => u.MilitaryNumber == userId && !u.IsDeleted)
-            .Select(u => new { u.MilitaryNumber, u.Role, u.BranchId })
+            .Where(u => u.Id == userId && !u.IsDeleted)
+            .Select(u => new { u.Id, u.Role, u.BranchId })
             .FirstOrDefaultAsync();
         if (user == null) return;
 

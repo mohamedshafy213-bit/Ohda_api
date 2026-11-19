@@ -2,7 +2,6 @@ using Contracts.DTOs.Inventory;
 using Contracts.DTOs.Notification;
 using Contracts.DTOs.ProductExitRequest;
 using Contracts.DTOs.ProductItem;
-using Contracts.DTOs.Compass;
 using Entities.Models.Databases;
 using Contracts.interfaces.Repository;
 using Contracts.Responses;
@@ -696,21 +695,6 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
                 pi.RecipientName = request.RecipientName;
                 pi.Place = request.Department?.Name ?? "N/A";
                 pi.Notes = item.Notes ?? request.Purpose;
-
-                // Create Compass log entry
-                var compassCreate = new CompassCreateDto
-                {
-                    SerialNumber = pi.SerialNumber,
-                    ProductName = item.Product?.Name ?? pi.Product?.Name ?? "Unknown Product",
-                    RecipientName = request.RecipientName,
-                    Place = request.Department?.Name ?? "N/A",
-                    ExitDate = DateTime.UtcNow,
-                    Type = CompassType.Exit,
-                    DepartmentId = request.DepartmentId,
-                    ProductExitRequestId = request.Id,
-                    Notes = item.Notes ?? request.Purpose
-                };
-                await _repositoryWrapper.Compasses.Create(compassCreate);
             }
         }
 
@@ -854,9 +838,6 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
             Id = request.Id,
             BranchId = request.BranchId,
             Status = request.Status,
-            RecipientMilitaryNumber = request.RecipientMilitaryNumber,
-            RecipientRank = request.RecipientRank,
-            RecipientRankName = request.RecipientRank?.ToString(),
             RecipientName = request.RecipientName,
             DepartmentId = request.DepartmentId,
             DepartmentName = request.Department?.Name,

@@ -16,34 +16,14 @@ public static class DatabaseSeeder
     {
         try
         {
-            // 1. PostgreSQL specific sequence alignment (skipped for SQL Server)
-            if (context.Database.IsSqlServer())
-            {
-                try
-                {
-                    await context.Database.ExecuteSqlRawAsync(@"
-                        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Users') AND name = 'Rank')
-                            ALTER TABLE Users ADD [Rank] INT NULL;
-                        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('ProductExitRequests') AND name = 'RecipientMilitaryNumber')
-                            ALTER TABLE ProductExitRequests ADD [RecipientMilitaryNumber] BIGINT NULL;
-                        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('ProductExitRequests') AND name = 'RecipientRank')
-                            ALTER TABLE ProductExitRequests ADD [RecipientRank] INT NULL;
-                    ");
-                }
-                catch { /* ignore */ }
-            }
-            else if (context.Database.IsNpgsql())
+            // 1. PostgreSQL specific sequence alignment
+            if (context.Database.IsNpgsql())
             {
                 try
                 {
                     await context.Database.ExecuteSqlRawAsync(
                         "SELECT setval(pg_get_serial_sequence('branches', 'id'), COALESCE((SELECT MAX(id) FROM branches), 1));"
                     );
-                    await context.Database.ExecuteSqlRawAsync(@"
-                        ALTER TABLE ""Users"" ADD COLUMN IF NOT EXISTS ""Rank"" integer NULL;
-                        ALTER TABLE ""ProductExitRequests"" ADD COLUMN IF NOT EXISTS ""RecipientMilitaryNumber"" bigint NULL;
-                        ALTER TABLE ""ProductExitRequests"" ADD COLUMN IF NOT EXISTS ""RecipientRank"" integer NULL;
-                    ");
                 }
                 catch { /* ignore */ }
             }
@@ -56,42 +36,51 @@ public static class DatabaseSeeder
             {
                 defaultBranch = new Branch
                 {
-                    Name = "الفرع الرئيسي - الرياض",
+                    Name = "مركز الصيانة والعناية بالسيارات",
                     Code = "MAIN",
-                    IndustryTemplate = "MilitaryCustody",
+                    IndustryTemplate = "AutoRepairWorkshop",
                     DefaultLanguage = "ar",
-                    Currency = "SAR",
-                    TimeZone = "Asia/Riyadh",
+                    Currency = "EGP",
+                    TimeZone = "Africa/Cairo",
                     CreatedDate = DateTime.UtcNow,
                     MaxUsers = 100,
                     MaxProducts = 100000,
                     MaxStorageMB = 51200,
                     IsActive = true,
-                    ContactName = "سلطان القحطاني",
-                    ContactEmail = "main@ohda.com",
-                    ContactPhone = "+966500000001"
+                    ContactName = "مدير المركز",
+                    ContactEmail = "workshop@warsha.com",
+                    ContactPhone = "+201000000000"
                 };
                 await context.Branches.AddAsync(defaultBranch);
+                await context.SaveChangesAsync();
+            }
+            else
+            {
+                defaultBranch.Currency = "EGP";
+                defaultBranch.TimeZone = "Africa/Cairo";
+                defaultBranch.IndustryTemplate = "AutoRepairWorkshop";
                 await context.SaveChangesAsync();
             }
 
             // 3. Ensure SuperAdmin User
             var hasher = new PasswordHasher<User>();
             var superAdmin = await context.Users.IgnoreQueryFilters()
-                .FirstOrDefaultAsync(u => u.Username == "superadmin" || u.Role == UserRole.SuperAdmin || u.MilitaryNumber == 1);
+                .FirstOrDefaultAsync(u => u.Username == "superadmin" || u.Role == UserRole.SuperAdmin || u.Id == 1);
 
             if (superAdmin == null)
             {
                 superAdmin = new User
                 {
-                    MilitaryNumber = 1,
+                    Id = 1,
                     Username = "superadmin",
-                    Email = "superadmin@ohda.com",
+                    Email = "superadmin@warsha.com",
                     Role = UserRole.SuperAdmin,
-                    PersonName = "مدير المنصة العام (SuperAdmin)",
+                    PersonName = "مدير النظام (Owner/Admin)",
+                    PhoneNumber = "01000000000",
+                    JobTitle = "مدير المركز",
                     BranchId = null,
                     UserGroupId = null,
-                    MustChangePassword = true
+                    MustChangePassword = false
                 };
                 superAdmin.PasswordHash = hasher.HashPassword(superAdmin, "P@ssw0rd");
                 await context.Users.AddAsync(superAdmin);
@@ -186,7 +175,7 @@ public static class DatabaseSeeder
             {
                 var existingUserPermPageIds = await context.UserPagePermissions.IgnoreQueryFilters()
                     .AsNoTracking()
-                    .Where(up => up.UserId == superAdmin.MilitaryNumber && !up.IsDeleted)
+                    .Where(up => up.UserId == superAdmin.Id && !up.IsDeleted)
                     .Select(up => up.PageId)
                     .ToListAsync();
 
@@ -194,10 +183,10 @@ public static class DatabaseSeeder
                     .Where(p => !existingUserPermPageIds.Contains(p.Id))
                     .Select(p => new UserPagePermission
                     {
-                        UserId = superAdmin.MilitaryNumber,
+                        UserId = superAdmin.Id,
                         PageId = p.Id,
                         BranchId = defaultBranch?.Id ?? 1,
-                        GrantedByUserId = superAdmin.MilitaryNumber
+                        GrantedByUserId = superAdmin.Id
                     })
                     .ToList();
 

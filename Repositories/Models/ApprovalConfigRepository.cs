@@ -54,7 +54,7 @@ public class ApprovalConfigRepository
                     .Where(u => !u.IsDeleted)
                     .Select(u => new ApprovalUserSummaryDto
                     {
-                        MilitaryNumber = u.MilitaryNumber,
+                        Id = u.Id,
                         Username = u.Username,
                         PersonName = u.PersonName
                     }).ToList() ?? new List<ApprovalUserSummaryDto>()

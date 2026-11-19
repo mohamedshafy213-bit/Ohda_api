@@ -45,7 +45,7 @@ public class NotificationRepository
                     // Resolve from recipient user's branch
                     var userBranchId = await RepositoryContext.Users
                         .AsNoTracking()
-                        .Where(u => u.MilitaryNumber == entity.UserId)
+                        .Where(u => u.Id == entity.UserId)
                         .Select(u => u.BranchId)
                         .FirstOrDefaultAsync();
 

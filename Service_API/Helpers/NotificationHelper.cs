@@ -59,7 +59,7 @@ public static class NotificationHelper
                     u.Role == UserRole.Admin ||
                     u.Role == UserRole.SuperAdmin
                 ))
-                .Select(u => new { u.MilitaryNumber, u.BranchId })
+                .Select(u => new { u.Id, u.BranchId })
                 .Distinct()
                 .ToListAsync();
 
@@ -70,7 +70,7 @@ public static class NotificationHelper
 
                 var notifications = targetUsers.Select(u => new Entities.Models.Tables.Notification
                 {
-                    UserId = u.MilitaryNumber,
+                    UserId = u.Id,
                     BranchId = u.BranchId.HasValue && u.BranchId.Value > 0 ? u.BranchId.Value : fallbackBranchId,
                     Title = title,
                     Message = message,

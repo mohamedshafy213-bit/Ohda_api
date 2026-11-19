@@ -45,10 +45,10 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
 {
     public void Configure(EntityTypeBuilder<User> builder)
     {
-        builder.HasKey(u => u.MilitaryNumber);
-        builder.Property(u => u.MilitaryNumber).HasColumnName("id");
+        builder.HasKey(u => u.Id);
+        builder.Property(u => u.Id).HasColumnName("id");
         builder.HasIndex(u => u.Username).IsUnique();
-        builder.HasIndex(u => u.Email).IsUnique().HasFilter("[Email] IS NOT NULL");
+        builder.HasIndex(u => u.Email).IsUnique().HasFilter("email IS NOT NULL");
         builder.HasIndex(u => u.BranchId);
 
         builder.Property(u => u.Username).IsRequired().HasMaxLength(100);
@@ -404,32 +404,6 @@ public class ProductItemConfiguration : IEntityTypeConfiguration<ProductItem>
         builder.HasIndex(pi => pi.ProductExitRequestId);
         builder.HasIndex(pi => pi.BinId);
         builder.HasIndex(pi => pi.IsDeleted);
-    }
-}
-
-public class CompassConfiguration : IEntityTypeConfiguration<Compass>
-{
-    public void Configure(EntityTypeBuilder<Compass> builder)
-    {
-        builder.HasKey(c => c.Id);
-        builder.Property(c => c.SerialNumber).IsRequired().HasMaxLength(100);
-        builder.Property(c => c.ProductName).IsRequired().HasMaxLength(200);
-        builder.Property(c => c.RecipientName).IsRequired().HasMaxLength(150);
-        builder.Property(c => c.Place).IsRequired().HasMaxLength(150);
-        builder.Property(c => c.Source).IsRequired().HasMaxLength(50).HasDefaultValue("Normal");
-
-        builder.HasOne(c => c.Branch)
-            .WithMany()
-            .HasForeignKey(c => c.BranchId)
-            .OnDelete(DeleteBehavior.Restrict);
-
-        builder.HasOne(c => c.ProductExitRequest)
-            .WithMany()
-            .HasForeignKey(c => c.ProductExitRequestId)
-            .OnDelete(DeleteBehavior.SetNull);
-
-        builder.HasIndex(c => c.DepartmentId);
-        builder.HasIndex(c => c.InsertDate);
     }
 }
 

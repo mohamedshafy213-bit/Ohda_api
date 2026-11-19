@@ -35,6 +35,10 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("integer")
                         .HasColumnName("branch_id");
 
+                    b.Property<string>("ColorHex")
+                        .HasColumnType("text")
+                        .HasColumnName("color_hex");
+
                     b.Property<DateTime?>("DeleteDate")
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("delete_date");
@@ -66,6 +70,14 @@ namespace Entities.Migrations.Postgres
                     b.Property<int>("RequestType")
                         .HasColumnType("integer")
                         .HasColumnName("request_type");
+
+                    b.Property<string>("StepName")
+                        .HasColumnType("text")
+                        .HasColumnName("step_name");
+
+                    b.Property<int>("StepOrder")
+                        .HasColumnType("integer")
+                        .HasColumnName("step_order");
 
                     b.Property<string>("UpdateUserCode")
                         .HasColumnType("text")
@@ -284,124 +296,10 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_categories_branch_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_categories_is_deleted");
+
                     b.ToTable("categories", (string)null);
-                });
-
-            modelBuilder.Entity("Entities.Models.Tables.Compass", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasColumnName("id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
-
-                    b.Property<int>("BranchId")
-                        .HasColumnType("integer")
-                        .HasColumnName("branch_id");
-
-                    b.Property<DateTime?>("DeleteDate")
-                        .HasColumnType("timestamp without time zone")
-                        .HasColumnName("delete_date");
-
-                    b.Property<string>("DeleteUserCode")
-                        .HasColumnType("text")
-                        .HasColumnName("delete_user_code");
-
-                    b.Property<int?>("DepartmentId")
-                        .HasColumnType("integer")
-                        .HasColumnName("department_id");
-
-                    b.Property<DateTime>("ExitDate")
-                        .HasColumnType("timestamp without time zone")
-                        .HasColumnName("exit_date");
-
-                    b.Property<DateTime?>("InsertDate")
-                        .HasColumnType("timestamp without time zone")
-                        .HasColumnName("insert_date");
-
-                    b.Property<string>("InsertUserCode")
-                        .HasColumnType("text")
-                        .HasColumnName("insert_user_code");
-
-                    b.Property<bool>("IsDeleted")
-                        .HasColumnType("boolean")
-                        .HasColumnName("is_deleted");
-
-                    b.Property<DateTime?>("LastUpdate")
-                        .HasColumnType("timestamp without time zone")
-                        .HasColumnName("last_update");
-
-                    b.Property<string>("Notes")
-                        .HasColumnType("text")
-                        .HasColumnName("notes");
-
-                    b.Property<string>("Place")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
-                        .HasColumnName("place");
-
-                    b.Property<int?>("ProductEntryRequestId")
-                        .HasColumnType("integer")
-                        .HasColumnName("product_entry_request_id");
-
-                    b.Property<int?>("ProductExitRequestId")
-                        .HasColumnType("integer")
-                        .HasColumnName("product_exit_request_id");
-
-                    b.Property<string>("ProductName")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)")
-                        .HasColumnName("product_name");
-
-                    b.Property<int?>("ProductStateId")
-                        .HasColumnType("integer")
-                        .HasColumnName("product_state_id");
-
-                    b.Property<string>("RecipientName")
-                        .IsRequired()
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
-                        .HasColumnName("recipient_name");
-
-                    b.Property<string>("SerialNumber")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)")
-                        .HasColumnName("serial_number");
-
-                    b.Property<int>("Type")
-                        .HasColumnType("integer")
-                        .HasColumnName("type");
-
-                    b.Property<string>("UpdateUserCode")
-                        .HasColumnType("text")
-                        .HasColumnName("update_user_code");
-
-                    b.HasKey("Id")
-                        .HasName("pk_compasses");
-
-                    b.HasIndex("BranchId")
-                        .HasDatabaseName("ix_compasses_branch_id");
-
-                    b.HasIndex("DepartmentId")
-                        .HasDatabaseName("ix_compasses_department_id");
-
-                    b.HasIndex("InsertDate")
-                        .HasDatabaseName("ix_compasses_insert_date");
-
-                    b.HasIndex("ProductEntryRequestId")
-                        .HasDatabaseName("ix_compasses_product_entry_request_id");
-
-                    b.HasIndex("ProductExitRequestId")
-                        .HasDatabaseName("ix_compasses_product_exit_request_id");
-
-                    b.HasIndex("ProductStateId")
-                        .HasDatabaseName("ix_compasses_product_state_id");
-
-                    b.ToTable("compasses", (string)null);
                 });
 
             modelBuilder.Entity("Entities.Models.Tables.Department", b =>
@@ -460,6 +358,9 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_departments_branch_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_departments_is_deleted");
+
                     b.ToTable("departments", (string)null);
                 });
 
@@ -484,8 +385,8 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("delete_user_code");
 
-                    b.Property<int?>("GrantedByUserId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("GrantedByUserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("granted_by_user_id");
 
                     b.Property<DateTime?>("InsertDate")
@@ -524,6 +425,9 @@ namespace Entities.Migrations.Postgres
 
                     b.HasIndex("GrantedByUserId")
                         .HasDatabaseName("ix_group_page_permissions_granted_by_user_id");
+
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_group_page_permissions_is_deleted");
 
                     b.HasIndex("PageId")
                         .HasDatabaseName("ix_group_page_permissions_page_id");
@@ -604,8 +508,14 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_inventories_branch_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_inventories_is_deleted");
+
                     b.HasIndex("ProductId")
                         .HasDatabaseName("ix_inventories_product_id");
+
+                    b.HasIndex("BranchId", "ProductId")
+                        .HasDatabaseName("ix_inventories_branch_id_product_id");
 
                     b.ToTable("inventories", (string)null);
                 });
@@ -679,8 +589,8 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("update_user_code");
 
-                    b.Property<int>("UserId")
-                        .HasColumnType("integer")
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("Id")
@@ -689,8 +599,17 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_notifications_branch_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_notifications_is_deleted");
+
+                    b.HasIndex("IsRead")
+                        .HasDatabaseName("ix_notifications_is_read");
+
                     b.HasIndex("UserId")
                         .HasDatabaseName("ix_notifications_user_id");
+
+                    b.HasIndex("UserId", "IsRead", "IsDeleted")
+                        .HasDatabaseName("ix_notifications_user_id_is_read_is_deleted");
 
                     b.ToTable("notifications", (string)null);
                 });
@@ -745,8 +664,8 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("update_user_code");
 
-                    b.Property<int>("UserId")
-                        .HasColumnType("integer")
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("Id")
@@ -834,6 +753,158 @@ namespace Entities.Migrations.Postgres
                     b.ToTable("order_details", (string)null);
                 });
 
+            modelBuilder.Entity("Entities.Models.Tables.Package", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("BranchId")
+                        .HasColumnType("integer")
+                        .HasColumnName("branch_id");
+
+                    b.Property<DateTime?>("DeleteDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("delete_date");
+
+                    b.Property<string>("DeleteUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("delete_user_code");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<DateTime?>("InsertDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("insert_date");
+
+                    b.Property<string>("InsertUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("insert_user_code");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<DateTime?>("LastUpdate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("last_update");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("UpdateUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("update_user_code");
+
+                    b.HasKey("Id")
+                        .HasName("pk_packages");
+
+                    b.HasIndex("BranchId")
+                        .HasDatabaseName("ix_packages_branch_id");
+
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_packages_is_deleted");
+
+                    b.ToTable("packages", (string)null);
+                });
+
+            modelBuilder.Entity("Entities.Models.Tables.PackageItem", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("BranchId")
+                        .HasColumnType("integer")
+                        .HasColumnName("branch_id");
+
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("integer")
+                        .HasColumnName("category_id");
+
+                    b.Property<DateTime?>("DeleteDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("delete_date");
+
+                    b.Property<string>("DeleteUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("delete_user_code");
+
+                    b.Property<DateTime?>("InsertDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("insert_date");
+
+                    b.Property<string>("InsertUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("insert_user_code");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<DateTime?>("LastUpdate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("last_update");
+
+                    b.Property<int>("PackageId")
+                        .HasColumnType("integer")
+                        .HasColumnName("package_id");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("integer")
+                        .HasColumnName("quantity");
+
+                    b.Property<int?>("TrackedProductId")
+                        .HasColumnType("integer")
+                        .HasColumnName("tracked_product_id");
+
+                    b.Property<int?>("UntrackedItemId")
+                        .HasColumnType("integer")
+                        .HasColumnName("untracked_item_id");
+
+                    b.Property<string>("UpdateUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("update_user_code");
+
+                    b.HasKey("Id")
+                        .HasName("pk_package_items");
+
+                    b.HasIndex("BranchId")
+                        .HasDatabaseName("ix_package_items_branch_id");
+
+                    b.HasIndex("CategoryId")
+                        .HasDatabaseName("ix_package_items_category_id");
+
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_package_items_is_deleted");
+
+                    b.HasIndex("PackageId")
+                        .HasDatabaseName("ix_package_items_package_id");
+
+                    b.HasIndex("TrackedProductId")
+                        .HasDatabaseName("ix_package_items_tracked_product_id");
+
+                    b.HasIndex("UntrackedItemId")
+                        .HasDatabaseName("ix_package_items_untracked_item_id");
+
+                    b.ToTable("package_items", (string)null);
+                });
+
             modelBuilder.Entity("Entities.Models.Tables.Page", b =>
                 {
                     b.Property<int>("Id")
@@ -901,7 +972,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 1,
                             Icon = "dashboard",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(3469),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(6712),
                             IsDeleted = false,
                             Path = "/dashboard",
                             SortOrder = 1,
@@ -911,7 +982,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 2,
                             Icon = "inventory_2",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5671),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8166),
                             IsDeleted = false,
                             Path = "/products",
                             SortOrder = 2,
@@ -921,7 +992,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 3,
                             Icon = "warehouse",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5675),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8169),
                             IsDeleted = false,
                             Path = "/inventory",
                             SortOrder = 3,
@@ -931,7 +1002,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 4,
                             Icon = "qr_code_scanner",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5677),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8170),
                             IsDeleted = false,
                             Path = "/scan",
                             SortOrder = 4,
@@ -941,7 +1012,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 5,
                             Icon = "assignment_return",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5678),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8171),
                             IsDeleted = false,
                             Path = "/exit-requests",
                             SortOrder = 5,
@@ -951,7 +1022,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 6,
                             Icon = "shopping_cart",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5680),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8172),
                             IsDeleted = false,
                             Path = "/orders",
                             SortOrder = 6,
@@ -961,7 +1032,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 7,
                             Icon = "category",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5681),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8173),
                             IsDeleted = false,
                             Path = "/categories",
                             SortOrder = 7,
@@ -971,7 +1042,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 8,
                             Icon = "local_shipping",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5683),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8174),
                             IsDeleted = false,
                             Path = "/suppliers",
                             SortOrder = 8,
@@ -981,7 +1052,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 9,
                             Icon = "group",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5684),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8176),
                             IsDeleted = false,
                             Path = "/users",
                             SortOrder = 9,
@@ -991,7 +1062,7 @@ namespace Entities.Migrations.Postgres
                         {
                             Id = 11,
                             Icon = "explore",
-                            InsertDate = new DateTime(2026, 9, 19, 14, 40, 33, 529, DateTimeKind.Utc).AddTicks(5686),
+                            InsertDate = new DateTime(2026, 11, 19, 20, 18, 5, 14, DateTimeKind.Utc).AddTicks(8177),
                             IsDeleted = false,
                             Path = "/compass",
                             SortOrder = 10,
@@ -1064,8 +1135,8 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("update_user_code");
 
-                    b.Property<int?>("UserId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("UserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("Id")
@@ -1201,9 +1272,17 @@ namespace Entities.Migrations.Postgres
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ApprovalTrail")
+                        .HasColumnType("text")
+                        .HasColumnName("approval_trail");
+
                     b.Property<int>("BranchId")
                         .HasColumnType("integer")
                         .HasColumnName("branch_id");
+
+                    b.Property<int>("CurrentStep")
+                        .HasColumnType("integer")
+                        .HasColumnName("current_step");
 
                     b.Property<DateTime?>("DeleteDate")
                         .HasColumnType("timestamp without time zone")
@@ -1240,12 +1319,16 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<bool>("IsRequesterConfirmed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_requester_confirmed");
+
                     b.Property<DateTime?>("LastUpdate")
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("last_update");
 
-                    b.Property<int?>("ManagerId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("ManagerId")
+                        .HasColumnType("bigint")
                         .HasColumnName("manager_id");
 
                     b.Property<string>("Notes")
@@ -1257,20 +1340,24 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("integer")
                         .HasColumnName("product_state_id");
 
-                    b.Property<int>("ReceivedByUserId")
-                        .HasColumnType("integer")
+                    b.Property<long>("ReceivedByUserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("received_by_user_id");
 
                     b.Property<string>("RejectionReason")
                         .HasColumnType("text")
                         .HasColumnName("rejection_reason");
 
+                    b.Property<DateTime?>("RequesterConfirmedDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("requester_confirmed_date");
+
                     b.Property<int>("Status")
                         .HasColumnType("integer")
                         .HasColumnName("status");
 
-                    b.Property<int?>("SupervisorId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("SupervisorId")
+                        .HasColumnType("bigint")
                         .HasColumnName("supervisor_id");
 
                     b.Property<string>("UpdateUserCode")
@@ -1406,9 +1493,17 @@ namespace Entities.Migrations.Postgres
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ApprovalTrail")
+                        .HasColumnType("text")
+                        .HasColumnName("approval_trail");
+
                     b.Property<int>("BranchId")
                         .HasColumnType("integer")
                         .HasColumnName("branch_id");
+
+                    b.Property<int>("CurrentStep")
+                        .HasColumnType("integer")
+                        .HasColumnName("current_step");
 
                     b.Property<DateTime?>("DeleteDate")
                         .HasColumnType("timestamp without time zone")
@@ -1434,12 +1529,16 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<bool>("IsRequesterConfirmed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_requester_confirmed");
+
                     b.Property<DateTime?>("LastUpdate")
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("last_update");
 
-                    b.Property<int?>("ManagerId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("ManagerId")
+                        .HasColumnType("bigint")
                         .HasColumnName("manager_id");
 
                     b.Property<string>("Purpose")
@@ -1457,16 +1556,20 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("rejection_reason");
 
-                    b.Property<int>("RequestedByUserId")
-                        .HasColumnType("integer")
+                    b.Property<long>("RequestedByUserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("requested_by_user_id");
+
+                    b.Property<DateTime?>("RequesterConfirmedDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("requester_confirmed_date");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer")
                         .HasColumnName("status");
 
-                    b.Property<int?>("SupervisorId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("SupervisorId")
+                        .HasColumnType("bigint")
                         .HasColumnName("supervisor_id");
 
                     b.Property<string>("UpdateUserCode")
@@ -1533,6 +1636,10 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<bool>("IsUntracked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_untracked");
+
                     b.Property<DateTime?>("LastUpdate")
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("last_update");
@@ -1541,11 +1648,19 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("notes");
 
+                    b.Property<int?>("PackageId")
+                        .HasColumnType("integer")
+                        .HasColumnName("package_id");
+
+                    b.Property<string>("PackageName")
+                        .HasColumnType("text")
+                        .HasColumnName("package_name");
+
                     b.Property<int>("ProductExitRequestId")
                         .HasColumnType("integer")
                         .HasColumnName("product_exit_request_id");
 
-                    b.Property<int>("ProductId")
+                    b.Property<int?>("ProductId")
                         .HasColumnType("integer")
                         .HasColumnName("product_id");
 
@@ -1556,6 +1671,10 @@ namespace Entities.Migrations.Postgres
                     b.Property<int>("Status")
                         .HasColumnType("integer")
                         .HasColumnName("status");
+
+                    b.Property<string>("UntrackedItemName")
+                        .HasColumnType("text")
+                        .HasColumnName("untracked_item_name");
 
                     b.Property<string>("UpdateUserCode")
                         .HasColumnType("text")
@@ -1747,6 +1866,9 @@ namespace Entities.Migrations.Postgres
 
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_product_states_branch_id");
+
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_product_states_is_deleted");
 
                     b.ToTable("product_states", (string)null);
                 });
@@ -1964,14 +2086,83 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_suppliers_branch_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_suppliers_is_deleted");
+
                     b.ToTable("suppliers", (string)null);
+                });
+
+            modelBuilder.Entity("Entities.Models.Tables.UntrackedItem", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("BranchId")
+                        .HasColumnType("integer")
+                        .HasColumnName("branch_id");
+
+                    b.Property<DateTime?>("DeleteDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("delete_date");
+
+                    b.Property<string>("DeleteUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("delete_user_code");
+
+                    b.Property<DateTime?>("InsertDate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("insert_date");
+
+                    b.Property<string>("InsertUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("insert_user_code");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<DateTime?>("LastUpdate")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("last_update");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("UpdateUserCode")
+                        .HasColumnType("text")
+                        .HasColumnName("update_user_code");
+
+                    b.HasKey("Id")
+                        .HasName("pk_untracked_items");
+
+                    b.HasIndex("BranchId")
+                        .HasDatabaseName("ix_untracked_items_branch_id");
+
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_untracked_items_is_deleted");
+
+                    b.ToTable("untracked_items", (string)null);
                 });
 
             modelBuilder.Entity("Entities.Models.Tables.User", b =>
                 {
-                    b.Property<int>("MilitaryNumber")
-                        .HasColumnType("integer")
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
                         .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
                     b.Property<int?>("BranchId")
                         .HasColumnType("integer")
@@ -1986,7 +2177,6 @@ namespace Entities.Migrations.Postgres
                         .HasColumnName("delete_user_code");
 
                     b.Property<string>("Email")
-                        .IsRequired()
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)")
                         .HasColumnName("email");
@@ -2002,6 +2192,10 @@ namespace Entities.Migrations.Postgres
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
+
+                    b.Property<string>("JobTitle")
+                        .HasColumnType("text")
+                        .HasColumnName("job_title");
 
                     b.Property<DateTime?>("LastUpdate")
                         .HasColumnType("timestamp without time zone")
@@ -2019,6 +2213,10 @@ namespace Entities.Migrations.Postgres
                     b.Property<string>("PersonName")
                         .HasColumnType("text")
                         .HasColumnName("person_name");
+
+                    b.Property<string>("PhoneNumber")
+                        .HasColumnType("text")
+                        .HasColumnName("phone_number");
 
                     b.Property<int>("Role")
                         .HasColumnType("integer")
@@ -2038,7 +2236,7 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("character varying(100)")
                         .HasColumnName("username");
 
-                    b.HasKey("MilitaryNumber")
+                    b.HasKey("Id")
                         .HasName("pk_users");
 
                     b.HasIndex("BranchId")
@@ -2046,7 +2244,8 @@ namespace Entities.Migrations.Postgres
 
                     b.HasIndex("Email")
                         .IsUnique()
-                        .HasDatabaseName("ix_users_email");
+                        .HasDatabaseName("ix_users_email")
+                        .HasFilter("[Email] IS NOT NULL");
 
                     b.HasIndex("UserGroupId")
                         .HasDatabaseName("ix_users_user_group_id");
@@ -2116,6 +2315,9 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("BranchId")
                         .HasDatabaseName("ix_user_groups_branch_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_user_groups_is_deleted");
+
                     b.ToTable("user_groups", (string)null);
                 });
 
@@ -2140,8 +2342,8 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("delete_user_code");
 
-                    b.Property<int?>("GrantedByUserId")
-                        .HasColumnType("integer")
+                    b.Property<long?>("GrantedByUserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("granted_by_user_id");
 
                     b.Property<DateTime?>("InsertDate")
@@ -2168,8 +2370,8 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("update_user_code");
 
-                    b.Property<int>("UserId")
-                        .HasColumnType("integer")
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
                     b.HasKey("Id")
@@ -2181,11 +2383,17 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("GrantedByUserId")
                         .HasDatabaseName("ix_user_page_permissions_granted_by_user_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_user_page_permissions_is_deleted");
+
                     b.HasIndex("PageId")
                         .HasDatabaseName("ix_user_page_permissions_page_id");
 
                     b.HasIndex("UserId")
                         .HasDatabaseName("ix_user_page_permissions_user_id");
+
+                    b.HasIndex("UserId", "PageId", "IsDeleted")
+                        .HasDatabaseName("ix_user_page_permissions_user_id_page_id_is_deleted");
 
                     b.ToTable("user_page_permissions", (string)null);
                 });
@@ -2224,7 +2432,7 @@ namespace Entities.Migrations.Postgres
                         .HasColumnType("text")
                         .HasColumnName("delete_user_code");
 
-                    b.Property<int>("DepartmentId")
+                    b.Property<int?>("DepartmentId")
                         .HasColumnType("integer")
                         .HasColumnName("department_id");
 
@@ -2274,6 +2482,9 @@ namespace Entities.Migrations.Postgres
                     b.HasIndex("DepartmentId")
                         .HasDatabaseName("ix_warehouse_bins_department_id");
 
+                    b.HasIndex("IsDeleted")
+                        .HasDatabaseName("ix_warehouse_bins_is_deleted");
+
                     b.ToTable("warehouse_bins", (string)null);
                 });
 
@@ -2282,7 +2493,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_approval_configs_branches_branch_id");
 
@@ -2303,52 +2514,11 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_categories_branches_branch_id");
 
                     b.Navigation("Branch");
-                });
-
-            modelBuilder.Entity("Entities.Models.Tables.Compass", b =>
-                {
-                    b.HasOne("Entities.Models.Tables.Branch", "Branch")
-                        .WithMany()
-                        .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_compasses_branches_branch_id");
-
-                    b.HasOne("Entities.Models.Tables.Department", "Department")
-                        .WithMany()
-                        .HasForeignKey("DepartmentId")
-                        .HasConstraintName("fk_compasses_departments_department_id");
-
-                    b.HasOne("Entities.Models.Tables.ProductEntryRequest", "ProductEntryRequest")
-                        .WithMany()
-                        .HasForeignKey("ProductEntryRequestId")
-                        .HasConstraintName("fk_compasses_product_entry_requests_product_entry_request_id");
-
-                    b.HasOne("Entities.Models.Tables.ProductExitRequest", "ProductExitRequest")
-                        .WithMany()
-                        .HasForeignKey("ProductExitRequestId")
-                        .OnDelete(DeleteBehavior.SetNull)
-                        .HasConstraintName("fk_compasses_product_exit_requests_product_exit_request_id");
-
-                    b.HasOne("Entities.Models.Tables.ProductState", "ProductState")
-                        .WithMany()
-                        .HasForeignKey("ProductStateId")
-                        .HasConstraintName("fk_compasses_product_states_product_state_id");
-
-                    b.Navigation("Branch");
-
-                    b.Navigation("Department");
-
-                    b.Navigation("ProductEntryRequest");
-
-                    b.Navigation("ProductExitRequest");
-
-                    b.Navigation("ProductState");
                 });
 
             modelBuilder.Entity("Entities.Models.Tables.Department", b =>
@@ -2356,7 +2526,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_departments_branches_branch_id");
 
@@ -2368,7 +2538,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_group_page_permissions_branches_branch_id");
 
@@ -2411,7 +2581,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_inventories_branches_branch_id");
 
@@ -2434,7 +2604,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_notifications_branches_branch_id");
 
@@ -2455,7 +2625,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_orders_branches_branch_id");
 
@@ -2476,7 +2646,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_order_details_branches_branch_id");
 
@@ -2499,6 +2669,63 @@ namespace Entities.Migrations.Postgres
                     b.Navigation("Order");
 
                     b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("Entities.Models.Tables.Package", b =>
+                {
+                    b.HasOne("Entities.Models.Tables.Branch", "Branch")
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_packages_branches_branch_id");
+
+                    b.Navigation("Branch");
+                });
+
+            modelBuilder.Entity("Entities.Models.Tables.PackageItem", b =>
+                {
+                    b.HasOne("Entities.Models.Tables.Branch", "Branch")
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_package_items_branches_branch_id");
+
+                    b.HasOne("Entities.Models.Tables.Category", "Category")
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_package_items_categories_category_id");
+
+                    b.HasOne("Entities.Models.Tables.Package", "Package")
+                        .WithMany("Items")
+                        .HasForeignKey("PackageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_package_items_packages_package_id");
+
+                    b.HasOne("Entities.Models.Tables.Product", "TrackedProduct")
+                        .WithMany()
+                        .HasForeignKey("TrackedProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_package_items_products_tracked_product_id");
+
+                    b.HasOne("Entities.Models.Tables.UntrackedItem", "UntrackedItem")
+                        .WithMany()
+                        .HasForeignKey("UntrackedItemId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_package_items_untracked_items_untracked_item_id");
+
+                    b.Navigation("Branch");
+
+                    b.Navigation("Category");
+
+                    b.Navigation("Package");
+
+                    b.Navigation("TrackedProduct");
+
+                    b.Navigation("UntrackedItem");
                 });
 
             modelBuilder.Entity("Entities.Models.Tables.PlatformAuditLog", b =>
@@ -2554,7 +2781,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_product_entry_requests_branches_branch_id");
 
@@ -2610,7 +2837,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_product_entry_request_items_branches_branch_id");
 
@@ -2625,7 +2852,6 @@ namespace Entities.Migrations.Postgres
                         .WithMany()
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasConstraintName("fk_product_entry_request_items_products_product_id");
 
                     b.HasOne("Entities.Models.Tables.ProductState", "ProductState")
@@ -2650,7 +2876,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_product_exit_requests_branches_branch_id");
 
@@ -2694,7 +2920,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_product_exit_request_items_branches_branch_id");
 
@@ -2709,7 +2935,6 @@ namespace Entities.Migrations.Postgres
                         .WithMany()
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
                         .HasConstraintName("fk_product_exit_request_items_products_product_id");
 
                     b.Navigation("Branch");
@@ -2760,7 +2985,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_product_states_branches_branch_id");
 
@@ -2791,9 +3016,21 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_suppliers_branches_branch_id");
+
+                    b.Navigation("Branch");
+                });
+
+            modelBuilder.Entity("Entities.Models.Tables.UntrackedItem", b =>
+                {
+                    b.HasOne("Entities.Models.Tables.Branch", "Branch")
+                        .WithMany()
+                        .HasForeignKey("BranchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_untracked_items_branches_branch_id");
 
                     b.Navigation("Branch");
                 });
@@ -2822,7 +3059,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_user_groups_branches_branch_id");
 
@@ -2834,7 +3071,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_user_page_permissions_branches_branch_id");
 
@@ -2854,7 +3091,7 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_user_page_permissions_users_user_id");
 
@@ -2872,15 +3109,14 @@ namespace Entities.Migrations.Postgres
                     b.HasOne("Entities.Models.Tables.Branch", "Branch")
                         .WithMany()
                         .HasForeignKey("BranchId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_warehouse_bins_branches_branch_id");
 
                     b.HasOne("Entities.Models.Tables.Department", "Department")
                         .WithMany()
                         .HasForeignKey("DepartmentId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
+                        .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_warehouse_bins_departments_department_id");
 
                     b.Navigation("Branch");
@@ -2891,6 +3127,11 @@ namespace Entities.Migrations.Postgres
             modelBuilder.Entity("Entities.Models.Tables.Order", b =>
                 {
                     b.Navigation("OrderDetails");
+                });
+
+            modelBuilder.Entity("Entities.Models.Tables.Package", b =>
+                {
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("Entities.Models.Tables.ProductEntryRequest", b =>

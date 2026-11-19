@@ -6,7 +6,10 @@ public enum UserRole
     Admin = 1,
     Employee = 2,
     Supervisor = 3,
-    Manager = 4
+    Manager = 4,
+    Cashier = 5,
+    Storekeeper = 6,
+    HR = 7
 }
 
 public enum InventoryType
@@ -44,12 +47,6 @@ public enum WorkflowRole
     Approver = 3
 }
 
-public enum CompassType
-{
-    Entry = 1,
-    Exit = 2
-}
-
 public enum NotificationType
 {
     Info = 1,
@@ -67,22 +64,4 @@ public enum ProductItemStatus
     InMaintenance = 4
 }
 
-public enum MilitaryRank
-{
-    Soldier = 1,              // جندي (مجند)
-    Corporal = 2,             // عريف
-    Sergeant = 3,             // رقيب
-    FirstSergeant = 4,        // رقيب أول
-    WarrantOfficer = 5,       // مساعد
-    SeniorWarrantOfficer = 6, // مساعد أول
-    Cadet = 7,                // طالب
-    Lieutenant = 8,           // ملازم
-    FirstLieutenant = 9,      // ملازم أول
-    Captain = 10,             // نقيب
-    Major = 11,               // رائد
-    LieutenantColonel = 12,   // مقدم
-    Colonel = 13,             // عقيد
-    BrigadierGeneral = 14,    // عميد
-    MajorGeneral = 15         // لواء
-}
 

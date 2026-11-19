@@ -5,7 +5,8 @@ namespace Contracts.DTOs.ApprovalConfig;
 
 public class ApprovalUserSummaryDto
 {
-    public long MilitaryNumber { get; set; }
+    public long Id { get; set; }
+    public long MilitaryNumber => Id;
     public string Username { get; set; } = string.Empty;
     public string? PersonName { get; set; }
 }

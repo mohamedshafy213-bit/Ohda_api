@@ -29,7 +29,6 @@ public static class ServiceExtensions
 
         TypeAdapterConfig<Entities.Models.Tables.User, Contracts.DTOs.User.UserDto>
             .NewConfig()
-            .Map(dest => dest.RankName, src => src.Rank != null ? src.Rank.ToString() : null)
             .Map(dest => dest.UserGroupName, src => src.UserGroup != null ? src.UserGroup.Name : null);
 
         TypeAdapterConfig<Entities.Models.Tables.ApprovalConfig, Contracts.DTOs.ApprovalConfig.ApprovalConfigDto>
@@ -38,7 +37,6 @@ public static class ServiceExtensions
 
         TypeAdapterConfig<Entities.Models.Tables.ProductExitRequest, Contracts.DTOs.ProductExitRequest.ProductExitRequestDto>
             .NewConfig()
-            .Map(dest => dest.RecipientRankName, src => src.RecipientRank != null ? src.RecipientRank.ToString() : null)
             .Map(dest => dest.DepartmentName, src => src.Department != null ? src.Department.Name : null)
             .Map(dest => dest.RequestedByUsername, src => src.RequestedByUser != null ? src.RequestedByUser.Username : null)
             .Map(dest => dest.RequestedByPersonName, src => src.RequestedByUser != null ? (src.RequestedByUser.PersonName ?? src.RequestedByUser.Username) : null)
@@ -65,13 +63,7 @@ public static class ServiceExtensions
         TypeAdapterConfig<Entities.Models.Tables.ProductEntryRequestItem, Contracts.DTOs.ProductEntryRequest.ProductEntryRequestItemDto>
             .NewConfig()
             .Map(dest => dest.ProductName, src => src.Product != null ? src.Product.Name : null)
-            .Map(dest => dest.ProductSKU, src => src.Product != null ? src.Product.SKU : null)
-            .Map(dest => dest.ProductStateName, src => src.ProductState != null ? src.ProductState.Name : null);
-
-        TypeAdapterConfig<Entities.Models.Tables.Compass, Contracts.DTOs.Compass.CompassDto>
-            .NewConfig()
-            .Map(dest => dest.DepartmentName, src => src.Department != null ? src.Department.Name : null)
-            .Map(dest => dest.ProductStateName, src => src.ProductState != null ? src.ProductState.Name : null);
+            .Map(dest => dest.ProductSKU, src => src.Product != null ? src.Product.SKU : null);
 
         services.AddMapster();
     }

@@ -10,15 +10,16 @@ public class User : ISoftDelete
 {
     [Key]
     [Column("id")]
-    [DatabaseGenerated(DatabaseGeneratedOption.None)]
-    public long MilitaryNumber { get; set; }
+    [DatabaseGenerated(DatabaseGeneratedOption.Identity)]
+    public long Id { get; set; }
 
     public string Username { get; set; } = string.Empty;
     public string? Email { get; set; }
     public string PasswordHash { get; set; } = string.Empty;
     public UserRole Role { get; set; } = UserRole.Employee;
-    public MilitaryRank? Rank { get; set; }
     public string? PersonName { get; set; }
+    public string? PhoneNumber { get; set; }
+    public string? JobTitle { get; set; }
 
     public int? UserGroupId { get; set; }
     public UserGroup? UserGroup { get; set; }

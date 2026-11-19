@@ -30,8 +30,8 @@ public class BranchCreateDto
     public string Code { get; set; } = string.Empty;
     public string IndustryTemplate { get; set; } = "General";
     public string DefaultLanguage { get; set; } = "ar";
-    public string Currency { get; set; } = "SAR";
-    public string TimeZone { get; set; } = "Asia/Riyadh";
+    public string Currency { get; set; } = "EGP";
+    public string TimeZone { get; set; } = "Africa/Cairo";
     public string? ContactName { get; set; }
     public string? ContactEmail { get; set; }
     public string? ContactPhone { get; set; }
@@ -43,7 +43,8 @@ public class BranchCreateDto
     public string AdminUsername { get; set; } = string.Empty;
     public string? AdminEmail { get; set; }
     public string? AdminPersonName { get; set; }
-    public long? AdminMilitaryNumber { get; set; }
+    public long? AdminUserId { get; set; }
+    public long? AdminMilitaryNumber { get => AdminUserId; set => AdminUserId = value; }
 }
 
 public class BranchUpdateDto
@@ -55,9 +56,9 @@ public class BranchUpdateDto
     public string? ContactPhone { get; set; }
     public string? LogoUrl { get; set; }
     public string DefaultLanguage { get; set; } = "ar";
-    public string Currency { get; set; } = "SAR";
-    public string TimeZone { get; set; } = "Asia/Riyadh";
-    public string IndustryTemplate { get; set; } = "General";
+    public string Currency { get; set; } = "EGP";
+    public string TimeZone { get; set; } = "Africa/Cairo";
+    public string IndustryTemplate { get; set; } = "AutoRepairWorkshop";
     public int MaxUsers { get; set; }
     public int MaxProducts { get; set; }
     public int MaxStorageMB { get; set; }
@@ -68,7 +69,8 @@ public class BranchCreatedResultDto
     public BranchDto Branch { get; set; } = null!;
     public string AdminUsername { get; set; } = string.Empty;
     public string TemporaryPassword { get; set; } = string.Empty;
-    public long AdminMilitaryNumber { get; set; }
+    public long AdminUserId { get; set; }
+    public long AdminMilitaryNumber { get => AdminUserId; set => AdminUserId = value; }
 }
 
 public class BranchStatsDto

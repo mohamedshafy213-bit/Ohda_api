@@ -418,21 +418,8 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
         item.LastUpdate = DateTime.UtcNow;
         item.UpdateUserCode = userCode;
 
-        // Also update any Compass record referencing old serial number
-        var compassRecords = await _context.Compasses.IgnoreQueryFilters()
-            .Where(c => c.BranchId == branchId && c.SerialNumber == oldSn && !c.IsDeleted)
-            .ToListAsync();
-
-        foreach (var c in compassRecords)
-        {
-            c.SerialNumber = newSn;
-            c.LastUpdate = DateTime.UtcNow;
-            c.UpdateUserCode = userCode;
-        }
-
         await _context.SaveChangesAsync();
         _repositoryWrapper.ProductItems.InvalidateCache();
-        _repositoryWrapper.Compasses.InvalidateCache();
 
         return Ok(new SingleObjectResponseModel
         {

@@ -30,7 +30,6 @@ public class RepositoryWrapper : IRepositoryWrapper
     private IUserGroupRepository? _userGroups;
     private IGroupPagePermissionRepository? _groupPagePermissions;
     private IProductItemRepository? _productItems;
-    private ICompassRepository? _compasses;
     private IApprovalConfigRepository? _approvalConfigs;
     private IDepartmentRepository? _departments;
     private IProductStateRepository? _productStates;
@@ -99,9 +98,6 @@ public class RepositoryWrapper : IRepositoryWrapper
 
     public IProductItemRepository ProductItems =>
         _productItems ??= new ProductItemRepository(_logger, _repoContext, _httpContextAccessor, _mapper);
-
-    public ICompassRepository Compasses =>
-        _compasses ??= new CompassRepository(_logger, _repoContext, _httpContextAccessor, _mapper);
 
     public IApprovalConfigRepository ApprovalConfigs =>
         _approvalConfigs ??= new ApprovalConfigRepository(_logger, _repoContext, _httpContextAccessor, _mapper);

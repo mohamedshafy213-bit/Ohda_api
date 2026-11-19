@@ -257,14 +257,14 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
                 var maxNum = await RepositoryContext.Users
                     .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .Where(u => u.MilitaryNumber >= baseNumber && u.MilitaryNumber < maxInRange)
-                    .MaxAsync(u => (long?)u.MilitaryNumber);
+                    .Where(u => u.Id >= baseNumber && u.Id < maxInRange)
+                    .MaxAsync(u => (long?)u.Id);
                 militaryNumber = (maxNum ?? (baseNumber - 1)) + 1;
             }
 
             var adminUser = new User
             {
-                MilitaryNumber = militaryNumber,
+                Id = militaryNumber,
                 Username = dto.AdminUsername.Trim(),
                 Email = string.IsNullOrWhiteSpace(dto.AdminEmail) ? null : dto.AdminEmail.Trim(),
                 Role = UserRole.Admin,
@@ -294,7 +294,7 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
                 {
                     Branch = branchDto,
                     AdminUsername = adminUser.Username,
-                    AdminMilitaryNumber = adminUser.MilitaryNumber,
+                    AdminMilitaryNumber = adminUser.Id,
                     TemporaryPassword = defaultPassword
                 }
             };

@@ -1,4 +1,3 @@
-using Contracts.DTOs.Compass;
 using Contracts.DTOs.Inventory;
 using Contracts.DTOs.Notification;
 using Contracts.DTOs.ProductEntryRequest;
@@ -573,20 +572,6 @@ public class ProductEntryRequestController : BaseController<ProductEntryRequest,
                         ? $"Returned to stock via Request #{request.Id}"
                         : $"Returned via Request #{request.Id} (حالة الصنف: {stateLabel})";
 
-                    var compassCreate = new CompassCreateDto
-                    {
-                        SerialNumber = serial,
-                        ProductName = product?.Name ?? "Unknown Product",
-                        RecipientName = request.ReceivedByUser?.PersonName ?? request.ReceivedByUser?.Username ?? "System",
-                        Place = request.Department?.Name ?? request.FromSource ?? "N/A",
-                        ExitDate = DateTime.UtcNow,
-                        Type = CompassType.Entry,
-                        DepartmentId = request.DepartmentId,
-                        ProductStateId = item.ProductStateId,
-                        ProductEntryRequestId = request.Id,
-                        Notes = "Returned from department: " + (item.Notes ?? request.Notes)
-                    };
-                    await _repositoryWrapper.Compasses.Create(compassCreate);
                     processedQty++;
                 }
             }
@@ -610,21 +595,6 @@ public class ProductEntryRequestController : BaseController<ProductEntryRequest,
                     IsDeleted = false
                 };
                 await _repositoryWrapper.ProductItems.CreateDirectAsync(productItem);
-
-                var compassCreate = new CompassCreateDto
-                {
-                    SerialNumber = serialNumber,
-                    ProductName = product?.Name ?? "Unknown Product",
-                    RecipientName = request.ReceivedByUser?.PersonName ?? request.ReceivedByUser?.Username ?? "System",
-                    Place = request.Department?.Name ?? request.FromSource ?? "N/A",
-                    ExitDate = DateTime.UtcNow,
-                    Type = CompassType.Entry,
-                    DepartmentId = request.DepartmentId,
-                    ProductStateId = item.ProductStateId,
-                    ProductEntryRequestId = request.Id,
-                    Notes = item.Notes ?? request.Notes
-                };
-                await _repositoryWrapper.Compasses.Create(compassCreate);
             }
         }
     }

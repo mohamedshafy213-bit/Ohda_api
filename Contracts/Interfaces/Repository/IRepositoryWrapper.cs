@@ -20,7 +20,6 @@ public interface IRepositoryWrapper
     IUserGroupRepository UserGroups { get; }
     IGroupPagePermissionRepository GroupPagePermissions { get; }
     IProductItemRepository ProductItems { get; }
-    ICompassRepository Compasses { get; }
     IApprovalConfigRepository ApprovalConfigs { get; }
     IDepartmentRepository Departments { get; }
     IProductStateRepository ProductStates { get; }

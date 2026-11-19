@@ -67,7 +67,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
 
             var tempUser = new User
             {
-                MilitaryNumber = user.MilitaryNumber,
+                Id = user.Id,
                 Username = user.Username,
                 Email = user.Email,
                 Role = user.Role,
@@ -86,17 +86,17 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             }
 
             var (token, expiresAt) = _jwtTokenGenerator.GenerateToken(tempUser);
-            var allowedPages = await _repositoryWrapper.UserPagePermissions.GetAllowedPagesForUserAsync(user.MilitaryNumber, user.Role, user.UserGroupId);
+            var allowedPages = await _repositoryWrapper.UserPagePermissions.GetAllowedPagesForUserAsync(user.Id, user.Role, user.UserGroupId);
 
             var userDto = new UserDto
             {
-                MilitaryNumber = user.MilitaryNumber,
+                Id = user.Id,
                 Username = user.Username,
                 Email = user.Email,
                 Role = user.Role,
-                Rank = user.Rank,
-                RankName = user.Rank?.ToString(),
                 PersonName = user.PersonName,
+                PhoneNumber = user.PhoneNumber,
+                JobTitle = user.JobTitle,
                 UserGroupId = user.UserGroupId,
                 UserGroupName = user.UserGroupName,
                 BranchId = user.BranchId,
@@ -137,11 +137,11 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     {
         try
         {
-            var militaryNumberClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (!long.TryParse(militaryNumberClaim, out var militaryNumber))
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!long.TryParse(userIdClaim, out var userId))
                 return Unauthorized();
 
-            var userDto = await _repositoryWrapper.Users.GetUserDtoByIdAsync(militaryNumber);
+            var userDto = await _repositoryWrapper.Users.GetUserDtoByIdAsync(userId);
             if (userDto == null)
             {
                 return NotFound(new SingleObjectResponseModel
@@ -151,7 +151,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 });
             }
 
-            var allowedPages = await _repositoryWrapper.UserPagePermissions.GetAllowedPagesForUserAsync(userDto.MilitaryNumber, userDto.Role, userDto.UserGroupId);
+            var allowedPages = await _repositoryWrapper.UserPagePermissions.GetAllowedPagesForUserAsync(userDto.Id, userDto.Role, userDto.UserGroupId);
 
             return Ok(new SingleObjectResponseModel<BootstrapResponseDto>
             {
@@ -181,11 +181,11 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     {
         try
         {
-            var militaryNumberClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (!long.TryParse(militaryNumberClaim, out var militaryNumber))
+            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!long.TryParse(userIdClaim, out var userId))
                 return Unauthorized();
 
-            var user = await _repositoryWrapper.Users.GetByIdWithGroupAsync(militaryNumber, trackChanges: true);
+            var user = await _repositoryWrapper.Users.GetByIdWithGroupAsync(userId, trackChanges: true);
             if (user == null)
                 return NotFound();
 
@@ -279,15 +279,15 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 });
             }
 
-            if (registerDto.MilitaryNumber > 0)
+            if (registerDto.Id > 0)
             {
-                var existingMilitary = await _repositoryWrapper.Users.ExistsAsync(registerDto.MilitaryNumber);
-                if (existingMilitary)
+                var userExistsWithId = await _repositoryWrapper.Users.ExistsAsync(registerDto.Id);
+                if (userExistsWithId)
                 {
                     return BadRequest(new SingleObjectResponseModel
                     {
                         IsDone = false,
-                        ReturnMessage = "الرقم العسكري مسجل مسبقاً لمستخدم آخر."
+                        ReturnMessage = "رقم المعرف مسجل مسبقاً لمستخدم آخر."
                     });
                 }
             }
@@ -327,10 +327,10 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 }
             }
 
-            long targetMilitaryNumber = registerDto.MilitaryNumber;
-            if (targetMilitaryNumber <= 0)
+            long targetUserId = registerDto.Id;
+            if (targetUserId <= 0)
             {
-                targetMilitaryNumber = await _repositoryWrapper.Users.GetNextMilitaryNumberAsync(targetBranchId);
+                targetUserId = await _repositoryWrapper.Users.GetNextUserIdAsync(targetBranchId);
             }
 
             int? validUserGroupId = (registerDto.UserGroupId.HasValue && registerDto.UserGroupId.Value > 0)
@@ -338,20 +338,21 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 : null;
 
             string rawPassword = string.IsNullOrWhiteSpace(registerDto.Password) ? "P@ssw0rd" : registerDto.Password;
-            var tempUser = new User { Username = registerDto.Username, MilitaryNumber = targetMilitaryNumber };
+            var tempUser = new User { Username = registerDto.Username, Id = targetUserId };
             string hashedPassword = PasswordHasherHelper.HashPassword(tempUser, rawPassword);
 
             string? email = !string.IsNullOrWhiteSpace(registerDto.Email) ? registerDto.Email.Trim() : null;
 
             var user = new User
             {
-                MilitaryNumber = targetMilitaryNumber,
+                Id = targetUserId,
                 Username = registerDto.Username.Trim(),
                 Email = email,
                 PasswordHash = hashedPassword,
                 Role = registerDto.Role != 0 ? registerDto.Role : UserRole.Employee,
-                Rank = registerDto.Rank,
                 PersonName = registerDto.PersonName?.Trim() ?? registerDto.Username.Trim(),
+                PhoneNumber = registerDto.PhoneNumber?.Trim(),
+                JobTitle = registerDto.JobTitle?.Trim(),
                 UserGroupId = validUserGroupId,
                 BranchId = targetBranchId,
                 MustChangePassword = true
@@ -362,13 +363,13 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
 
             var createdUserDto = new UserDto
             {
-                MilitaryNumber = user.MilitaryNumber,
+                Id = user.Id,
                 Username = user.Username,
                 Email = user.Email,
                 Role = user.Role,
-                Rank = user.Rank,
-                RankName = user.Rank?.ToString(),
                 PersonName = user.PersonName,
+                PhoneNumber = user.PhoneNumber,
+                JobTitle = user.JobTitle,
                 UserGroupId = user.UserGroupId,
                 UserGroupName = user.UserGroup?.Name,
                 BranchId = user.BranchId,
@@ -418,7 +419,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     {
         try
         {
-            if (!long.TryParse(id, out var militaryNumber))
+            if (!long.TryParse(id, out var userId))
                 return BadRequest("Invalid user ID");
 
             var roleClaim = User.FindFirst(ClaimTypes.Role)?.Value;
@@ -426,7 +427,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
             int? userBranchId = int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : null;
 
-            var existingUser = await _repositoryWrapper.Users.GetByIdWithGroupAsync(militaryNumber, trackChanges: true);
+            var existingUser = await _repositoryWrapper.Users.GetByIdWithGroupAsync(userId, trackChanges: true);
             if (existingUser == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المستخدم غير موجود" });
 
@@ -442,7 +443,8 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             existingUser.Username = updateDto.Username.Trim();
             existingUser.Email = !string.IsNullOrWhiteSpace(updateDto.Email) ? updateDto.Email.Trim() : null;
             existingUser.PersonName = updateDto.PersonName?.Trim();
-            existingUser.Rank = updateDto.Rank;
+            existingUser.PhoneNumber = updateDto.PhoneNumber?.Trim();
+            existingUser.JobTitle = updateDto.JobTitle?.Trim();
             existingUser.Role = (!isSuperAdmin && updateDto.Role == UserRole.SuperAdmin) ? existingUser.Role : (updateDto.Role != 0 ? updateDto.Role : existingUser.Role);
             existingUser.UserGroupId = (updateDto.UserGroupId.HasValue && updateDto.UserGroupId.Value > 0) ? updateDto.UserGroupId.Value : null;
 
@@ -465,13 +467,13 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
 
             var updatedUserDto = new UserDto
             {
-                MilitaryNumber = existingUser.MilitaryNumber,
+                Id = existingUser.Id,
                 Username = existingUser.Username,
                 Email = existingUser.Email,
                 Role = existingUser.Role,
-                Rank = existingUser.Rank,
-                RankName = existingUser.Rank?.ToString(),
                 PersonName = existingUser.PersonName,
+                PhoneNumber = existingUser.PhoneNumber,
+                JobTitle = existingUser.JobTitle,
                 UserGroupId = existingUser.UserGroupId,
                 UserGroupName = existingUser.UserGroup?.Name,
                 BranchId = existingUser.BranchId,
@@ -512,7 +514,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     {
         try
         {
-            if (!long.TryParse(id, out var militaryNumber))
+            if (!long.TryParse(id, out var userId))
                 return BadRequest("Invalid user ID");
 
             var roleClaim = User.FindFirst(ClaimTypes.Role)?.Value;
@@ -520,7 +522,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
             int? userBranchId = int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : null;
 
-            var existingUser = await _repositoryWrapper.Users.GetByIdWithGroupAsync(militaryNumber, trackChanges: true);
+            var existingUser = await _repositoryWrapper.Users.GetByIdWithGroupAsync(userId, trackChanges: true);
             if (existingUser == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المستخدم غير موجود" });
 
@@ -544,12 +546,12 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
 
             // Check if user has active/in-progress requests (Pending or In-progress)
             var pendingExitCount = await _context.ProductExitRequests
-                .CountAsync(r => (r.RequestedByUserId == militaryNumber || r.SupervisorId == militaryNumber || r.ManagerId == militaryNumber)
+                .CountAsync(r => (r.RequestedByUserId == userId || r.SupervisorId == userId || r.ManagerId == userId)
                               && !r.IsDeleted
                               && (r.Status == RequestStatus.Pending || r.Status == RequestStatus.SupervisorApproved || r.Status == RequestStatus.ManagerApproved));
 
             var pendingEntryCount = await _context.ProductEntryRequests
-                .CountAsync(r => (r.ReceivedByUserId == militaryNumber || r.SupervisorId == militaryNumber || r.ManagerId == militaryNumber)
+                .CountAsync(r => (r.ReceivedByUserId == userId || r.SupervisorId == userId || r.ManagerId == userId)
                               && !r.IsDeleted
                               && (r.Status == RequestStatus.Pending || r.Status == RequestStatus.SupervisorApproved || r.Status == RequestStatus.ManagerApproved));
 

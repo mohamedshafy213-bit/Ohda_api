@@ -44,7 +44,7 @@ public class UserRepository
         return await query
             .Include(u => u.UserGroup)
             .Include(u => u.Branch)
-            .FirstOrDefaultAsync(u => u.MilitaryNumber == id && !u.IsDeleted);
+            .FirstOrDefaultAsync(u => u.Id == id && !u.IsDeleted);
     }
 
     public void UpdateDirect(User user)
@@ -72,15 +72,16 @@ public class UserRepository
 
         var users = await query
             .OrderBy(u => u.Role)
-            .ThenBy(u => u.MilitaryNumber)
+            .ThenBy(u => u.Id)
             .Select(u => new UserDto
             {
-                MilitaryNumber = u.MilitaryNumber,
+                Id = u.Id,
                 Username = u.Username,
                 Email = u.Email,
                 Role = u.Role,
-                Rank = u.Rank,
                 PersonName = u.PersonName,
+                PhoneNumber = u.PhoneNumber,
+                JobTitle = u.JobTitle,
                 UserGroupId = u.UserGroupId,
                 UserGroupName = u.UserGroup != null ? u.UserGroup.Name : null,
                 BranchId = u.BranchId,
@@ -88,11 +89,6 @@ public class UserRepository
                 MustChangePassword = u.MustChangePassword
             })
             .ToListAsync();
-
-        foreach (var u in users)
-        {
-            u.RankName = u.Rank?.ToString();
-        }
 
         return users;
     }
@@ -106,13 +102,14 @@ public class UserRepository
             .Where(u => u.Username == cleanUsername && !u.IsDeleted)
             .Select(u => new UserLoginResult
             {
-                MilitaryNumber = u.MilitaryNumber,
+                Id = u.Id,
                 Username = u.Username,
                 Email = u.Email,
                 PasswordHash = u.PasswordHash,
                 Role = u.Role,
-                Rank = u.Rank,
                 PersonName = u.PersonName,
+                PhoneNumber = u.PhoneNumber,
+                JobTitle = u.JobTitle,
                 UserGroupId = u.UserGroupId,
                 UserGroupName = u.UserGroup != null ? u.UserGroup.Name : null,
                 BranchId = u.BranchId,
@@ -123,49 +120,45 @@ public class UserRepository
             })
             .FirstOrDefaultAsync();
 
-        if (result != null)
-        {
-            result.RankName = result.Rank?.ToString();
-        }
-
         return result;
     }
 
-    public async Task<bool> ExistsAsync(long militaryNumber)
+    public async Task<bool> ExistsAsync(long id)
     {
         return await RepositoryContext.Users
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .AnyAsync(u => u.MilitaryNumber == militaryNumber && !u.IsDeleted);
+            .AnyAsync(u => u.Id == id && !u.IsDeleted);
     }
 
-    public async Task<long> GetNextMilitaryNumberAsync(int branchId)
+    public async Task<long> GetNextUserIdAsync(int branchId)
     {
         long baseNumber = (branchId * 10000L) + 1;
         long maxInRange = (branchId + 1) * 10000L;
-        var maxMilitary = await RepositoryContext.Users
+        var maxId = await RepositoryContext.Users
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(u => u.MilitaryNumber >= baseNumber && u.MilitaryNumber < maxInRange)
-            .MaxAsync(u => (long?)u.MilitaryNumber);
+            .Where(u => u.Id >= baseNumber && u.Id < maxInRange)
+            .MaxAsync(u => (long?)u.Id);
 
-        return (maxMilitary ?? (baseNumber - 1)) + 1;
+        return (maxId ?? (baseNumber - 1)) + 1;
     }
 
-    public async Task<UserDto?> GetUserDtoByIdAsync(long militaryNumber)
+    public async Task<UserDto?> GetUserDtoByIdAsync(long id)
     {
         var dto = await RepositoryContext.Users
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(u => u.MilitaryNumber == militaryNumber && !u.IsDeleted)
+            .Where(u => u.Id == id && !u.IsDeleted)
             .Select(u => new UserDto
             {
-                MilitaryNumber = u.MilitaryNumber,
+                Id = u.Id,
                 Username = u.Username,
                 Email = u.Email,
                 Role = u.Role,
-                Rank = u.Rank,
                 PersonName = u.PersonName,
+                PhoneNumber = u.PhoneNumber,
+                JobTitle = u.JobTitle,
                 UserGroupId = u.UserGroupId,
                 UserGroupName = u.UserGroup != null ? u.UserGroup.Name : null,
                 BranchId = u.BranchId,
@@ -173,11 +166,6 @@ public class UserRepository
                 MustChangePassword = u.MustChangePassword
             })
             .FirstOrDefaultAsync();
-
-        if (dto != null)
-        {
-            dto.RankName = dto.Rank?.ToString();
-        }
 
         return dto;
     }

@@ -33,10 +33,10 @@ public class JwtTokenGenerator : IJwtTokenGenerator
 
         var claims = new List<Claim>
         {
-            new Claim(ClaimTypes.NameIdentifier, user.MilitaryNumber.ToString()),
+            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Name, user.Username),
             new Claim(ClaimTypes.Role, user.Role.ToString()),
-            new Claim("military_number", user.MilitaryNumber.ToString())
+            new Claim("user_id", user.Id.ToString())
         };
 
         if (!string.IsNullOrEmpty(user.Email))

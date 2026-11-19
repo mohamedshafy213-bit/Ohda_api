@@ -20,15 +20,15 @@ public interface IUserRepository : IRepositoryBase<User, UserDto, UserCreateDto,
     /// <summary>
     /// Check if a user exists by MilitaryNumber without loading navigation properties.
     /// </summary>
-    Task<bool> ExistsAsync(long militaryNumber);
+    Task<bool> ExistsAsync(long id);
 
     /// <summary>
     /// Lightweight projection query: loads UserDto with BranchName and UserGroupName directly.
     /// </summary>
-    Task<UserDto?> GetUserDtoByIdAsync(long militaryNumber);
+    Task<UserDto?> GetUserDtoByIdAsync(long id);
 
     /// <summary>
-    /// Get the next available MilitaryNumber using MAX() instead of a loop.
+    /// Get the next available User Id using MAX().
     /// </summary>
-    Task<long> GetNextMilitaryNumberAsync(int branchId);
+    Task<long> GetNextUserIdAsync(int branchId);
 }
