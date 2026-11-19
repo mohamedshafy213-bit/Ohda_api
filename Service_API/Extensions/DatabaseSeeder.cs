@@ -196,6 +196,117 @@ public static class DatabaseSeeder
                     await context.SaveChangesAsync();
                 }
             }
+
+            // 6. Ensure Default Workshop Categories & Sample Products
+            int branchId = defaultBranch?.Id ?? 1;
+            var categoriesExist = await context.Categories.IgnoreQueryFilters().AnyAsync(c => !c.IsDeleted && c.BranchId == branchId);
+            if (!categoriesExist)
+            {
+                var cats = new List<Category>
+                {
+                    new Category { Name = "زيوت وسوائل", Description = "زيوت المحرك، سوائل الفرامل، مياه التبريد، وزيت الفتيس", BranchId = branchId },
+                    new Category { Name = "فلاتر", Description = "فلاتر الزيت، الهواء، التكييف، والبنزين", BranchId = branchId },
+                    new Category { Name = "إطارات وبطاريات", Description = "إطارات السيارات والبطاريات بمختلف المقاسات", BranchId = branchId },
+                    new Category { Name = "قطع غيار ميكانيكا", Description = "تيل الفرامل، بوجيهات، سيور، مساعدين، طلمبات", BranchId = branchId },
+                    new Category { Name = "قطع غيار كهرباء", Description = "لمبات، فيوزات، حساسات، دينامو، ومارش", BranchId = branchId },
+                    new Category { Name = "مواد العناية والغسيل", Description = "شامبو، ملمعات، فواحات، معطرات، واكس", BranchId = branchId },
+                    new Category { Name = "عدد وأدوات", Description = "مفاتيح، رافعات، كمبروسر، وأدوات الورشة", BranchId = branchId }
+                };
+                await context.Categories.AddRangeAsync(cats);
+                await context.SaveChangesAsync();
+
+                var oilCat = cats.First(c => c.Name == "زيوت وسوائل");
+                var fltCat = cats.First(c => c.Name == "فلاتر");
+                var brkCat = cats.First(c => c.Name == "قطع غيار ميكانيكا");
+                var careCat = cats.First(c => c.Name == "مواد العناية والغسيل");
+
+                var sampleProducts = new List<Product>
+                {
+                    new Product
+                    {
+                        Name = "زيت شل هيلكس الترا 5W-40 (4 لتر)",
+                        SKU = "OIL-SHL-5W40",
+                        Barcode = "622100100101",
+                        CategoryId = oilCat.Id,
+                        Unit = "جالون",
+                        PurchasePrice = 950m,
+                        UnitPrice = 1200m,
+                        CurrentQuantity = 25m,
+                        MinQuantity = 5m,
+                        BranchId = branchId
+                    },
+                    new Product
+                    {
+                        Name = "فلتر زيت تويوتا أصلي",
+                        SKU = "FLT-TOY-01",
+                        Barcode = "622100100102",
+                        CategoryId = fltCat.Id,
+                        Unit = "قطعة",
+                        PurchasePrice = 150m,
+                        UnitPrice = 220m,
+                        CurrentQuantity = 18m,
+                        MinQuantity = 4m,
+                        BranchId = branchId
+                    },
+                    new Product
+                    {
+                        Name = "تيل فرامل أمامي كيا سيراتو",
+                        SKU = "BRK-KIA-FR",
+                        Barcode = "622100100103",
+                        CategoryId = brkCat.Id,
+                        Unit = "طقم",
+                        PurchasePrice = 450m,
+                        UnitPrice = 650m,
+                        CurrentQuantity = 6m,
+                        MinQuantity = 2m,
+                        BranchId = branchId
+                    },
+                    new Product
+                    {
+                        Name = "شامبو غسيل سيارات مركز مع واكس (5 لتر)",
+                        SKU = "CAR-SHM-5L",
+                        Barcode = "622100100104",
+                        CategoryId = careCat.Id,
+                        Unit = "عبوة",
+                        PurchasePrice = 120m,
+                        UnitPrice = 180m,
+                        CurrentQuantity = 12m,
+                        MinQuantity = 3m,
+                        BranchId = branchId
+                    }
+                };
+
+                await context.Products.AddRangeAsync(sampleProducts);
+                await context.SaveChangesAsync();
+
+                foreach (var p in sampleProducts)
+                {
+                    await context.Inventories.AddAsync(new Inventory
+                    {
+                        ProductId = p.Id,
+                        Quantity = (int)p.CurrentQuantity,
+                        MinStock = (int)p.MinQuantity,
+                        MaxStock = 500,
+                        BranchId = branchId
+                    });
+
+                    await context.StockMovements.AddAsync(new StockMovement
+                    {
+                        ProductId = p.Id,
+                        BranchId = branchId,
+                        MovementType = StockMovementType.PurchaseIn,
+                        Quantity = p.CurrentQuantity,
+                        QuantityBefore = 0,
+                        QuantityAfter = p.CurrentQuantity,
+                        CostPrice = p.PurchasePrice,
+                        UnitPrice = p.UnitPrice,
+                        Reference = "رصيد افتتاحي أولي للورشة",
+                        MovementDate = DateTime.UtcNow,
+                        UserName = "SuperAdmin"
+                    });
+                }
+                await context.SaveChangesAsync();
+            }
         }
         catch (Exception ex)
         {

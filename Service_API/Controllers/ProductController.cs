@@ -138,12 +138,25 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         if (dtos != null && dtos.Any())
         {
             var productIds = dtos.Select(d => d.Id).ToList();
+            var productsDb = await _context.Products.Where(p => productIds.Contains(p.Id)).ToListAsync();
+            var productMap = productsDb.ToDictionary(p => p.Id);
+
             var quantities = await _repositoryWrapper.Inventories.GetQuantitiesByProductIdsAsync(productIds);
             foreach (var dto in dtos)
             {
+                if (productMap.TryGetValue(dto.Id, out var prod))
+                {
+                    dto.Unit = prod.Unit ?? "قطعة";
+                    dto.CurrentQuantity = prod.CurrentQuantity;
+                    dto.MinQuantity = prod.MinQuantity;
+                }
                 int qty = quantities.TryGetValue(dto.Id, out int q) ? q : 0;
                 dto.Amount = qty;
                 dto.Quantity = qty;
+                if (dto.CurrentQuantity == 0 && qty > 0)
+                {
+                    dto.CurrentQuantity = qty;
+                }
             }
         }
         return HandleResponse(response);
@@ -165,14 +178,26 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
             });
         }
 
+        // Auto-generate SKU if omitted
         if (string.IsNullOrWhiteSpace(createDto.SKU))
         {
-            return BadRequest(new SingleObjectResponseModel
-            {
-                ErrorCode = Contracts.enums.ErrorCatalog.missingValues,
-                IsDone = false,
-                ReturnMessage = "رمز الصنف (SKU) مطلوب."
-            });
+            createDto.SKU = $"PRD-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(1000, 9999)}";
+        }
+
+        // Auto-generate Barcode if omitted
+        if (string.IsNullOrWhiteSpace(createDto.Barcode))
+        {
+            createDto.Barcode = createDto.SKU;
+        }
+
+        // Map CostPrice and SellingPrice if provided
+        if (createDto.CostPrice.HasValue)
+        {
+            createDto.PurchasePrice = createDto.CostPrice.Value;
+        }
+        if (createDto.SellingPrice.HasValue)
+        {
+            createDto.UnitPrice = createDto.SellingPrice.Value;
         }
 
         if (createDto.CategoryId <= 0)
@@ -299,6 +324,37 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                     }
 
                     await _repositoryWrapper.SaveAsync();
+
+                    var prodEntity = await _context.Products.FirstOrDefaultAsync(p => p.Id == createdProduct.Id);
+                    if (prodEntity != null)
+                    {
+                        prodEntity.Unit = string.IsNullOrWhiteSpace(createDto.Unit) ? "قطعة" : createDto.Unit;
+                        prodEntity.CurrentQuantity = initialAmount;
+                        prodEntity.MinQuantity = createDto.MinQuantity > 0 ? createDto.MinQuantity : 5;
+                        if (createDto.CostPrice.HasValue) prodEntity.PurchasePrice = createDto.CostPrice.Value;
+                        if (createDto.SellingPrice.HasValue) prodEntity.UnitPrice = createDto.SellingPrice.Value;
+
+                        // Record initial stock movement
+                        await _context.StockMovements.AddAsync(new StockMovement
+                        {
+                            ProductId = prodEntity.Id,
+                            BranchId = prodEntity.BranchId,
+                            MovementType = StockMovementType.PurchaseIn,
+                            Quantity = initialAmount,
+                            QuantityBefore = 0,
+                            QuantityAfter = initialAmount,
+                            CostPrice = prodEntity.PurchasePrice,
+                            UnitPrice = prodEntity.UnitPrice,
+                            Reference = "رصيد أولي عند إضافة الصنف",
+                            MovementDate = DateTime.UtcNow,
+                            UserName = User.Identity?.Name ?? "Admin"
+                        });
+                        await _context.SaveChangesAsync();
+                        createdProduct.Unit = prodEntity.Unit;
+                        createdProduct.CurrentQuantity = prodEntity.CurrentQuantity;
+                        createdProduct.MinQuantity = prodEntity.MinQuantity;
+                    }
+
                     createdProduct.Amount = initialAmount;
                     createdProduct.Quantity = initialAmount;
                 }
@@ -379,10 +435,224 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                     await _repositoryWrapper.SaveAsync();
                 }
             }
+
+            var prod = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId);
+            if (prod != null)
+            {
+                if (!string.IsNullOrWhiteSpace(updateDto.Unit)) prod.Unit = updateDto.Unit;
+                if (updateDto.CostPrice.HasValue) prod.PurchasePrice = updateDto.CostPrice.Value;
+                if (updateDto.SellingPrice.HasValue) prod.UnitPrice = updateDto.SellingPrice.Value;
+                if (updateDto.MinQuantity > 0) prod.MinQuantity = updateDto.MinQuantity;
+                prod.CurrentQuantity = updatedAmount;
+                await _context.SaveChangesAsync();
+            }
+
             _repositoryWrapper.Products.InvalidateCache();
             _repositoryWrapper.Inventories.InvalidateCache();
         }
         return HandleResponse(response);
+    }
+
+    [HttpGet("low-stock")]
+    public async Task<IActionResult> GetLowStockProducts()
+    {
+        var lowStock = await _context.Products
+            .Include(p => p.Category)
+            .Where(p => !p.IsDeleted && p.CurrentQuantity <= p.MinQuantity)
+            .OrderBy(p => p.CurrentQuantity)
+            .Select(p => new ProductDto
+            {
+                Id = p.Id,
+                Name = p.Name,
+                SKU = p.SKU,
+                Barcode = p.Barcode,
+                CategoryId = p.CategoryId,
+                CategoryName = p.Category != null ? p.Category.Name : null,
+                UnitPrice = p.UnitPrice,
+                PurchasePrice = p.PurchasePrice,
+                Unit = p.Unit ?? "قطعة",
+                CurrentQuantity = p.CurrentQuantity,
+                MinQuantity = p.MinQuantity,
+                Quantity = (int)p.CurrentQuantity,
+                Amount = (int)p.CurrentQuantity
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<ProductDto>
+        {
+            IsDone = true,
+            Objects = lowStock
+        });
+    }
+
+    [HttpPost("stock-movement")]
+    public async Task<IActionResult> RecordStockMovement([FromBody] StockMovementCreateDto dto)
+    {
+        if (dto.ProductId <= 0 || dto.Quantity == 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات حركة المخزون غير صالحة." });
+
+        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == dto.ProductId && !p.IsDeleted);
+        if (product == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المنتج غير موجود." });
+
+        var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == dto.ProductId && !i.IsDeleted);
+
+        decimal qtyBefore = product.CurrentQuantity;
+        decimal changeQty = dto.Quantity;
+        if (dto.MovementType == StockMovementType.JobUsed && changeQty > 0)
+        {
+            changeQty = -changeQty;
+        }
+        decimal qtyAfter = qtyBefore + changeQty;
+
+        if (qtyAfter < 0)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"الرصيد المتاح ({qtyBefore}) لا يكفي لصرف الكمية المطلوبة ({Math.Abs(changeQty)})."
+            });
+        }
+
+        product.CurrentQuantity = qtyAfter;
+        if (inventory != null)
+        {
+            inventory.Quantity = (int)qtyAfter;
+            inventory.LastUpdate = DateTime.UtcNow;
+        }
+
+        var userName = User.Identity?.Name ?? "Admin";
+        long? userId = null;
+        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+
+        var movement = new StockMovement
+        {
+            ProductId = dto.ProductId,
+            BranchId = product.BranchId,
+            MovementType = dto.MovementType,
+            Quantity = changeQty,
+            QuantityBefore = qtyBefore,
+            QuantityAfter = qtyAfter,
+            CostPrice = dto.CostPrice ?? product.PurchasePrice,
+            UnitPrice = dto.SellingPrice ?? product.UnitPrice,
+            Reference = dto.Reference,
+            Notes = dto.Notes,
+            MovementDate = DateTime.UtcNow,
+            UserId = userId,
+            UserName = userName
+        };
+
+        await _context.StockMovements.AddAsync(movement);
+        await _context.SaveChangesAsync();
+
+        _repositoryWrapper.Products.InvalidateCache();
+        _repositoryWrapper.Inventories.InvalidateCache();
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تسجيل حركة المخزون وتحديث الرصيد بنجاح.",
+            SingleObject = new
+            {
+                movement.Id,
+                movement.ProductId,
+                movement.Quantity,
+                movement.QuantityBefore,
+                movement.QuantityAfter,
+                movement.MovementType,
+                CurrentQuantity = product.CurrentQuantity
+            }
+        });
+    }
+
+    [HttpGet("{id}/movements")]
+    public async Task<IActionResult> GetProductMovements([FromRoute] int id)
+    {
+        var movements = await _context.StockMovements
+            .Include(m => m.Product)
+            .Where(m => m.ProductId == id && !m.IsDeleted)
+            .OrderByDescending(m => m.MovementDate)
+            .Take(100)
+            .Select(m => new StockMovementDto
+            {
+                Id = m.Id,
+                ProductId = m.ProductId,
+                ProductName = m.Product != null ? m.Product.Name : "",
+                ProductSKU = m.Product != null ? m.Product.SKU : "",
+                MovementType = m.MovementType,
+                Quantity = m.Quantity,
+                QuantityBefore = m.QuantityBefore,
+                QuantityAfter = m.QuantityAfter,
+                UnitPrice = m.UnitPrice,
+                CostPrice = m.CostPrice,
+                Reference = m.Reference,
+                Notes = m.Notes,
+                MovementDate = m.MovementDate,
+                UserId = m.UserId,
+                UserName = m.UserName
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<StockMovementDto>
+        {
+            IsDone = true,
+            Objects = movements
+        });
+    }
+
+    [HttpPost("quick-update")]
+    public async Task<IActionResult> QuickUpdate([FromBody] ProductQuickUpdateDto dto)
+    {
+        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == dto.Id && !p.IsDeleted);
+        if (product == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المنتج غير موجود." });
+
+        if (dto.SellingPrice.HasValue) product.UnitPrice = dto.SellingPrice.Value;
+        if (dto.CostPrice.HasValue) product.PurchasePrice = dto.CostPrice.Value;
+        if (dto.MinQuantity.HasValue) product.MinQuantity = dto.MinQuantity.Value;
+
+        if (dto.CurrentQuantity.HasValue && dto.CurrentQuantity.Value != product.CurrentQuantity)
+        {
+            decimal diff = dto.CurrentQuantity.Value - product.CurrentQuantity;
+            decimal before = product.CurrentQuantity;
+            product.CurrentQuantity = dto.CurrentQuantity.Value;
+
+            var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && !i.IsDeleted);
+            if (inventory != null)
+            {
+                inventory.Quantity = (int)product.CurrentQuantity;
+                inventory.LastUpdate = DateTime.UtcNow;
+            }
+
+            await _context.StockMovements.AddAsync(new StockMovement
+            {
+                ProductId = product.Id,
+                BranchId = product.BranchId,
+                MovementType = StockMovementType.ManualAdjustment,
+                Quantity = diff,
+                QuantityBefore = before,
+                QuantityAfter = product.CurrentQuantity,
+                CostPrice = product.PurchasePrice,
+                UnitPrice = product.UnitPrice,
+                Reference = "تعديل سريع للرصيد",
+                MovementDate = DateTime.UtcNow,
+                UserName = User.Identity?.Name ?? "Admin"
+            });
+        }
+
+        product.LastUpdate = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+
+        _repositoryWrapper.Products.InvalidateCache();
+        _repositoryWrapper.Inventories.InvalidateCache();
+
+        return Ok(new SingleObjectResponseModel<Product>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تحديث بيانات الصنف بنجاح.",
+            SingleObject = product
+        });
     }
 
     [HttpGet("barcode/{barcode}")]

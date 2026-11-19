@@ -18,6 +18,14 @@ public enum InventoryType
     Owned = 2
 }
 
+public enum StockMovementType
+{
+    PurchaseIn = 1,      // شراء / توريد جديد
+    JobUsed = 2,         // استهلاك في أمر شغل / صيانة سيارة
+    ManualAdjustment = 3,// تعديل رصيد يدوي / تسوية جرد
+    Return = 4           // مرتجع للمخزن
+}
+
 public enum TransactionType
 {
     StockIn = 1,

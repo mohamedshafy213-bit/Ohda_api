@@ -19,4 +19,22 @@ public class Product : TenantBaseTable
     public InventoryType InventoryType { get; set; } = InventoryType.Purchased;
     public decimal? PurchasePrice { get; set; }
     public decimal? AssetValue { get; set; }
+
+    // Workshop enhancements
+    public string Unit { get; set; } = "قطعة";
+    public decimal CurrentQuantity { get; set; } = 0;
+    public decimal MinQuantity { get; set; } = 5;
+
+    // Convenient aliases
+    public decimal CostPrice
+    {
+        get => PurchasePrice ?? 0;
+        set => PurchasePrice = value;
+    }
+
+    public decimal SellingPrice
+    {
+        get => UnitPrice ?? 0;
+        set => UnitPrice = value;
+    }
 }

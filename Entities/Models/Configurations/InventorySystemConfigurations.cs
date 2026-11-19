@@ -20,6 +20,9 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(p => p.UnitPrice).HasPrecision(18, 2);
         builder.Property(p => p.PurchasePrice).HasPrecision(18, 2);
         builder.Property(p => p.AssetValue).HasPrecision(18, 2);
+        builder.Property(p => p.Unit).HasMaxLength(50).HasDefaultValue("قطعة");
+        builder.Property(p => p.CurrentQuantity).HasPrecision(18, 2).HasDefaultValue(0);
+        builder.Property(p => p.MinQuantity).HasPrecision(18, 2).HasDefaultValue(5);
 
         builder.HasOne(p => p.Branch)
             .WithMany()
@@ -564,6 +567,35 @@ public class PackageItemConfiguration : IEntityTypeConfiguration<PackageItem>
             .WithMany()
             .HasForeignKey(pi => pi.UntrackedItemId)
             .IsRequired(false)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class StockMovementConfiguration : IEntityTypeConfiguration<StockMovement>
+{
+    public void Configure(EntityTypeBuilder<StockMovement> builder)
+    {
+        builder.HasKey(s => s.Id);
+        builder.HasIndex(s => s.BranchId);
+        builder.HasIndex(s => s.ProductId);
+        builder.HasIndex(s => s.MovementDate);
+
+        builder.Property(s => s.Quantity).HasPrecision(18, 2);
+        builder.Property(s => s.QuantityBefore).HasPrecision(18, 2);
+        builder.Property(s => s.QuantityAfter).HasPrecision(18, 2);
+        builder.Property(s => s.UnitPrice).HasPrecision(18, 2);
+        builder.Property(s => s.CostPrice).HasPrecision(18, 2);
+        builder.Property(s => s.Reference).HasMaxLength(200);
+        builder.Property(s => s.Notes).HasMaxLength(500);
+
+        builder.HasOne(s => s.Product)
+            .WithMany()
+            .HasForeignKey(s => s.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(s => s.Branch)
+            .WithMany()
+            .HasForeignKey(s => s.BranchId)
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

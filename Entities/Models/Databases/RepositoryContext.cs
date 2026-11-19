@@ -38,6 +38,7 @@ public class RepositoryContext : DbContext
     public virtual DbSet<UntrackedItem> UntrackedItems { get; set; } = null!;
     public virtual DbSet<Package> Packages { get; set; } = null!;
     public virtual DbSet<PackageItem> PackageItems { get; set; } = null!;
+    public virtual DbSet<StockMovement> StockMovements { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;
