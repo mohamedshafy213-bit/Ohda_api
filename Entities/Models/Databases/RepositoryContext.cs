@@ -53,6 +53,13 @@ public class RepositoryContext : DbContext
     public virtual DbSet<FinancialTransaction> FinancialTransactions { get; set; } = null!;
     public virtual DbSet<DailyClosing> DailyClosings { get; set; } = null!;
     public virtual DbSet<MonthClosing> MonthClosings { get; set; } = null!;
+    public virtual DbSet<Client> Clients { get; set; } = null!;
+    public virtual DbSet<Purchase> Purchases { get; set; } = null!;
+    public virtual DbSet<PurchaseItem> PurchaseItems { get; set; } = null!;
+    public virtual DbSet<SupplierPayment> SupplierPayments { get; set; } = null!;
+    public virtual DbSet<ClientPayment> ClientPayments { get; set; } = null!;
+    public virtual DbSet<ProductReturn> ProductReturns { get; set; } = null!;
+    public virtual DbSet<ProductReturnItem> ProductReturnItems { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

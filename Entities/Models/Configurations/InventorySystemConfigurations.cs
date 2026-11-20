@@ -485,6 +485,11 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Supplier>
         builder.HasIndex(s => s.BranchId);
         builder.HasIndex(s => s.IsDeleted);
 
+        builder.Property(s => s.CurrentBalance).HasPrecision(18, 2);
+        builder.Property(s => s.TaxNumber).HasMaxLength(50);
+        builder.Property(s => s.Address).HasMaxLength(250);
+        builder.Property(s => s.Notes).HasMaxLength(500);
+
         builder.HasOne(s => s.Branch)
             .WithMany()
             .HasForeignKey(s => s.BranchId)
@@ -906,6 +911,13 @@ public class MonthClosingConfiguration : IEntityTypeConfiguration<MonthClosing>
         builder.Property(c => c.TotalInvoiced).HasPrecision(18, 2);
         builder.Property(c => c.TotalCollected).HasPrecision(18, 2);
         builder.Property(c => c.TotalUnpaid).HasPrecision(18, 2);
+        builder.Property(c => c.TotalCashIn).HasPrecision(18, 2);
+        builder.Property(c => c.TotalCashOut).HasPrecision(18, 2);
+        builder.Property(c => c.TotalPurchases).HasPrecision(18, 2);
+        builder.Property(c => c.TotalSupplierReturns).HasPrecision(18, 2);
+        builder.Property(c => c.TotalClientReturns).HasPrecision(18, 2);
+        builder.Property(c => c.TotalClientReceivables).HasPrecision(18, 2);
+        builder.Property(c => c.TotalSupplierPayables).HasPrecision(18, 2);
         builder.Property(c => c.TotalExpenses).HasPrecision(18, 2);
         builder.Property(c => c.NetProfit).HasPrecision(18, 2);
         builder.Property(c => c.EstimatedPartsCost).HasPrecision(18, 2);
@@ -914,6 +926,205 @@ public class MonthClosingConfiguration : IEntityTypeConfiguration<MonthClosing>
         builder.Property(c => c.ClosedByUserName).HasMaxLength(100);
         builder.Property(c => c.ReopenedByUserName).HasMaxLength(100);
         builder.Property(c => c.Notes).HasMaxLength(500);
+    }
+}
+
+public class ClientConfiguration : IEntityTypeConfiguration<Client>
+{
+    public void Configure(EntityTypeBuilder<Client> builder)
+    {
+        builder.HasKey(c => c.Id);
+        builder.HasIndex(c => c.BranchId);
+        builder.HasIndex(c => c.Phone);
+        builder.Property(c => c.Name).IsRequired().HasMaxLength(150);
+        builder.Property(c => c.Phone).IsRequired().HasMaxLength(50);
+        builder.Property(c => c.Email).HasMaxLength(100);
+        builder.Property(c => c.NationalId).HasMaxLength(50);
+        builder.Property(c => c.CarPlate).HasMaxLength(50);
+        builder.Property(c => c.CarModel).HasMaxLength(100);
+        builder.Property(c => c.Address).HasMaxLength(250);
+        builder.Property(c => c.Notes).HasMaxLength(500);
+        builder.Property(c => c.CurrentBalance).HasPrecision(18, 2);
+    }
+}
+
+public class PurchaseConfiguration : IEntityTypeConfiguration<Purchase>
+{
+    public void Configure(EntityTypeBuilder<Purchase> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.BranchId);
+        builder.HasIndex(p => p.SupplierId);
+        builder.HasIndex(p => p.PurchaseDate);
+
+        builder.Property(p => p.InvoiceNumber).IsRequired().HasMaxLength(100);
+        builder.Property(p => p.SubTotal).HasPrecision(18, 2);
+        builder.Property(p => p.Tax).HasPrecision(18, 2);
+        builder.Property(p => p.TotalAmount).HasPrecision(18, 2);
+        builder.Property(p => p.PaidAmount).HasPrecision(18, 2);
+        builder.Property(p => p.RemainingBalance).HasPrecision(18, 2);
+        builder.Property(p => p.InvoiceImageUrl).HasMaxLength(500);
+        builder.Property(p => p.Notes).HasMaxLength(500);
+        builder.Property(p => p.CreatedByUserName).HasMaxLength(100);
+
+        builder.HasOne(p => p.Supplier)
+            .WithMany()
+            .HasForeignKey(p => p.SupplierId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(p => p.FinancialAccount)
+            .WithMany()
+            .HasForeignKey(p => p.FinancialAccountId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasMany(p => p.Items)
+            .WithOne(i => i.Purchase)
+            .HasForeignKey(i => i.PurchaseId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class PurchaseItemConfiguration : IEntityTypeConfiguration<PurchaseItem>
+{
+    public void Configure(EntityTypeBuilder<PurchaseItem> builder)
+    {
+        builder.HasKey(i => i.Id);
+        builder.HasIndex(i => i.PurchaseId);
+        builder.HasIndex(i => i.ProductId);
+
+        builder.Property(i => i.Quantity).HasPrecision(18, 2);
+        builder.Property(i => i.UnitCost).HasPrecision(18, 2);
+        builder.Property(i => i.TotalCost).HasPrecision(18, 2);
+        builder.Property(i => i.Notes).HasMaxLength(300);
+
+        builder.HasOne(i => i.Product)
+            .WithMany()
+            .HasForeignKey(i => i.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class SupplierPaymentConfiguration : IEntityTypeConfiguration<SupplierPayment>
+{
+    public void Configure(EntityTypeBuilder<SupplierPayment> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.SupplierId);
+        builder.HasIndex(p => p.PaymentDate);
+
+        builder.Property(p => p.Amount).HasPrecision(18, 2);
+        builder.Property(p => p.Reference).HasMaxLength(100);
+        builder.Property(p => p.Notes).HasMaxLength(500);
+        builder.Property(p => p.CreatedByUserName).HasMaxLength(100);
+
+        builder.HasOne(p => p.Supplier)
+            .WithMany()
+            .HasForeignKey(p => p.SupplierId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(p => p.FinancialAccount)
+            .WithMany()
+            .HasForeignKey(p => p.FinancialAccountId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class ClientPaymentConfiguration : IEntityTypeConfiguration<ClientPayment>
+{
+    public void Configure(EntityTypeBuilder<ClientPayment> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.ClientId);
+        builder.HasIndex(p => p.PaymentDate);
+
+        builder.Property(p => p.Amount).HasPrecision(18, 2);
+        builder.Property(p => p.Reference).HasMaxLength(100);
+        builder.Property(p => p.Notes).HasMaxLength(500);
+        builder.Property(p => p.CreatedByUserName).HasMaxLength(100);
+
+        builder.HasOne(p => p.Client)
+            .WithMany()
+            .HasForeignKey(p => p.ClientId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(p => p.JobCard)
+            .WithMany()
+            .HasForeignKey(p => p.JobCardId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(p => p.FinancialAccount)
+            .WithMany()
+            .HasForeignKey(p => p.FinancialAccountId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class ProductReturnConfiguration : IEntityTypeConfiguration<ProductReturn>
+{
+    public void Configure(EntityTypeBuilder<ProductReturn> builder)
+    {
+        builder.HasKey(r => r.Id);
+        builder.HasIndex(r => r.BranchId);
+        builder.HasIndex(r => r.ReturnType);
+        builder.HasIndex(r => r.ReturnDate);
+
+        builder.Property(r => r.ReturnNumber).IsRequired().HasMaxLength(100);
+        builder.Property(r => r.TotalAmount).HasPrecision(18, 2);
+        builder.Property(r => r.TotalCostValue).HasPrecision(18, 2);
+        builder.Property(r => r.Reason).HasMaxLength(300);
+        builder.Property(r => r.Notes).HasMaxLength(500);
+        builder.Property(r => r.CreatedByUserName).HasMaxLength(100);
+
+        builder.HasOne(r => r.Supplier)
+            .WithMany()
+            .HasForeignKey(r => r.SupplierId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(r => r.Client)
+            .WithMany()
+            .HasForeignKey(r => r.ClientId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(r => r.OriginalPurchase)
+            .WithMany()
+            .HasForeignKey(r => r.OriginalPurchaseId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(r => r.OriginalJobCard)
+            .WithMany()
+            .HasForeignKey(r => r.OriginalJobCardId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(r => r.FinancialAccount)
+            .WithMany()
+            .HasForeignKey(r => r.FinancialAccountId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasMany(r => r.Items)
+            .WithOne(i => i.ProductReturn)
+            .HasForeignKey(i => i.ProductReturnId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class ProductReturnItemConfiguration : IEntityTypeConfiguration<ProductReturnItem>
+{
+    public void Configure(EntityTypeBuilder<ProductReturnItem> builder)
+    {
+        builder.HasKey(i => i.Id);
+        builder.HasIndex(i => i.ProductReturnId);
+        builder.HasIndex(i => i.ProductId);
+
+        builder.Property(i => i.Quantity).HasPrecision(18, 2);
+        builder.Property(i => i.UnitPrice).HasPrecision(18, 2);
+        builder.Property(i => i.CostPrice).HasPrecision(18, 2);
+        builder.Property(i => i.TotalPrice).HasPrecision(18, 2);
+        builder.Property(i => i.Notes).HasMaxLength(300);
+
+        builder.HasOne(i => i.Product)
+            .WithMany()
+            .HasForeignKey(i => i.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
 

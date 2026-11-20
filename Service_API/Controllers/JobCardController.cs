@@ -184,6 +184,71 @@ public class JobCardController : ControllerBase
             job.RemainingBalance = job.TotalAmount;
         }
 
+        // Link with Client entity
+        var branchId = job.BranchId > 0 ? job.BranchId : 1;
+        Client? client = null;
+        if (dto.ClientId.HasValue && dto.ClientId.Value > 0)
+        {
+            client = await _context.Clients.FirstOrDefaultAsync(c => c.Id == dto.ClientId.Value && c.BranchId == branchId && !c.IsDeleted);
+        }
+        else if (!string.IsNullOrWhiteSpace(dto.CustomerPhone))
+        {
+            client = await _context.Clients.FirstOrDefaultAsync(c => c.Phone == dto.CustomerPhone.Trim() && c.BranchId == branchId && !c.IsDeleted);
+        }
+
+        if (client == null && !string.IsNullOrWhiteSpace(dto.CustomerName))
+        {
+            client = new Client
+            {
+                BranchId = branchId,
+                Name = dto.CustomerName.Trim(),
+                Phone = dto.CustomerPhone?.Trim() ?? "",
+                CarPlate = dto.CarPlate?.Trim(),
+                CarModel = dto.CarModel?.Trim(),
+                CurrentBalance = 0,
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.Clients.AddAsync(client);
+            await _context.SaveChangesAsync();
+        }
+
+        if (client != null)
+        {
+            job.ClientId = client.Id;
+            if (job.RemainingBalance > 0)
+            {
+                client.CurrentBalance += job.RemainingBalance;
+            }
+        }
+
+        // Handle financial income if initial payment made
+        if (job.PaidAmount > 0)
+        {
+            var account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+            if (account != null)
+            {
+                var balanceBefore = account.CurrentBalance;
+                account.CurrentBalance += job.PaidAmount;
+
+                var finTx = new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = account.Id,
+                    TransactionType = FinancialTransactionType.Income,
+                    Amount = job.PaidAmount,
+                    BalanceBefore = balanceBefore,
+                    BalanceAfter = account.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = $"تحصيل دفعة أولى لأمر الشغل #{job.JobNumber}",
+                    JobCardId = job.Id,
+                    Notes = $"تحصيل من العميل: {job.CustomerName}",
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.FinancialTransactions.AddAsync(finTx);
+            }
+        }
+
         await _context.JobCards.AddAsync(job);
         await _context.SaveChangesAsync();
 
@@ -388,6 +453,41 @@ public class JobCardController : ControllerBase
             }
         }
 
+        // Deduct from client balance
+        if (job.ClientId.HasValue)
+        {
+            var client = await _context.Clients.FirstOrDefaultAsync(c => c.Id == job.ClientId.Value && !c.IsDeleted);
+            if (client != null)
+            {
+                client.CurrentBalance -= dto.Amount;
+            }
+        }
+
+        // Record income into cashbox
+        var account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == job.BranchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+        if (account != null)
+        {
+            var balanceBefore = account.CurrentBalance;
+            account.CurrentBalance += dto.Amount;
+
+            var finTx = new FinancialTransaction
+            {
+                BranchId = job.BranchId,
+                AccountId = account.Id,
+                TransactionType = FinancialTransactionType.Income,
+                Amount = dto.Amount,
+                BalanceBefore = balanceBefore,
+                BalanceAfter = account.CurrentBalance,
+                TransactionDate = DateTime.UtcNow,
+                Reference = $"تحصيل دفعة لأمر الشغل #{job.JobNumber}",
+                JobCardId = job.Id,
+                Notes = $"تحصيل من العميل: {job.CustomerName}",
+                UserName = userName,
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.FinancialTransactions.AddAsync(finTx);
+        }
+
         job.LastUpdate = DateTime.UtcNow;
         await _context.SaveChangesAsync();
 
@@ -513,6 +613,7 @@ public class JobCardController : ControllerBase
         {
             Id = j.Id,
             JobNumber = j.JobNumber,
+            ClientId = j.ClientId,
             CustomerName = j.CustomerName,
             CustomerPhone = j.CustomerPhone,
             CarPlate = j.CarPlate,

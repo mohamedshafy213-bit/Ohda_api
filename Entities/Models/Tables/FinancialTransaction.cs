@@ -21,6 +21,12 @@ public class FinancialTransaction : TenantBaseTable
     public int? ExpenseId { get; set; }
     public Expense? Expense { get; set; }
 
+    public int? PurchaseId { get; set; }
+    public Purchase? Purchase { get; set; }
+
+    public int? ProductReturnId { get; set; }
+    public ProductReturn? ProductReturn { get; set; }
+
     public string? Notes { get; set; }
     public long? UserId { get; set; }
     public string? UserName { get; set; }

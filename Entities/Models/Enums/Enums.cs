@@ -20,10 +20,12 @@ public enum InventoryType
 
 public enum StockMovementType
 {
-    PurchaseIn = 1,      // شراء / توريد جديد
-    JobUsed = 2,         // استهلاك في أمر شغل / صيانة سيارة
-    ManualAdjustment = 3,// تعديل رصيد يدوي / تسوية جرد
-    Return = 4           // مرتجع للمخزن
+    PurchaseIn = 1,       // شراء / توريد جديد
+    JobUsed = 2,          // استهلاك في أمر شغل / صيانة سيارة
+    ManualAdjustment = 3, // تعديل رصيد يدوي / تسوية جرد
+    Return = 4,           // مرتجع عام
+    SupplierReturn = 5,   // مرتجع لمورد (صادر)
+    ClientReturn = 6      // مرتجع من عميل (وارد)
 }
 
 public enum TransactionType
@@ -124,6 +126,26 @@ public enum FinancialTransactionType
     Transfer = 3,    // تحويل بين الحسابات
     Adjustment = 4   // تسوية عجز أو زيادة
 }
+
+public enum PurchasePaymentType
+{
+    PaidNow = 1,    // مسدد فوري
+    OnCredit = 2,   // آجل بالكامل
+    Partial = 3     // دفع جزئي
+}
+
+public enum ProductReturnType
+{
+    SupplierReturn = 1, // مرتجع لمورد
+    ClientReturn = 2    // مرتجع من عميل
+}
+
+public enum RefundMethod
+{
+    AccountBalance = 1, // تسوية رصيد بالحساب
+    CashRefund = 2      // استرداد نقدي من الخزينة
+}
+
 
 
 

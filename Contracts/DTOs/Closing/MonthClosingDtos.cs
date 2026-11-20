@@ -12,8 +12,19 @@ public class MonthClosingSummaryDto
     public decimal TotalCollected { get; set; }
     public decimal TotalUnpaid { get; set; }
 
+    public decimal TotalCashIn { get; set; }
+    public decimal TotalCashOut { get; set; }
+
+    public decimal TotalPurchases { get; set; }
+    public decimal TotalSupplierReturns { get; set; }
+    public decimal TotalClientReturns { get; set; }
+
+    public decimal TotalClientReceivables { get; set; }
+    public decimal TotalSupplierPayables { get; set; }
+
     public decimal TotalExpenses { get; set; }
     public decimal NetProfit { get; set; }
+    public decimal NetResult => TotalCollected - TotalExpenses - TotalPurchases;
 
     public decimal EstimatedPartsCost { get; set; }
     public decimal EstimatedGrossProfit { get; set; }

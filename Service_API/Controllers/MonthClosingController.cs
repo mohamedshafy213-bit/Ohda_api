@@ -134,6 +134,34 @@ public class MonthClosingController : ControllerBase
             .Where(p => !p.IsDeleted && p.Month == m && p.Year == y)
             .SumAsync(p => p.NetSalary);
 
+        // 6. Purchases & Returns
+        var purchases = await _context.Purchases
+            .Where(p => !p.IsDeleted && p.PurchaseDate.Month == m && p.PurchaseDate.Year == y)
+            .ToListAsync();
+        decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
+
+        var returns = await _context.ProductReturns
+            .Where(r => !r.IsDeleted && r.ReturnDate.Month == m && r.ReturnDate.Year == y)
+            .ToListAsync();
+        decimal totalSupplierReturns = returns.Where(r => r.ReturnType == ProductReturnType.SupplierReturn).Sum(r => r.TotalAmount);
+        decimal totalClientReturns = returns.Where(r => r.ReturnType == ProductReturnType.ClientReturn).Sum(r => r.TotalAmount);
+
+        // 7. Receivables (Clients) & Payables (Suppliers)
+        decimal totalClientReceivables = await _context.Clients
+            .Where(c => !c.IsDeleted && c.CurrentBalance > 0)
+            .SumAsync(c => c.CurrentBalance);
+
+        decimal totalSupplierPayables = await _context.Suppliers
+            .Where(s => !s.IsDeleted && s.CurrentBalance > 0)
+            .SumAsync(s => s.CurrentBalance);
+
+        // 8. Cash In / Out
+        var transactions = await _context.FinancialTransactions
+            .Where(t => !t.IsDeleted && t.TransactionDate.Month == m && t.TransactionDate.Year == y)
+            .ToListAsync();
+        decimal totalCashIn = transactions.Where(t => t.TransactionType == FinancialTransactionType.Income).Sum(t => t.Amount);
+        decimal totalCashOut = transactions.Where(t => t.TransactionType == FinancialTransactionType.Expense).Sum(t => t.Amount);
+
         // Profit Calculations
         decimal netProfit = totalCollected - totalExpenses;
         decimal estimatedGrossProfit = totalInvoiced - estimatedPartsCost;
@@ -148,6 +176,13 @@ public class MonthClosingController : ControllerBase
             TotalInvoiced = totalInvoiced,
             TotalCollected = totalCollected,
             TotalUnpaid = totalUnpaid,
+            TotalCashIn = totalCashIn,
+            TotalCashOut = totalCashOut,
+            TotalPurchases = totalPurchases,
+            TotalSupplierReturns = totalSupplierReturns,
+            TotalClientReturns = totalClientReturns,
+            TotalClientReceivables = totalClientReceivables,
+            TotalSupplierPayables = totalSupplierPayables,
             TotalExpenses = totalExpenses,
             NetProfit = netProfit,
             EstimatedPartsCost = estimatedPartsCost,
@@ -203,6 +238,32 @@ public class MonthClosingController : ControllerBase
         decimal netProfit = totalCollected - totalExpenses;
         int unpaidJobsCount = jobs.Count(j => j.RemainingBalance > 0);
 
+        // 6. Purchases & Returns
+        var purchases = await _context.Purchases
+            .Where(p => !p.IsDeleted && p.PurchaseDate.Month == dto.Month && p.PurchaseDate.Year == dto.Year)
+            .ToListAsync();
+        decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
+
+        var returns = await _context.ProductReturns
+            .Where(r => !r.IsDeleted && r.ReturnDate.Month == dto.Month && r.ReturnDate.Year == dto.Year)
+            .ToListAsync();
+        decimal totalSupplierReturns = returns.Where(r => r.ReturnType == ProductReturnType.SupplierReturn).Sum(r => r.TotalAmount);
+        decimal totalClientReturns = returns.Where(r => r.ReturnType == ProductReturnType.ClientReturn).Sum(r => r.TotalAmount);
+
+        decimal totalClientReceivables = await _context.Clients
+            .Where(c => !c.IsDeleted && c.CurrentBalance > 0)
+            .SumAsync(c => c.CurrentBalance);
+
+        decimal totalSupplierPayables = await _context.Suppliers
+            .Where(s => !s.IsDeleted && s.CurrentBalance > 0)
+            .SumAsync(s => s.CurrentBalance);
+
+        var transactions = await _context.FinancialTransactions
+            .Where(t => !t.IsDeleted && t.TransactionDate.Month == dto.Month && t.TransactionDate.Year == dto.Year)
+            .ToListAsync();
+        decimal totalCashIn = transactions.Where(t => t.TransactionType == FinancialTransactionType.Income).Sum(t => t.Amount);
+        decimal totalCashOut = transactions.Where(t => t.TransactionType == FinancialTransactionType.Expense).Sum(t => t.Amount);
+
         var userName = User.Identity?.Name ?? "Admin";
 
         if (existing != null)
@@ -213,6 +274,13 @@ public class MonthClosingController : ControllerBase
             existing.TotalInvoiced = totalInvoiced;
             existing.TotalCollected = totalCollected;
             existing.TotalUnpaid = totalUnpaid;
+            existing.TotalCashIn = totalCashIn;
+            existing.TotalCashOut = totalCashOut;
+            existing.TotalPurchases = totalPurchases;
+            existing.TotalSupplierReturns = totalSupplierReturns;
+            existing.TotalClientReturns = totalClientReturns;
+            existing.TotalClientReceivables = totalClientReceivables;
+            existing.TotalSupplierPayables = totalSupplierPayables;
             existing.TotalExpenses = totalExpenses;
             existing.NetProfit = netProfit;
             existing.StockValueAtClosing = stockValue;
@@ -229,6 +297,13 @@ public class MonthClosingController : ControllerBase
                 TotalInvoiced = totalInvoiced,
                 TotalCollected = totalCollected,
                 TotalUnpaid = totalUnpaid,
+                TotalCashIn = totalCashIn,
+                TotalCashOut = totalCashOut,
+                TotalPurchases = totalPurchases,
+                TotalSupplierReturns = totalSupplierReturns,
+                TotalClientReturns = totalClientReturns,
+                TotalClientReceivables = totalClientReceivables,
+                TotalSupplierPayables = totalSupplierPayables,
                 TotalExpenses = totalExpenses,
                 NetProfit = netProfit,
                 StockValueAtClosing = stockValue,

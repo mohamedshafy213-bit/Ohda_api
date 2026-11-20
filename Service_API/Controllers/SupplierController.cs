@@ -1,7 +1,9 @@
 using Contracts.DTOs.Supplier;
+using Contracts.enums;
 using Contracts.interfaces.Repository;
 using Contracts.Responses;
 using Entities.Models.Databases;
+using Entities.Models.Enums;
 using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -23,6 +25,257 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
         _context = context;
     }
 
+    private int GetUserBranchId()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
+    }
+
+    [HttpGet]
+    public override async Task<IActionResult> GetAll([FromQuery] int? pageNumber = null, [FromQuery] int? pageSize = null)
+    {
+        var branchId = GetUserBranchId();
+        var suppliers = await _context.Suppliers
+            .Where(s => s.BranchId == branchId && !s.IsDeleted)
+            .OrderBy(s => s.CompanyName)
+            .Select(s => new SupplierDto
+            {
+                Id = s.Id,
+                CompanyName = s.CompanyName,
+                ContactName = s.ContactName,
+                Phone = s.Phone,
+                Email = s.Email,
+                TaxNumber = s.TaxNumber,
+                Address = s.Address,
+                Notes = s.Notes,
+                CurrentBalance = s.CurrentBalance
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<SupplierDto>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Suppliers loaded successfully",
+            Objects = suppliers,
+            TotalCount = suppliers.Count
+        });
+    }
+
+    [HttpGet("{id}")]
+    public async Task<IActionResult> GetById(int id)
+    {
+        var branchId = GetUserBranchId();
+        var s = await _context.Suppliers
+            .FirstOrDefaultAsync(x => x.Id == id && x.BranchId == branchId && !x.IsDeleted);
+
+        if (s == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد غير موجود." });
+
+        var dto = new SupplierDto
+        {
+            Id = s.Id,
+            CompanyName = s.CompanyName,
+            ContactName = s.ContactName,
+            Phone = s.Phone,
+            Email = s.Email,
+            TaxNumber = s.TaxNumber,
+            Address = s.Address,
+            Notes = s.Notes,
+            CurrentBalance = s.CurrentBalance
+        };
+
+        return Ok(new SingleObjectResponseModel<SupplierDto>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Supplier retrieved successfully",
+            SingleObject = dto
+        });
+    }
+
+    [HttpGet("{id}/statement")]
+    public async Task<IActionResult> GetStatement(int id)
+    {
+        var branchId = GetUserBranchId();
+        var supplier = await _context.Suppliers
+            .FirstOrDefaultAsync(s => s.Id == id && s.BranchId == branchId && !s.IsDeleted);
+
+        if (supplier == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد غير موجود." });
+
+        var statement = new List<SupplierStatementItemDto>();
+
+        // 1. Purchases
+        var purchases = await _context.Purchases
+            .Where(p => p.SupplierId == id && p.BranchId == branchId && !p.IsDeleted)
+            .OrderBy(p => p.PurchaseDate)
+            .ToListAsync();
+
+        foreach (var p in purchases)
+        {
+            statement.Add(new SupplierStatementItemDto
+            {
+                Date = p.PurchaseDate,
+                Type = "فاتورة مشتريات وتوريد",
+                Reference = $"فاتورة شراء #{p.InvoiceNumber}",
+                Debit = p.PaidAmount,      // المدفوع عند الشراء
+                Credit = p.TotalAmount,    // إجمالي قيمة الفاتورة (مستحق للمورد)
+                Notes = p.Notes
+            });
+        }
+
+        // 2. Direct Supplier Payments
+        var payments = await _context.SupplierPayments
+            .Where(p => p.SupplierId == id && p.BranchId == branchId && !p.IsDeleted)
+            .OrderBy(p => p.PaymentDate)
+            .ToListAsync();
+
+        foreach (var p in payments)
+        {
+            statement.Add(new SupplierStatementItemDto
+            {
+                Date = p.PaymentDate,
+                Type = "سداد دفعة للمورد",
+                Reference = p.Reference ?? $"سند صرف #{p.Id}",
+                Debit = p.Amount,   // خفض في المديونية
+                Credit = 0,
+                Notes = p.Notes
+            });
+        }
+
+        // 3. Supplier Returns (merchandise returned to supplier)
+        var returns = await _context.ProductReturns
+            .Where(r => r.SupplierId == id && r.ReturnType == ProductReturnType.SupplierReturn && r.BranchId == branchId && !r.IsDeleted)
+            .OrderBy(r => r.ReturnDate)
+            .ToListAsync();
+
+        foreach (var r in returns)
+        {
+            statement.Add(new SupplierStatementItemDto
+            {
+                Date = r.ReturnDate,
+                Type = "مرتجع بضاعة لمورد",
+                Reference = $"إشعار مرتجع #{r.ReturnNumber}",
+                Debit = r.TotalAmount, // خفض في المديونية
+                Credit = 0,
+                Notes = r.Reason
+            });
+        }
+
+        // Order chronologically and calculate running balance
+        var ordered = statement.OrderBy(s => s.Date).ToList();
+        decimal runningBalance = 0;
+        foreach (var s in ordered)
+        {
+            // Credit increases what we owe the supplier, Debit decreases it
+            runningBalance += (s.Credit - s.Debit);
+            s.BalanceAfter = runningBalance;
+        }
+
+        return Ok(new ListOfObjectsResponseModel<SupplierStatementItemDto>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Statement loaded successfully",
+            Objects = ordered,
+            TotalCount = ordered.Count
+        });
+    }
+
+    [HttpPost("record-payment")]
+    public async Task<IActionResult> RecordPayment([FromBody] SupplierPaymentCreateDto dto)
+    {
+        if (dto.SupplierId <= 0 || dto.Amount <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "يرجى تحديد المورد وقيمة السداد الصالحة." });
+
+        var branchId = GetUserBranchId();
+        var currentUserName = User.Identity?.Name ?? "Admin";
+
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            var supplier = await _context.Suppliers
+                .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && s.BranchId == branchId && !s.IsDeleted);
+
+            if (supplier == null)
+                return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد غير موجود." });
+
+            // 1. Decrease what we owe the supplier
+            supplier.CurrentBalance -= dto.Amount;
+
+            // 2. Create SupplierPayment record
+            var payment = new SupplierPayment
+            {
+                BranchId = branchId,
+                SupplierId = supplier.Id,
+                Amount = dto.Amount,
+                PaymentMethod = dto.PaymentMethod,
+                FinancialAccountId = dto.FinancialAccountId,
+                Reference = dto.Reference ?? $"سند صرف دفعة مورد",
+                Notes = dto.Notes,
+                CreatedByUserName = currentUserName,
+                PaymentDate = DateTime.UtcNow,
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.SupplierPayments.AddAsync(payment);
+
+            // 3. Deduct money from Financial Account (CashBox / Bank / InstaPay)
+            FinancialAccount? account = null;
+            if (dto.FinancialAccountId.HasValue && dto.FinancialAccountId.Value > 0)
+            {
+                account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FinancialAccountId.Value && a.BranchId == branchId);
+            }
+            if (account == null)
+            {
+                account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+            }
+
+            if (account != null)
+            {
+                var balanceBefore = account.CurrentBalance;
+                account.CurrentBalance -= dto.Amount;
+
+                var finTx = new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = account.Id,
+                    TransactionType = FinancialTransactionType.Expense,
+                    Amount = dto.Amount,
+                    BalanceBefore = balanceBefore,
+                    BalanceAfter = account.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = $"سداد للمورد: {supplier.CompanyName}",
+                    Notes = dto.Notes ?? $"سند صرف دفعة لحساب المورد",
+                    UserName = currentUserName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.FinancialTransactions.AddAsync(finTx);
+            }
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new SingleObjectResponseModel<object>
+            {
+                ErrorCode = ErrorCatalog.noError,
+                IsDone = true,
+                ReturnMessage = $"تم تسجيل سداد {dto.Amount:N2} ج.م للمورد بنجاح. رصيد المورد المتبقي: {supplier.CurrentBalance:N2} ج.م",
+                SingleObject = new { supplier.Id, supplier.CurrentBalance }
+            });
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+            return BadRequest(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.DataBaseFauiler,
+                IsDone = false,
+                ReturnMessage = $"فشل تسجيل السداد: {ex.Message}"
+            });
+        }
+    }
+
     [HttpDelete("{id}")]
     public override async Task<IActionResult> Delete([FromRoute] string id)
     {
@@ -34,12 +287,14 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد غير موجود." });
 
         var linkedProductsCount = await _context.Products.CountAsync(p => p.SupplierId == supplierId && !p.IsDeleted);
-        if (linkedProductsCount > 0)
+        var linkedPurchasesCount = await _context.Purchases.CountAsync(p => p.SupplierId == supplierId && !p.IsDeleted);
+
+        if (linkedProductsCount > 0 || linkedPurchasesCount > 0)
         {
             return BadRequest(new SingleObjectResponseModel
             {
                 IsDone = false,
-                ReturnMessage = $"لا يمكن حذف هذا المورد لأنه مسجل لـ ({linkedProductsCount}) أصناف في المخزون. يرجى تعديل الأصناف أولاً."
+                ReturnMessage = $"لا يمكن حذف هذا المورد لوجود ({linkedProductsCount}) أصناف و ({linkedPurchasesCount}) فواتير شراء مرتبطة به. يرجى تسوية الحسابات أولاً."
             });
         }
 

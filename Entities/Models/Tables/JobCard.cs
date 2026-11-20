@@ -6,6 +6,9 @@ namespace Entities.Models.Tables;
 public class JobCard : TenantBaseTable
 {
     public string JobNumber { get; set; } = string.Empty;
+    public int? ClientId { get; set; }
+    public Client? Client { get; set; }
+
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public string CarPlate { get; set; } = string.Empty;

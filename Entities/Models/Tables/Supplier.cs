@@ -8,4 +8,8 @@ public class Supplier : TenantBaseTable
     public string? ContactName { get; set; }
     public string? Phone { get; set; }
     public string? Email { get; set; }
+    public string? TaxNumber { get; set; }
+    public string? Address { get; set; }
+    public string? Notes { get; set; }
+    public decimal CurrentBalance { get; set; } = 0; // > 0: علينا له، < 0: لنا عنده
 }
