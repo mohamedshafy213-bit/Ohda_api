@@ -165,7 +165,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         });
     }
 
-    [HttpGet("{id}")]
+    [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
         var branch = await _repositoryWrapper.Branches.GetByIdAsync(id);
@@ -204,7 +204,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         });
     }
 
-    [HttpGet("{id}/inventory-dashboard")]
+    [HttpGet("{id:int}/inventory-dashboard")]
     public async Task<IActionResult> GetBranchInventoryDashboard(int id)
     {
         var isSuperAdmin = User.IsInRole("SuperAdmin");
@@ -293,7 +293,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         });
     }
 
-    [HttpGet("{id}/stats")]
+    [HttpGet("{id:int}/stats")]
     public async Task<IActionResult> GetBranchStats(int id)
     {
         var isSuperAdmin = User.IsInRole("SuperAdmin");
@@ -331,14 +331,14 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         return Ok(result);
     }
 
-    [HttpPut("{id}")]
+    [HttpPut("{id:int}")]
     [Authorize(Roles = "SuperAdmin")]
     public override async Task<IActionResult> Update([FromRoute] string id, [FromBody] BranchUpdateDto updateDto)
     {
         return await base.Update(id, updateDto);
     }
 
-    [HttpDelete("{id}")]
+    [HttpDelete("{id:int}")]
     [Authorize(Roles = "SuperAdmin")]
     public override async Task<IActionResult> Delete([FromRoute] string id)
     {
