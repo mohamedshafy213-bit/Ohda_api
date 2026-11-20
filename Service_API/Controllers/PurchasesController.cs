@@ -343,7 +343,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpPost("upload-invoice")]
-    public async Task<IActionResult> UploadInvoice([FromForm] IFormFile file)
+    public async Task<IActionResult> UploadInvoice(IFormFile file)
     {
         if (file == null || file.Length == 0)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "يرجى اختيار ملف صالح." });
