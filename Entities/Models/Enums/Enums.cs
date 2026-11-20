@@ -101,6 +101,15 @@ public enum ExpenseType
     Other = 8             // مصاريف ونثريات أخرى
 }
 
+public enum AttendanceStatus
+{
+    Present = 1,   // حاضر
+    Absent = 2,    // غائب
+    Late = 3,      // متأخر
+    OnLeave = 4    // إجازة
+}
+
+
 
 
 

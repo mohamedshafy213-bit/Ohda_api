@@ -46,6 +46,9 @@ public class RepositoryContext : DbContext
     public virtual DbSet<JobCardProduct> JobCardProducts { get; set; } = null!;
     public virtual DbSet<JobCardPayment> JobCardPayments { get; set; } = null!;
     public virtual DbSet<Expense> Expenses { get; set; } = null!;
+    public virtual DbSet<Employee> Employees { get; set; } = null!;
+    public virtual DbSet<EmployeeAttendance> EmployeeAttendances { get; set; } = null!;
+    public virtual DbSet<Payroll> Payrolls { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

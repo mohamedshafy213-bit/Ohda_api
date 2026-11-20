@@ -764,6 +764,72 @@ public class ExpenseConfiguration : IEntityTypeConfiguration<Expense>
     }
 }
 
+public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
+{
+    public void Configure(EntityTypeBuilder<Employee> builder)
+    {
+        builder.HasKey(e => e.Id);
+        builder.HasIndex(e => e.BranchId);
+        builder.HasIndex(e => e.IsActive);
+
+        builder.Property(e => e.Name).IsRequired().HasMaxLength(150);
+        builder.Property(e => e.Phone).HasMaxLength(50);
+        builder.Property(e => e.JobTitle).IsRequired().HasMaxLength(100);
+        builder.Property(e => e.NationalId).HasMaxLength(50);
+        builder.Property(e => e.BaseSalary).HasPrecision(18, 2);
+        builder.Property(e => e.CommissionRate).HasPrecision(5, 2);
+        builder.Property(e => e.Notes).HasMaxLength(500);
+
+        builder.HasMany(e => e.Attendances)
+            .WithOne(a => a.Employee)
+            .HasForeignKey(a => a.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasMany(e => e.Payrolls)
+            .WithOne(p => p.Employee)
+            .HasForeignKey(p => p.EmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class EmployeeAttendanceConfiguration : IEntityTypeConfiguration<EmployeeAttendance>
+{
+    public void Configure(EntityTypeBuilder<EmployeeAttendance> builder)
+    {
+        builder.HasKey(a => a.Id);
+        builder.HasIndex(a => a.EmployeeId);
+        builder.HasIndex(a => a.AttendanceDate);
+
+        builder.Property(a => a.CheckInTime).HasMaxLength(20);
+        builder.Property(a => a.CheckOutTime).HasMaxLength(20);
+        builder.Property(a => a.Notes).HasMaxLength(300);
+    }
+}
+
+public class PayrollConfiguration : IEntityTypeConfiguration<Payroll>
+{
+    public void Configure(EntityTypeBuilder<Payroll> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.EmployeeId);
+        builder.HasIndex(p => new { p.EmployeeId, p.Month, p.Year });
+
+        builder.Property(p => p.BaseSalary).HasPrecision(18, 2);
+        builder.Property(p => p.BonusAmount).HasPrecision(18, 2);
+        builder.Property(p => p.CommissionAmount).HasPrecision(18, 2);
+        builder.Property(p => p.DeductionsAmount).HasPrecision(18, 2);
+        builder.Property(p => p.AdvancesAmount).HasPrecision(18, 2);
+        builder.Property(p => p.NetSalary).HasPrecision(18, 2);
+        builder.Property(p => p.Notes).HasMaxLength(500);
+
+        builder.HasOne(p => p.Expense)
+            .WithMany()
+            .HasForeignKey(p => p.ExpenseId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+
 
 
 
