@@ -102,6 +102,197 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         return Ok(result);
     }
 
+    [HttpGet("analytics")]
+    [Authorize(Roles = "SuperAdmin")]
+    public async Task<IActionResult> GetBranchesAnalytics()
+    {
+        var branches = await _context.Branches
+            .AsNoTracking()
+            .Where(b => !b.IsDeleted)
+            .OrderBy(b => b.Name)
+            .ToListAsync();
+
+        var branchIds = branches.Select(b => b.Id).ToList();
+        var userCounts = await _repositoryWrapper.Branches.GetActiveUserCountsByBranchIdsAsync(branchIds);
+        var productCounts = await _repositoryWrapper.Branches.GetActiveProductCountsByBranchIdsAsync(branchIds);
+
+        var branchDetails = branches.Select(b =>
+        {
+            var uCount = userCounts.TryGetValue(b.Id, out int uc) ? uc : 0;
+            var pCount = productCounts.TryGetValue(b.Id, out int pc) ? pc : 0;
+            return new
+            {
+                Id = b.Id,
+                BranchId = b.Id,
+                Name = b.Name,
+                BranchName = b.Name,
+                Code = b.Code,
+                BranchCode = b.Code,
+                MaxUsers = b.MaxUsers,
+                UserCount = uCount,
+                CurrentUserCount = uCount,
+                MaxProducts = b.MaxProducts,
+                ProductCount = pCount,
+                CurrentProductCount = pCount,
+                IsActive = b.IsActive
+            };
+        }).ToList();
+
+        var totalBranches = branches.Count;
+        var activeBranches = branches.Count(b => b.IsActive);
+        var suspendedBranches = branches.Count(b => !b.IsActive);
+        var totalUsers = userCounts.Values.Sum();
+        var totalUserCapacity = branches.Sum(b => b.MaxUsers);
+        var totalProducts = productCounts.Values.Sum();
+        var totalProductCapacity = branches.Sum(b => b.MaxProducts);
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Analytics retrieved successfully",
+            SingleObject = new
+            {
+                TotalBranches = totalBranches,
+                ActiveBranches = activeBranches,
+                SuspendedBranches = suspendedBranches,
+                TotalUsers = totalUsers,
+                TotalUserCapacity = totalUserCapacity,
+                TotalProducts = totalProducts,
+                TotalProductCapacity = totalProductCapacity,
+                Branches = branchDetails
+            }
+        });
+    }
+
+    [HttpGet("{id}")]
+    public async Task<IActionResult> GetById(int id)
+    {
+        var branch = await _repositoryWrapper.Branches.GetByIdAsync(id);
+        if (branch == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.ObjectNotFound,
+                IsDone = false,
+                ReturnMessage = "Branch not found"
+            });
+        }
+
+        var userCount = await _repositoryWrapper.Branches.GetActiveUserCountAsync(id);
+        var productCount = await _repositoryWrapper.Branches.GetActiveProductCountAsync(id);
+
+        var dto = new BranchDto
+        {
+            Id = branch.Id,
+            Name = branch.Name,
+            Code = branch.Code,
+            MaxUsers = branch.MaxUsers,
+            MaxProducts = branch.MaxProducts,
+            IsActive = branch.IsActive,
+            CurrentUserCount = userCount,
+            CurrentProductCount = productCount,
+            CreatedDate = branch.InsertDate ?? DateTime.UtcNow
+        };
+
+        return Ok(new SingleObjectResponseModel<BranchDto>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Branch retrieved successfully",
+            SingleObject = dto
+        });
+    }
+
+    [HttpGet("{id}/inventory-dashboard")]
+    public async Task<IActionResult> GetBranchInventoryDashboard(int id)
+    {
+        var isSuperAdmin = User.IsInRole("SuperAdmin");
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int.TryParse(branchClaim, out var userBranchId);
+
+        if (!isSuperAdmin && userBranchId != id)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.ObjectNotFound,
+                IsDone = false,
+                ReturnMessage = "Branch not found"
+            });
+        }
+
+        var branch = await _context.Branches.FirstOrDefaultAsync(b => b.Id == id && !b.IsDeleted);
+        if (branch == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.ObjectNotFound,
+                IsDone = false,
+                ReturnMessage = "Branch not found"
+            });
+        }
+
+        var userCount = await _repositoryWrapper.Branches.GetActiveUserCountAsync(id);
+        var productCount = await _repositoryWrapper.Branches.GetActiveProductCountAsync(id);
+
+        var products = await _context.Products
+            .Include(p => p.Category)
+            .Where(p => p.BranchId == id && !p.IsDeleted)
+            .ToListAsync();
+
+        var totalAssetValue = products.Sum(p => (p.PurchasePrice ?? 0) * p.CurrentQuantity);
+        var lowStockProducts = products
+            .Where(p => p.CurrentQuantity <= p.MinQuantity)
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.SKU,
+                Sku = p.SKU,
+                CurrentQuantity = p.CurrentQuantity,
+                MinStock = p.MinQuantity,
+                MaxStock = p.MinQuantity * 5
+            })
+            .ToList();
+
+        var categoryBreakdown = products
+            .GroupBy(p => p.Category?.Name ?? "غير مصنف")
+            .Select(g => new
+            {
+                CategoryName = g.Key,
+                ProductCount = g.Count()
+            })
+            .ToList();
+
+        var conditionBreakdown = new List<object>
+        {
+            new { StatusName = "متوفر بالمخزن", ItemCount = (int)products.Sum(p => p.CurrentQuantity) },
+            new { StatusName = "حد إعادة الطلب", ItemCount = lowStockProducts.Count }
+        };
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Dashboard retrieved successfully",
+            SingleObject = new
+            {
+                BranchId = branch.Id,
+                BranchName = branch.Name,
+                BranchCode = branch.Code,
+                TotalProducts = productCount,
+                MaxProducts = branch.MaxProducts,
+                TotalUsers = userCount,
+                MaxUsers = branch.MaxUsers,
+                TotalAssetValue = totalAssetValue,
+                LowStockCount = lowStockProducts.Count,
+                CategoryBreakdown = categoryBreakdown,
+                ConditionBreakdown = conditionBreakdown,
+                LowStockProducts = lowStockProducts
+            }
+        });
+    }
+
     [HttpGet("{id}/stats")]
     public async Task<IActionResult> GetBranchStats(int id)
     {
