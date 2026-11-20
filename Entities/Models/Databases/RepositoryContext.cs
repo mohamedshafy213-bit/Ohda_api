@@ -49,6 +49,9 @@ public class RepositoryContext : DbContext
     public virtual DbSet<Employee> Employees { get; set; } = null!;
     public virtual DbSet<EmployeeAttendance> EmployeeAttendances { get; set; } = null!;
     public virtual DbSet<Payroll> Payrolls { get; set; } = null!;
+    public virtual DbSet<FinancialAccount> FinancialAccounts { get; set; } = null!;
+    public virtual DbSet<FinancialTransaction> FinancialTransactions { get; set; } = null!;
+    public virtual DbSet<DailyClosing> DailyClosings { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

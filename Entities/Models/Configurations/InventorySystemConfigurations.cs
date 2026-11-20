@@ -829,6 +829,74 @@ public class PayrollConfiguration : IEntityTypeConfiguration<Payroll>
     }
 }
 
+public class FinancialAccountConfiguration : IEntityTypeConfiguration<FinancialAccount>
+{
+    public void Configure(EntityTypeBuilder<FinancialAccount> builder)
+    {
+        builder.HasKey(a => a.Id);
+        builder.HasIndex(a => a.BranchId);
+        builder.HasIndex(a => a.AccountType);
+
+        builder.Property(a => a.Name).IsRequired().HasMaxLength(150);
+        builder.Property(a => a.AccountNumber).HasMaxLength(100);
+        builder.Property(a => a.CurrentBalance).HasPrecision(18, 2);
+        builder.Property(a => a.Notes).HasMaxLength(500);
+
+        builder.HasMany(a => a.Transactions)
+            .WithOne(t => t.Account)
+            .HasForeignKey(t => t.AccountId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class FinancialTransactionConfiguration : IEntityTypeConfiguration<FinancialTransaction>
+{
+    public void Configure(EntityTypeBuilder<FinancialTransaction> builder)
+    {
+        builder.HasKey(t => t.Id);
+        builder.HasIndex(t => t.AccountId);
+        builder.HasIndex(t => t.TransactionDate);
+        builder.HasIndex(t => t.TransactionType);
+
+        builder.Property(t => t.Amount).HasPrecision(18, 2);
+        builder.Property(t => t.BalanceBefore).HasPrecision(18, 2);
+        builder.Property(t => t.BalanceAfter).HasPrecision(18, 2);
+        builder.Property(t => t.Reference).IsRequired().HasMaxLength(200);
+        builder.Property(t => t.Notes).HasMaxLength(500);
+        builder.Property(t => t.UserName).HasMaxLength(100);
+
+        builder.HasOne(t => t.JobCard)
+            .WithMany()
+            .HasForeignKey(t => t.JobCardId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(t => t.Expense)
+            .WithMany()
+            .HasForeignKey(t => t.ExpenseId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class DailyClosingConfiguration : IEntityTypeConfiguration<DailyClosing>
+{
+    public void Configure(EntityTypeBuilder<DailyClosing> builder)
+    {
+        builder.HasKey(c => c.Id);
+        builder.HasIndex(c => c.AccountId);
+        builder.HasIndex(c => c.ClosingDate);
+
+        builder.Property(c => c.OpeningBalance).HasPrecision(18, 2);
+        builder.Property(c => c.TotalCashIn).HasPrecision(18, 2);
+        builder.Property(c => c.TotalCashOut).HasPrecision(18, 2);
+        builder.Property(c => c.ExpectedCash).HasPrecision(18, 2);
+        builder.Property(c => c.ActualCash).HasPrecision(18, 2);
+        builder.Property(c => c.Difference).HasPrecision(18, 2);
+        builder.Property(c => c.Notes).HasMaxLength(500);
+        builder.Property(c => c.ClosedByUserName).HasMaxLength(100);
+    }
+}
+
+
 
 
 

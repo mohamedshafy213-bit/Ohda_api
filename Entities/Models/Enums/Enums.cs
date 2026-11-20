@@ -109,6 +109,23 @@ public enum AttendanceStatus
     OnLeave = 4    // إجازة
 }
 
+public enum FinancialAccountType
+{
+    CashBox = 1,        // الخزينة النقدية (الكاش)
+    BankAccount = 2,    // حساب بنكي
+    InstaPay = 3,       // محفظة إنستاباي
+    DigitalWallet = 4   // محفظة إلكترونية
+}
+
+public enum FinancialTransactionType
+{
+    Income = 1,      // إيراد / تحصيل
+    Expense = 2,     // مصروف / سداد
+    Transfer = 3,    // تحويل بين الحسابات
+    Adjustment = 4   // تسوية عجز أو زيادة
+}
+
+
 
 
 
