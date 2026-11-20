@@ -46,10 +46,13 @@ public class ExpenseController : ControllerBase
             query = query.Where(e => e.ExpenseDate.Year == year.Value);
         }
 
-        var list = await query
+        var entities = await query
             .OrderByDescending(e => e.ExpenseDate)
-            .Select(e => MapToDto(e))
             .ToListAsync();
+
+        var list = entities
+            .Select(MapToDto)
+            .ToList();
 
         return Ok(new ListOfObjectsResponseModel<ExpenseDto>
         {

@@ -146,6 +146,12 @@ public enum RefundMethod
     CashRefund = 2      // استرداد نقدي من الخزينة
 }
 
+public enum CashDrawerStatus
+{
+    Open = 1,   // درج النقدية مفتوح (يوم العمل جاري)
+    Closed = 2  // درج النقدية مغلق (يوم العمل مقفل)
+}
+
 
 
 

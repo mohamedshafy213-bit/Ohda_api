@@ -362,13 +362,18 @@ public class FinanceController : ControllerBase
                 ClosingDate = c.ClosingDate,
                 AccountId = c.AccountId,
                 AccountName = c.Account!.Name,
+                Status = c.Status,
+                OpenedAt = c.OpenedAt,
+                OpenedByUserName = c.OpenedByUserName,
                 OpeningBalance = c.OpeningBalance,
                 TotalCashIn = c.TotalCashIn,
                 TotalCashOut = c.TotalCashOut,
                 ExpectedCash = c.ExpectedCash,
                 ActualCash = c.ActualCash,
                 Difference = c.Difference,
+                ClosedAt = c.ClosedAt,
                 Notes = c.Notes,
+                ClosingNotes = c.ClosingNotes,
                 ClosedByUserName = c.ClosedByUserName,
                 IsSettled = c.IsSettled,
                 InsertDate = c.InsertDate ?? DateTime.UtcNow
@@ -381,5 +386,336 @@ public class FinanceController : ControllerBase
             ReturnMessage = "تم جلب سجل تقفيلات الخزينة بنجاح",
             Objects = history
         });
+    }
+
+    // ==========================================
+    // 5. Cash Drawer & Shift Management
+    // ==========================================
+
+    [HttpGet("cash-drawer/current")]
+    public async Task<IActionResult> GetCurrentCashDrawer()
+    {
+        var branchId = GetCurrentBranchId();
+
+        var session = await _context.DailyClosings
+            .Include(c => c.Account)
+            .Where(c => c.BranchId == branchId && c.Status == CashDrawerStatus.Open && !c.IsDeleted)
+            .OrderByDescending(c => c.OpenedAt)
+            .FirstOrDefaultAsync();
+
+        var defaultAccount = await _context.FinancialAccounts
+            .Where(a => !a.IsDeleted && a.AccountType == FinancialAccountType.CashBox)
+            .FirstOrDefaultAsync();
+
+        if (session == null)
+        {
+            return Ok(new SingleObjectResponseModel<object>
+            {
+                ErrorCode = Contracts.enums.ErrorCatalog.noError,
+                IsDone = true,
+                ReturnMessage = "لا يوجد درج نقدية مفتوح حالياً",
+                SingleObject = new
+                {
+                    HasActiveSession = false,
+                    DefaultAccountId = defaultAccount?.Id ?? 1,
+                    DefaultAccountName = defaultAccount?.Name ?? "درج الكاش والخزينة الرئيسية",
+                    CurrentAccountBalance = defaultAccount?.CurrentBalance ?? 0
+                }
+            });
+        }
+
+        var openedAt = session.OpenedAt;
+
+        var cashFromJobs = await _context.JobCardPayments
+            .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.InsertDate >= openedAt)
+            .SumAsync(p => (decimal?)p.Amount) ?? 0m;
+
+        var cashFromClients = await _context.ClientPayments
+            .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.InsertDate >= openedAt)
+            .SumAsync(p => (decimal?)p.Amount) ?? 0m;
+
+        var totalCashIn = cashFromJobs + cashFromClients;
+
+        var cashExpenses = await _context.Expenses
+            .Where(e => !e.IsDeleted && e.PaymentMethod == PaymentMethod.Cash && e.InsertDate >= openedAt)
+            .SumAsync(e => (decimal?)e.Amount) ?? 0m;
+
+        var cashRefunds = await _context.ProductReturns
+            .Where(r => !r.IsDeleted && r.ReturnType == ProductReturnType.ClientReturn && r.RefundMethod == RefundMethod.CashRefund && r.InsertDate >= openedAt)
+            .SumAsync(r => (decimal?)r.TotalAmount) ?? 0m;
+
+        var totalCashOut = cashExpenses + cashRefunds;
+        var expectedCash = session.OpeningBalance + totalCashIn - totalCashOut;
+
+        var dto = new CashDrawerSessionDto
+        {
+            Id = session.Id,
+            AccountId = session.AccountId,
+            AccountName = session.Account?.Name ?? defaultAccount?.Name ?? "درج الكاش",
+            Status = session.Status,
+            OpenedAt = session.OpenedAt,
+            OpenedByUserName = session.OpenedByUserName ?? "المستخدم",
+            OpeningBalance = session.OpeningBalance,
+            TotalCashIn = totalCashIn,
+            TotalCashOut = totalCashOut,
+            ExpectedCash = expectedCash,
+            ActualCash = session.ActualCash,
+            Difference = session.Difference,
+            ClosedAt = session.ClosedAt,
+            ClosedByUserName = session.ClosedByUserName,
+            Notes = session.Notes,
+            ClosingNotes = session.ClosingNotes
+        };
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            ErrorCode = Contracts.enums.ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "درج النقدية مفتوح ويوم العمل جاري",
+            SingleObject = new
+            {
+                HasActiveSession = true,
+                Session = dto
+            }
+        });
+    }
+
+    [HttpPost("cash-drawer/open")]
+    public async Task<IActionResult> OpenCashDrawer([FromBody] OpenCashDrawerDto dto)
+    {
+        var branchId = GetCurrentBranchId();
+        var userName = User.Identity?.Name ?? "Admin";
+        long? userId = null;
+        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+
+        var existingSession = await _context.DailyClosings
+            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.Status == CashDrawerStatus.Open && !c.IsDeleted);
+
+        if (existingSession != null)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "يوجد درج نقدية مفتوح بالفعل لهذا اليوم. يرجى تقفيله أولاً لبدء يوم عمل جديد."
+            });
+        }
+
+        var account = dto.AccountId.HasValue
+            ? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.AccountId.Value && !a.IsDeleted)
+            : await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+
+        if (account == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "خزينة درج النقدية غير موجودة."
+            });
+        }
+
+        var session = new DailyClosing
+        {
+            BranchId = branchId,
+            AccountId = account.Id,
+            Status = CashDrawerStatus.Open,
+            OpenedAt = DateTime.UtcNow,
+            ClosingDate = DateTime.UtcNow.Date,
+            OpenedByUserId = userId,
+            OpenedByUserName = userName,
+            OpeningBalance = dto.OpeningBalance,
+            TotalCashIn = 0,
+            TotalCashOut = 0,
+            ExpectedCash = dto.OpeningBalance,
+            ActualCash = 0,
+            Difference = 0,
+            Notes = dto.Notes,
+            IsSettled = false,
+            InsertDate = DateTime.UtcNow
+        };
+
+        await _context.DailyClosings.AddAsync(session);
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            ErrorCode = Contracts.enums.ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = $"تم فتح درج النقدية وبدء يوم العمل بنجاح برصيد افتتاحي: {dto.OpeningBalance:N2} ج.م",
+            SingleObject = new
+            {
+                SessionId = session.Id,
+                session.AccountId,
+                AccountName = account.Name,
+                session.OpeningBalance,
+                session.OpenedAt,
+                session.OpenedByUserName
+            }
+        });
+    }
+
+    [HttpPost("cash-drawer/close")]
+    public async Task<IActionResult> CloseCashDrawer([FromBody] CloseCashDrawerDto dto)
+    {
+        var branchId = GetCurrentBranchId();
+        var userName = User.Identity?.Name ?? "Admin";
+        long? userId = null;
+        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+
+        DailyClosing? session = null;
+        if (dto.SessionId.HasValue && dto.SessionId.Value > 0)
+        {
+            session = await _context.DailyClosings
+                .Include(c => c.Account)
+                .FirstOrDefaultAsync(c => c.Id == dto.SessionId.Value && !c.IsDeleted);
+        }
+        else
+        {
+            session = await _context.DailyClosings
+                .Include(c => c.Account)
+                .Where(c => c.BranchId == branchId && c.Status == CashDrawerStatus.Open && !c.IsDeleted)
+                .OrderByDescending(c => c.OpenedAt)
+                .FirstOrDefaultAsync();
+        }
+
+        if (session == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يوجد درج نقدية مفتوح حالياً للتقفيل."
+            });
+        }
+
+        var openedAt = session.OpenedAt;
+
+        var cashFromJobs = await _context.JobCardPayments
+            .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.InsertDate >= openedAt)
+            .SumAsync(p => (decimal?)p.Amount) ?? 0m;
+
+        var cashFromClients = await _context.ClientPayments
+            .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.InsertDate >= openedAt)
+            .SumAsync(p => (decimal?)p.Amount) ?? 0m;
+
+        var totalCashIn = cashFromJobs + cashFromClients;
+
+        var cashExpenses = await _context.Expenses
+            .Where(e => !e.IsDeleted && e.PaymentMethod == PaymentMethod.Cash && e.InsertDate >= openedAt)
+            .SumAsync(e => (decimal?)e.Amount) ?? 0m;
+
+        var cashRefunds = await _context.ProductReturns
+            .Where(r => !r.IsDeleted && r.ReturnType == ProductReturnType.ClientReturn && r.RefundMethod == RefundMethod.CashRefund && r.InsertDate >= openedAt)
+            .SumAsync(r => (decimal?)r.TotalAmount) ?? 0m;
+
+        var totalCashOut = cashExpenses + cashRefunds;
+
+        var expectedCash = session.OpeningBalance + totalCashIn - totalCashOut;
+        var diff = dto.ActualCash - expectedCash;
+
+        session.Status = CashDrawerStatus.Closed;
+        session.TotalCashIn = totalCashIn;
+        session.TotalCashOut = totalCashOut;
+        session.ExpectedCash = expectedCash;
+        session.ActualCash = dto.ActualCash;
+        session.Difference = diff;
+        session.ClosedAt = DateTime.UtcNow;
+        session.ClosedByUserId = userId;
+        session.ClosedByUserName = userName;
+        session.ClosingNotes = dto.Notes;
+        session.IsSettled = true;
+        session.LastUpdate = DateTime.UtcNow;
+
+        var account = session.Account ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == session.AccountId);
+        if (account != null && diff != 0)
+        {
+            var adjTx = new FinancialTransaction
+            {
+                BranchId = branchId,
+                AccountId = account.Id,
+                TransactionType = FinancialTransactionType.Adjustment,
+                Amount = Math.Abs(diff),
+                BalanceBefore = account.CurrentBalance,
+                BalanceAfter = dto.ActualCash,
+                TransactionDate = DateTime.UtcNow,
+                Reference = $"تسوية درج النقدية - {(diff > 0 ? "فائض / زيادة" : "عجز نقدي")}",
+                Notes = dto.Notes ?? $"تسوية تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
+                UserName = userName,
+                InsertDate = DateTime.UtcNow
+            };
+            account.CurrentBalance = dto.ActualCash;
+            account.LastUpdate = DateTime.UtcNow;
+            await _context.FinancialTransactions.AddAsync(adjTx);
+        }
+
+        await _context.SaveChangesAsync();
+
+        var message = diff == 0
+            ? "تم تقفيل درج النقدية وإنهاء يوم العمل بنجاح! النقدية الفعلية مطابقة تماماً."
+            : $"تم تقفيل درج النقدية وإنهاء يوم العمل بنجاح. يوجد فرق {(diff > 0 ? "فائض" : "عجز")} بمقدار {Math.Abs(diff):N2} ج.م وتمت تسويته.";
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            ErrorCode = Contracts.enums.ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = message,
+            SingleObject = new
+            {
+                session.Id,
+                session.OpeningBalance,
+                TotalCashIn = totalCashIn,
+                TotalCashOut = totalCashOut,
+                ExpectedCash = expectedCash,
+                ActualCash = dto.ActualCash,
+                Difference = diff,
+                session.ClosedAt,
+                session.ClosedByUserName
+            }
+        });
+    }
+
+    [HttpGet("cash-drawer/history")]
+    public async Task<IActionResult> GetCashDrawerHistory()
+    {
+        var branchId = GetCurrentBranchId();
+
+        var list = await _context.DailyClosings
+            .Include(c => c.Account)
+            .Where(c => c.BranchId == branchId && !c.IsDeleted)
+            .OrderByDescending(c => c.OpenedAt)
+            .Take(50)
+            .Select(c => new CashDrawerSessionDto
+            {
+                Id = c.Id,
+                AccountId = c.AccountId,
+                AccountName = c.Account != null ? c.Account.Name : "درج الكاش",
+                Status = c.Status,
+                OpenedAt = c.OpenedAt,
+                OpenedByUserName = c.OpenedByUserName,
+                OpeningBalance = c.OpeningBalance,
+                TotalCashIn = c.TotalCashIn,
+                TotalCashOut = c.TotalCashOut,
+                ExpectedCash = c.ExpectedCash,
+                ActualCash = c.ActualCash,
+                Difference = c.Difference,
+                ClosedAt = c.ClosedAt,
+                ClosedByUserName = c.ClosedByUserName,
+                Notes = c.Notes,
+                ClosingNotes = c.ClosingNotes
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<CashDrawerSessionDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب سجل ورديات درج النقدية بنجاح",
+            Objects = list
+        });
+    }
+
+    private int GetCurrentBranchId()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 }

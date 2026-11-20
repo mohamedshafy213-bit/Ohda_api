@@ -89,14 +89,54 @@ public class DailyClosingDto
     public DateTime ClosingDate { get; set; }
     public int AccountId { get; set; }
     public string AccountName { get; set; } = string.Empty;
+    public CashDrawerStatus Status { get; set; } = CashDrawerStatus.Closed;
+    public DateTime? OpenedAt { get; set; }
+    public string? OpenedByUserName { get; set; }
     public decimal OpeningBalance { get; set; }
     public decimal TotalCashIn { get; set; }
     public decimal TotalCashOut { get; set; }
     public decimal ExpectedCash { get; set; }
     public decimal ActualCash { get; set; }
     public decimal Difference { get; set; }
+    public DateTime? ClosedAt { get; set; }
     public string? Notes { get; set; }
+    public string? ClosingNotes { get; set; }
     public string? ClosedByUserName { get; set; }
     public bool IsSettled { get; set; }
     public DateTime InsertDate { get; set; }
+}
+
+public class CashDrawerSessionDto
+{
+    public int Id { get; set; }
+    public int AccountId { get; set; }
+    public string AccountName { get; set; } = string.Empty;
+    public CashDrawerStatus Status { get; set; }
+    public string StatusName => Status == CashDrawerStatus.Open ? "مفتوح (يوم العمل جاري)" : "مغلق (تم التقفيل)";
+    public DateTime OpenedAt { get; set; }
+    public string? OpenedByUserName { get; set; }
+    public decimal OpeningBalance { get; set; }
+    public decimal TotalCashIn { get; set; }
+    public decimal TotalCashOut { get; set; }
+    public decimal ExpectedCash { get; set; }
+    public decimal ActualCash { get; set; }
+    public decimal Difference { get; set; }
+    public DateTime? ClosedAt { get; set; }
+    public string? ClosedByUserName { get; set; }
+    public string? Notes { get; set; }
+    public string? ClosingNotes { get; set; }
+}
+
+public class OpenCashDrawerDto
+{
+    public int? AccountId { get; set; }
+    public decimal OpeningBalance { get; set; } = 0;
+    public string? Notes { get; set; }
+}
+
+public class CloseCashDrawerDto
+{
+    public int? SessionId { get; set; }
+    public decimal ActualCash { get; set; }
+    public string? Notes { get; set; }
 }

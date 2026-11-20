@@ -35,10 +35,13 @@ public class JobCardController : ControllerBase
             query = query.Where(j => j.Status == status.Value);
         }
 
-        var list = await query
+        var entities = await query
             .OrderByDescending(j => j.InsertDate)
-            .Select(j => MapToDto(j))
             .ToListAsync();
+
+        var list = entities
+            .Select(MapToDto)
+            .ToList();
 
         return Ok(new ListOfObjectsResponseModel<JobCardDto>
         {
