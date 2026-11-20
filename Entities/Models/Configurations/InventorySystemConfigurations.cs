@@ -896,6 +896,28 @@ public class DailyClosingConfiguration : IEntityTypeConfiguration<DailyClosing>
     }
 }
 
+public class MonthClosingConfiguration : IEntityTypeConfiguration<MonthClosing>
+{
+    public void Configure(EntityTypeBuilder<MonthClosing> builder)
+    {
+        builder.HasKey(c => c.Id);
+        builder.HasIndex(c => new { c.Month, c.Year });
+
+        builder.Property(c => c.TotalInvoiced).HasPrecision(18, 2);
+        builder.Property(c => c.TotalCollected).HasPrecision(18, 2);
+        builder.Property(c => c.TotalUnpaid).HasPrecision(18, 2);
+        builder.Property(c => c.TotalExpenses).HasPrecision(18, 2);
+        builder.Property(c => c.NetProfit).HasPrecision(18, 2);
+        builder.Property(c => c.EstimatedPartsCost).HasPrecision(18, 2);
+        builder.Property(c => c.EstimatedGrossProfit).HasPrecision(18, 2);
+        builder.Property(c => c.StockValueAtClosing).HasPrecision(18, 2);
+        builder.Property(c => c.ClosedByUserName).HasMaxLength(100);
+        builder.Property(c => c.ReopenedByUserName).HasMaxLength(100);
+        builder.Property(c => c.Notes).HasMaxLength(500);
+    }
+}
+
+
 
 
 

@@ -1,0 +1,318 @@
+using Contracts.DTOs.Closing;
+using Contracts.Responses;
+using Entities.Models.Databases;
+using Entities.Models.Enums;
+using Entities.Models.Tables;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Service_API.Controllers;
+
+[Authorize]
+[ApiController]
+[Route("api/[controller]")]
+public class MonthClosingController : ControllerBase
+{
+    private readonly RepositoryContext _context;
+
+    public MonthClosingController(RepositoryContext context)
+    {
+        _context = context;
+    }
+
+    [HttpGet("preview")]
+    public async Task<IActionResult> GetMonthClosingPreview([FromQuery] int? month = null, [FromQuery] int? year = null)
+    {
+        var now = DateTime.UtcNow;
+        var m = month ?? now.Month;
+        var y = year ?? now.Year;
+
+        // Check lock status
+        var existingClosing = await _context.MonthClosings
+            .FirstOrDefaultAsync(c => c.Month == m && c.Year == y && !c.IsDeleted);
+
+        // 1. Invoices & Sales Query
+        var jobsQuery = _context.JobCards
+            .Include(j => j.Products)
+            .Where(j => !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
+                        j.InsertDate.HasValue && j.InsertDate.Value.Month == m && j.InsertDate.Value.Year == y);
+
+        var jobs = await jobsQuery.ToListAsync();
+
+        decimal totalInvoiced = jobs.Sum(j => j.TotalAmount);
+        decimal totalCollected = jobs.Sum(j => j.PaidAmount);
+        decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance);
+
+        // Flagged unpaid customers
+        var unpaidJobs = jobs
+            .Where(j => j.RemainingBalance > 0)
+            .OrderByDescending(j => j.RemainingBalance)
+            .Select(j => new UnpaidCustomerJobDto
+            {
+                JobId = j.Id,
+                JobNumber = j.JobNumber,
+                CustomerName = j.CustomerName,
+                CustomerPhone = j.CustomerPhone,
+                CarPlate = j.CarPlate,
+                CarModel = j.CarModel,
+                TotalAmount = j.TotalAmount,
+                PaidAmount = j.PaidAmount,
+                RemainingBalance = j.RemainingBalance,
+                StatusName = j.Status switch
+                {
+                    JobCardStatus.Open => "قيد الصيانة",
+                    JobCardStatus.Done => "جاهزة للتسليم",
+                    JobCardStatus.Paid => "مسددة",
+                    _ => "أخرى"
+                },
+                JobDate = j.InsertDate ?? DateTime.UtcNow,
+                IsDoneButUnpaid = j.Status == JobCardStatus.Done
+            })
+            .ToList();
+
+        // Estimated parts cost consumed
+        decimal estimatedPartsCost = jobs
+            .SelectMany(j => j.Products)
+            .Sum(p => p.Quantity * p.CostPrice);
+
+        // 2. Expenses Query
+        var expensesQuery = _context.Expenses
+            .Where(e => !e.IsDeleted && e.ExpenseDate.Month == m && e.ExpenseDate.Year == y);
+
+        var expenses = await expensesQuery.ToListAsync();
+        decimal totalExpenses = expenses.Sum(e => e.Amount);
+
+        var expensesBreakdown = expenses
+            .GroupBy(e => e.ExpenseType)
+            .Select(g => new ClosingExpenseItemDto
+            {
+                ExpenseType = (int)g.Key,
+                TypeName = g.Key switch
+                {
+                    ExpenseType.Water => "فواتير المياه",
+                    ExpenseType.Electricity => "فواتير الكهرباء",
+                    ExpenseType.Rent => "إيجار مقر الورشة",
+                    ExpenseType.Internet => "الإنترنت والاتصالات",
+                    ExpenseType.SupplierPurchase => "مشتريات بضاعة وقطع غيار",
+                    ExpenseType.Salaries => "رواتب وأجور العمال",
+                    ExpenseType.Maintenance => "صيانة معدات الورشة",
+                    _ => "مصروفات ونثريات أخرى"
+                },
+                TotalAmount = g.Sum(x => x.Amount),
+                Percentage = totalExpenses > 0 ? Math.Round((g.Sum(x => x.Amount) / totalExpenses) * 100, 1) : 0
+            })
+            .OrderByDescending(x => x.TotalAmount)
+            .ToList();
+
+        // 3. Financial Accounts
+        var rawAccounts = await _context.FinancialAccounts
+            .Where(a => !a.IsDeleted)
+            .ToListAsync();
+
+        var accounts = rawAccounts.Select(a => new AccountReconciliationDto
+        {
+            AccountId = a.Id,
+            AccountName = a.Name,
+            AccountTypeName = a.AccountType switch
+            {
+                FinancialAccountType.CashBox => "خزينة نقدية (كاش)",
+                FinancialAccountType.BankAccount => "حساب بنكي",
+                FinancialAccountType.InstaPay => "محفظة إنستاباي",
+                _ => "محفظة رقمية"
+            },
+            CurrentBalance = a.CurrentBalance
+        }).ToList();
+
+        // 4. Stock Inventory Asset Value
+        var stockValue = await _context.Products
+            .Where(p => !p.IsDeleted)
+            .SumAsync(p => p.CurrentQuantity * (p.PurchasePrice ?? 0));
+
+        // 5. Payroll Summary
+        var payrollTotal = await _context.Payrolls
+            .Where(p => !p.IsDeleted && p.Month == m && p.Year == y)
+            .SumAsync(p => p.NetSalary);
+
+        // Profit Calculations
+        decimal netProfit = totalCollected - totalExpenses;
+        decimal estimatedGrossProfit = totalInvoiced - estimatedPartsCost;
+
+        var result = new MonthClosingSummaryDto
+        {
+            Month = m,
+            Year = y,
+            IsLocked = existingClosing?.IsLocked ?? false,
+            ClosedAt = existingClosing?.ClosedAt,
+            ClosedByUserName = existingClosing?.ClosedByUserName,
+            TotalInvoiced = totalInvoiced,
+            TotalCollected = totalCollected,
+            TotalUnpaid = totalUnpaid,
+            TotalExpenses = totalExpenses,
+            NetProfit = netProfit,
+            EstimatedPartsCost = estimatedPartsCost,
+            EstimatedGrossProfit = estimatedGrossProfit,
+            StockValue = stockValue,
+            PayrollTotal = payrollTotal,
+            UnpaidJobs = unpaidJobs,
+            ExpensesBreakdown = expensesBreakdown,
+            AccountsReconciliation = accounts
+        };
+
+        return Ok(new SingleObjectResponseModel<MonthClosingSummaryDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم احتساب تقرير الإقفال الشهري بنجاح",
+            SingleObject = result
+        });
+    }
+
+    [HttpPost("close")]
+    public async Task<IActionResult> CloseMonth([FromBody] MonthCloseActionDto dto)
+    {
+        var existing = await _context.MonthClosings
+            .FirstOrDefaultAsync(c => c.Month == dto.Month && c.Year == dto.Year && !c.IsDeleted);
+
+        if (existing != null && existing.IsLocked)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"شهر {dto.Month}/{dto.Year} مغلق ومعتمد مسبقاً."
+            });
+        }
+
+        // Live stats calculation
+        var jobs = await _context.JobCards
+            .Where(j => !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
+                        j.InsertDate.HasValue && j.InsertDate.Value.Month == dto.Month && j.InsertDate.Value.Year == dto.Year)
+            .ToListAsync();
+
+        var expenses = await _context.Expenses
+            .Where(e => !e.IsDeleted && e.ExpenseDate.Month == dto.Month && e.ExpenseDate.Year == dto.Year)
+            .ToListAsync();
+
+        var stockValue = await _context.Products
+            .Where(p => !p.IsDeleted)
+            .SumAsync(p => p.CurrentQuantity * (p.PurchasePrice ?? 0));
+
+        decimal totalInvoiced = jobs.Sum(j => j.TotalAmount);
+        decimal totalCollected = jobs.Sum(j => j.PaidAmount);
+        decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance);
+        decimal totalExpenses = expenses.Sum(e => e.Amount);
+        decimal netProfit = totalCollected - totalExpenses;
+        int unpaidJobsCount = jobs.Count(j => j.RemainingBalance > 0);
+
+        var userName = User.Identity?.Name ?? "Admin";
+
+        if (existing != null)
+        {
+            existing.IsLocked = true;
+            existing.ClosedAt = DateTime.UtcNow;
+            existing.ClosedByUserName = userName;
+            existing.TotalInvoiced = totalInvoiced;
+            existing.TotalCollected = totalCollected;
+            existing.TotalUnpaid = totalUnpaid;
+            existing.TotalExpenses = totalExpenses;
+            existing.NetProfit = netProfit;
+            existing.StockValueAtClosing = stockValue;
+            existing.UnpaidJobsCount = unpaidJobsCount;
+            existing.Notes = dto.Notes;
+            existing.LastUpdate = DateTime.UtcNow;
+        }
+        else
+        {
+            var closing = new MonthClosing
+            {
+                Month = dto.Month,
+                Year = dto.Year,
+                TotalInvoiced = totalInvoiced,
+                TotalCollected = totalCollected,
+                TotalUnpaid = totalUnpaid,
+                TotalExpenses = totalExpenses,
+                NetProfit = netProfit,
+                StockValueAtClosing = stockValue,
+                UnpaidJobsCount = unpaidJobsCount,
+                IsLocked = true,
+                ClosedAt = DateTime.UtcNow,
+                ClosedByUserName = userName,
+                Notes = dto.Notes,
+                BranchId = 1,
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.MonthClosings.AddAsync(closing);
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إقفال واعتماد شهر {dto.Month}/{dto.Year} بنجاح. أصبحت بيانات الشهر مقفلة."
+        });
+    }
+
+    [HttpPost("reopen")]
+    public async Task<IActionResult> ReopenMonth([FromBody] MonthReopenActionDto dto)
+    {
+        var existing = await _context.MonthClosings
+            .FirstOrDefaultAsync(c => c.Month == dto.Month && c.Year == dto.Year && !c.IsDeleted);
+
+        if (existing == null || !existing.IsLocked)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"شهر {dto.Month}/{dto.Year} غير مقفل بالفعل."
+            });
+        }
+
+        var userName = User.Identity?.Name ?? "Admin";
+
+        existing.IsLocked = false;
+        existing.ReopenedAt = DateTime.UtcNow;
+        existing.ReopenedByUserName = userName;
+        existing.Notes = (existing.Notes ?? "") + $" [أعيد فتحه بواسطة {userName}: {dto.Reason}]";
+        existing.LastUpdate = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إعادة فتح شهر {dto.Month}/{dto.Year} بنجاح."
+        });
+    }
+
+    [HttpGet("history")]
+    public async Task<IActionResult> GetClosingHistory()
+    {
+        var history = await _context.MonthClosings
+            .Where(c => !c.IsDeleted)
+            .OrderByDescending(c => c.Year)
+            .ThenByDescending(c => c.Month)
+            .Select(c => new MonthClosingHistoryDto
+            {
+                Id = c.Id,
+                Month = c.Month,
+                Year = c.Year,
+                TotalInvoiced = c.TotalInvoiced,
+                TotalCollected = c.TotalCollected,
+                TotalUnpaid = c.TotalUnpaid,
+                TotalExpenses = c.TotalExpenses,
+                NetProfit = c.NetProfit,
+                StockValueAtClosing = c.StockValueAtClosing,
+                IsLocked = c.IsLocked,
+                ClosedAt = c.ClosedAt,
+                ClosedByUserName = c.ClosedByUserName
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<MonthClosingHistoryDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب سجل تقارير الإقفال الشهري بنجاح",
+            Objects = history
+        });
+    }
+}

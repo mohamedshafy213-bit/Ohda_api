@@ -52,6 +52,7 @@ public class RepositoryContext : DbContext
     public virtual DbSet<FinancialAccount> FinancialAccounts { get; set; } = null!;
     public virtual DbSet<FinancialTransaction> FinancialTransactions { get; set; } = null!;
     public virtual DbSet<DailyClosing> DailyClosings { get; set; } = null!;
+    public virtual DbSet<MonthClosing> MonthClosings { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;
