@@ -67,6 +67,8 @@ public class RepositoryContext : DbContext
     public virtual DbSet<Estimate> Estimates { get; set; } = null!;
     public virtual DbSet<EstimateService> EstimateServices { get; set; } = null!;
     public virtual DbSet<EstimateProduct> EstimateProducts { get; set; } = null!;
+    public virtual DbSet<ServiceReminder> ServiceReminders { get; set; } = null!;
+    public virtual DbSet<FollowUpTask> FollowUpTasks { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

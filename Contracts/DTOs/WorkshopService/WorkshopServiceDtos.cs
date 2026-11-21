@@ -9,6 +9,8 @@ public class WorkshopServiceDto
     public int EstimatedDurationMinutes { get; set; } = 30;
     public string? Description { get; set; }
     public bool IsActive { get; set; } = true;
+    public int? RepeatIntervalMonths { get; set; }
+    public int? RepeatIntervalKm { get; set; }
     public int ConsumedProductsCount => ConsumedProducts.Count;
 
     public List<WorkshopServiceConsumptionDto> ConsumedProducts { get; set; } = new();
@@ -21,6 +23,8 @@ public class WorkshopServiceCreateDto
     public decimal Price { get; set; }
     public int EstimatedDurationMinutes { get; set; } = 30;
     public string? Description { get; set; }
+    public int? RepeatIntervalMonths { get; set; }
+    public int? RepeatIntervalKm { get; set; }
     public List<WorkshopServiceConsumptionCreateDto>? ConsumedProducts { get; set; }
 }
 
@@ -33,6 +37,8 @@ public class WorkshopServiceUpdateDto
     public int EstimatedDurationMinutes { get; set; } = 30;
     public string? Description { get; set; }
     public bool IsActive { get; set; } = true;
+    public int? RepeatIntervalMonths { get; set; }
+    public int? RepeatIntervalKm { get; set; }
     public List<WorkshopServiceConsumptionCreateDto>? ConsumedProducts { get; set; }
 }
 

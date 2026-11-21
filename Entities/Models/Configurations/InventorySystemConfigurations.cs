@@ -621,6 +621,8 @@ public class WorkshopServiceConfiguration : IEntityTypeConfiguration<WorkshopSer
         builder.Property(s => s.Category).IsRequired().HasMaxLength(100);
         builder.Property(s => s.Price).HasPrecision(18, 2);
         builder.Property(s => s.Description).HasMaxLength(500);
+        builder.Property(s => s.RepeatIntervalMonths);
+        builder.Property(s => s.RepeatIntervalKm);
 
         builder.HasMany(s => s.ConsumedProducts)
             .WithOne(c => c.WorkshopService)
@@ -1327,6 +1329,73 @@ public class EstimateProductConfiguration : IEntityTypeConfiguration<EstimatePro
             .WithMany()
             .HasForeignKey(p => p.ProductId)
             .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class ServiceReminderConfiguration : IEntityTypeConfiguration<ServiceReminder>
+{
+    public void Configure(EntityTypeBuilder<ServiceReminder> builder)
+    {
+        builder.HasKey(r => r.Id);
+        builder.HasIndex(r => r.BranchId);
+        builder.HasIndex(r => r.VehicleId);
+        builder.HasIndex(r => r.ClientId);
+        builder.HasIndex(r => r.WorkshopServiceId);
+        builder.HasIndex(r => r.DueDate);
+        builder.HasIndex(r => r.Status);
+
+        builder.Property(r => r.ContactNotes).HasMaxLength(500);
+
+        builder.HasOne(r => r.Vehicle)
+            .WithMany()
+            .HasForeignKey(r => r.VehicleId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(r => r.Client)
+            .WithMany()
+            .HasForeignKey(r => r.ClientId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(r => r.WorkshopService)
+            .WithMany()
+            .HasForeignKey(r => r.WorkshopServiceId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(r => r.SourceJobCard)
+            .WithMany()
+            .HasForeignKey(r => r.SourceJobCardId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(r => r.ContactOutcomeLookup)
+            .WithMany()
+            .HasForeignKey(r => r.ContactOutcomeLookupId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class FollowUpTaskConfiguration : IEntityTypeConfiguration<FollowUpTask>
+{
+    public void Configure(EntityTypeBuilder<FollowUpTask> builder)
+    {
+        builder.HasKey(t => t.Id);
+        builder.HasIndex(t => t.BranchId);
+        builder.HasIndex(t => t.ClientId);
+        builder.HasIndex(t => t.AssignedUserId);
+        builder.HasIndex(t => t.DueDate);
+        builder.HasIndex(t => t.Status);
+
+        builder.Property(t => t.Title).IsRequired().HasMaxLength(200);
+        builder.Property(t => t.Notes).HasMaxLength(500);
+
+        builder.HasOne(t => t.Client)
+            .WithMany()
+            .HasForeignKey(t => t.ClientId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(t => t.AssignedUser)
+            .WithMany()
+            .HasForeignKey(t => t.AssignedUserId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 

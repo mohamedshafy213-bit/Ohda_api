@@ -390,11 +390,16 @@ public class JobCardController : ControllerBase
         job.LastUpdate = DateTime.UtcNow;
 
         // Stock Deduction Trigger: When status moves to Done or Paid
-        if ((dto.Status == JobCardStatus.Done || dto.Status == JobCardStatus.Paid) && !job.IsStockDeducted)
+        if (dto.Status == JobCardStatus.Done || dto.Status == JobCardStatus.Paid)
         {
-            await DeductStockForJobCardAsync(job);
-            job.IsStockDeducted = true;
-            job.ClosedDate = DateTime.UtcNow;
+            if (!job.IsStockDeducted)
+            {
+                await DeductStockForJobCardAsync(job);
+                job.IsStockDeducted = true;
+                job.ClosedDate = DateTime.UtcNow;
+            }
+            await CreateServiceRemindersForJobCardAsync(job);
+            await CreateServiceRemindersForJobCardAsync(job);
         }
 
         await _context.SaveChangesAsync();
@@ -456,6 +461,7 @@ public class JobCardController : ControllerBase
                 job.IsStockDeducted = true;
                 job.ClosedDate = DateTime.UtcNow;
             }
+            await CreateServiceRemindersForJobCardAsync(job);
         }
 
         // Deduct from client balance
@@ -682,4 +688,90 @@ public class JobCardController : ControllerBase
         JobCardStatus.Cancelled => "ملغي",
         _ => "غير محدد"
     };
+
+    private async Task CreateServiceRemindersForJobCardAsync(JobCard job)
+    {
+        try
+        {
+            if (job.Services == null || !job.Services.Any())
+            {
+                await _context.Entry(job).Collection(j => j.Services).Query().Where(s => !s.IsDeleted).LoadAsync();
+            }
+
+            var serviceIds = job.Services
+                .Where(s => s.WorkshopServiceId.HasValue)
+                .Select(s => s.WorkshopServiceId!.Value)
+                .Distinct()
+                .ToList();
+
+            if (!serviceIds.Any()) return;
+
+            var servicesWithIntervals = await _context.WorkshopServices
+                .Where(ws => serviceIds.Contains(ws.Id) && ((ws.RepeatIntervalMonths != null && ws.RepeatIntervalMonths > 0) || (ws.RepeatIntervalKm != null && ws.RepeatIntervalKm > 0)))
+                .ToListAsync();
+
+            if (!servicesWithIntervals.Any()) return;
+
+            int? vehicleId = job.VehicleId;
+            if (!vehicleId.HasValue && job.ClientId.HasValue)
+            {
+                var vehicle = await _context.Vehicles
+                    .FirstOrDefaultAsync(v => v.ClientId == job.ClientId.Value && v.PlateNumber == job.CarPlate && !v.IsDeleted)
+                    ?? await _context.Vehicles.FirstOrDefaultAsync(v => v.ClientId == job.ClientId.Value && !v.IsDeleted);
+
+                if (vehicle != null)
+                {
+                    vehicleId = vehicle.Id;
+                    job.VehicleId = vehicle.Id;
+                }
+            }
+
+            if (!vehicleId.HasValue || !job.ClientId.HasValue) return;
+
+            var baseDate = job.ClosedDate ?? DateTime.UtcNow;
+
+            foreach (var ws in servicesWithIntervals)
+            {
+                var existingReminder = await _context.ServiceReminders
+                    .FirstOrDefaultAsync(r => r.VehicleId == vehicleId.Value &&
+                                              r.WorkshopServiceId == ws.Id &&
+                                              r.Status == ReminderStatus.Pending &&
+                                              !r.IsDeleted);
+
+                var dueDate = ws.RepeatIntervalMonths.HasValue && ws.RepeatIntervalMonths > 0
+                    ? baseDate.AddMonths(ws.RepeatIntervalMonths.Value)
+                    : baseDate.AddMonths(6);
+
+                int? dueMileage = (ws.RepeatIntervalKm.HasValue && ws.RepeatIntervalKm > 0 && job.Odometer.HasValue)
+                    ? job.Odometer.Value + ws.RepeatIntervalKm.Value
+                    : null;
+
+                if (existingReminder != null)
+                {
+                    existingReminder.DueDate = dueDate;
+                    existingReminder.DueMileage = dueMileage;
+                    existingReminder.SourceJobCardId = job.Id;
+                    existingReminder.LastUpdate = DateTime.UtcNow;
+                }
+                else
+                {
+                    _context.ServiceReminders.Add(new ServiceReminder
+                    {
+                        VehicleId = vehicleId.Value,
+                        ClientId = job.ClientId.Value,
+                        WorkshopServiceId = ws.Id,
+                        SourceJobCardId = job.Id,
+                        DueDate = dueDate,
+                        DueMileage = dueMileage,
+                        Status = ReminderStatus.Pending,
+                        InsertDate = DateTime.UtcNow
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ServiceReminders] Auto-creation failed for JobCard {job.Id}: {ex.Message}");
+        }
+    }
 }

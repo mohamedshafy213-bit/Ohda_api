@@ -189,7 +189,7 @@ public class ClientsController : ControllerBase
     {
         var branchId = GetUserBranchId();
         if (string.IsNullOrWhiteSpace(q))
-            return Ok(new ListOfObjectsResponseModel<ClientQuickSearchResultDto> { IsDone = true, Objects = new() });
+            return Ok(new ListOfObjectsResponseModel<ClientQuickSearchResultDto> { IsDone = true, Objects = new List<ClientQuickSearchResultDto>() });
 
         var s = q.Trim().ToLower();
         var results = await _context.Clients

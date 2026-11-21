@@ -168,6 +168,21 @@ public enum EstimateStatus
     Expired = 5    // منتهي الصلاحية
 }
 
+public enum ReminderStatus
+{
+    Pending = 1,   // قيد الانتظار / لم يحن بعد
+    Contacted = 2, // تم التواصل مع العميل
+    Booked = 3,    // تم الحجز بنجاح
+    Dismissed = 4  // تم التجاهل / غير مهتم
+}
+
+public enum FollowUpStatus
+{
+    Open = 1,      // مفتوحة / قيد المتابعة
+    Done = 2,      // مكتملة
+    Cancelled = 3  // ملغية
+}
+
 
 
 

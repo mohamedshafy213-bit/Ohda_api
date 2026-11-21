@@ -36,6 +36,8 @@ public class ServiceController : ControllerBase
                 Category = s.Category,
                 Price = s.Price,
                 EstimatedDurationMinutes = s.EstimatedDurationMinutes,
+                RepeatIntervalMonths = s.RepeatIntervalMonths,
+                RepeatIntervalKm = s.RepeatIntervalKm,
                 Description = s.Description,
                 IsActive = s.IsActive,
                 ConsumedProducts = s.ConsumedProducts
@@ -75,6 +77,8 @@ public class ServiceController : ControllerBase
                 Category = s.Category,
                 Price = s.Price,
                 EstimatedDurationMinutes = s.EstimatedDurationMinutes,
+                RepeatIntervalMonths = s.RepeatIntervalMonths,
+                RepeatIntervalKm = s.RepeatIntervalKm,
                 Description = s.Description,
                 IsActive = s.IsActive,
                 ConsumedProducts = s.ConsumedProducts
@@ -115,6 +119,8 @@ public class ServiceController : ControllerBase
             Category = string.IsNullOrWhiteSpace(dto.Category) ? "ميكانيكا" : dto.Category.Trim(),
             Price = dto.Price,
             EstimatedDurationMinutes = dto.EstimatedDurationMinutes > 0 ? dto.EstimatedDurationMinutes : 30,
+            RepeatIntervalMonths = dto.RepeatIntervalMonths,
+            RepeatIntervalKm = dto.RepeatIntervalKm,
             Description = dto.Description,
             IsActive = true,
             InsertDate = DateTime.UtcNow
@@ -159,6 +165,8 @@ public class ServiceController : ControllerBase
         if (!string.IsNullOrWhiteSpace(dto.Category)) service.Category = dto.Category.Trim();
         service.Price = dto.Price;
         service.EstimatedDurationMinutes = dto.EstimatedDurationMinutes > 0 ? dto.EstimatedDurationMinutes : 30;
+        service.RepeatIntervalMonths = dto.RepeatIntervalMonths;
+        service.RepeatIntervalKm = dto.RepeatIntervalKm;
         service.Description = dto.Description;
         service.IsActive = dto.IsActive;
         service.LastUpdate = DateTime.UtcNow;
