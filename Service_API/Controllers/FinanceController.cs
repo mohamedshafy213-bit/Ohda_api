@@ -25,9 +25,48 @@ public class FinanceController : ControllerBase
     // 1. Accounts Management
     // ==========================================
 
+    private async Task EnsureDefaultAccountsAsync()
+    {
+        if (!await _context.FinancialAccounts.AnyAsync(a => !a.IsDeleted))
+        {
+            var branchId = GetCurrentBranchId();
+            var defaultCash = new FinancialAccount
+            {
+                Name = "درج الكاش والخزينة الرئيسية",
+                AccountType = FinancialAccountType.CashBox,
+                CurrentBalance = 0,
+                IsActive = true,
+                BranchId = branchId,
+                InsertDate = DateTime.UtcNow
+            };
+            var defaultBank = new FinancialAccount
+            {
+                Name = "الحساب البنكي الرئيسي",
+                AccountType = FinancialAccountType.BankAccount,
+                CurrentBalance = 0,
+                IsActive = true,
+                BranchId = branchId,
+                InsertDate = DateTime.UtcNow
+            };
+            var defaultInstaPay = new FinancialAccount
+            {
+                Name = "محفظة إنستاباي (InstaPay)",
+                AccountType = FinancialAccountType.InstaPay,
+                CurrentBalance = 0,
+                IsActive = true,
+                BranchId = branchId,
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.FinancialAccounts.AddRangeAsync(defaultCash, defaultBank, defaultInstaPay);
+            await _context.SaveChangesAsync();
+        }
+    }
+
     [HttpGet("accounts")]
     public async Task<IActionResult> GetAccounts()
     {
+        await EnsureDefaultAccountsAsync();
+
         var accounts = await _context.FinancialAccounts
             .Where(a => !a.IsDeleted)
             .OrderBy(a => a.AccountType)
@@ -395,6 +434,7 @@ public class FinanceController : ControllerBase
     [HttpGet("cash-drawer/current")]
     public async Task<IActionResult> GetCurrentCashDrawer()
     {
+        await EnsureDefaultAccountsAsync();
         var branchId = GetCurrentBranchId();
 
         var session = await _context.DailyClosings
@@ -483,6 +523,7 @@ public class FinanceController : ControllerBase
     [HttpPost("cash-drawer/open")]
     public async Task<IActionResult> OpenCashDrawer([FromBody] OpenCashDrawerDto dto)
     {
+        await EnsureDefaultAccountsAsync();
         var branchId = GetCurrentBranchId();
         var userName = User.Identity?.Name ?? "Admin";
         long? userId = null;
