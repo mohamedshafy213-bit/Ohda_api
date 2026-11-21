@@ -1495,6 +1495,20 @@ public class BookingServiceConfiguration : IEntityTypeConfiguration<BookingServi
     }
 }
 
+public class OutboxEventConfiguration : IEntityTypeConfiguration<OutboxEvent>
+{
+    public void Configure(EntityTypeBuilder<OutboxEvent> builder)
+    {
+        builder.HasKey(e => e.Id);
+        builder.HasIndex(e => e.BranchId);
+        builder.HasIndex(e => e.Status);
+        builder.HasIndex(e => e.EventType);
+        builder.HasIndex(e => new { e.Status, e.InsertDate });
+        builder.Property(e => e.EventType).IsRequired().HasMaxLength(100);
+        builder.Property(e => e.Status).IsRequired().HasMaxLength(50);
+    }
+}
+
 
 
 

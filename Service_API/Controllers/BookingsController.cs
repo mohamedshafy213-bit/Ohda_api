@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
+using Service_API.Services;
+
 namespace Service_API.Controllers;
 
 [Authorize]
@@ -16,10 +18,12 @@ namespace Service_API.Controllers;
 public class BookingsController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly IOutboxService _outboxService;
 
-    public BookingsController(RepositoryContext context)
+    public BookingsController(RepositoryContext context, IOutboxService outboxService)
     {
         _context = context;
+        _outboxService = outboxService;
     }
 
     private int GetUserBranchId()
@@ -438,6 +442,20 @@ public class BookingsController : ControllerBase
             await _context.SaveChangesAsync();
         }
 
+        // 6. Queue Outbox Event for Automation
+        await _outboxService.QueueEventAsync("BookingCreated", new
+        {
+            BookingId = booking.Id,
+            BookingNumber = booking.BookingNumber,
+            ClientId = booking.ClientId,
+            CustomerName = dto.NewClientName,
+            CustomerPhone = dto.NewClientPhone,
+            VehiclePlate = dto.NewVehiclePlate,
+            BookingDate = booking.BookingDate.ToString("yyyy-MM-dd"),
+            StartTime = booking.StartTime.ToString(@"hh\:mm"),
+            DurationMinutes = booking.DurationMinutes
+        }, branchId);
+
         return Ok(new SingleObjectResponseModel<BookingDto>
         {
             IsDone = true,
@@ -468,6 +486,21 @@ public class BookingsController : ControllerBase
         booking.UpdateUserCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
 
         await _context.SaveChangesAsync();
+
+        // Queue Outbox Event
+        var eventType = dto.Status switch
+        {
+            BookingStatus.Confirmed => "BookingConfirmed",
+            BookingStatus.Cancelled => "BookingCancelled",
+            _ => "BookingStatusChanged"
+        };
+        await _outboxService.QueueEventAsync(eventType, new
+        {
+            BookingId = booking.Id,
+            BookingNumber = booking.BookingNumber,
+            NewStatus = (int)dto.Status,
+            StatusName = GetStatusName(dto.Status)
+        }, branchId);
 
         return Ok(new SingleObjectResponseModel
         {
@@ -573,6 +606,15 @@ public class BookingsController : ControllerBase
         booking.UpdateUserCode = userCode;
 
         await _context.SaveChangesAsync();
+
+        // Queue Outbox Event
+        await _outboxService.QueueEventAsync("BookingConvertedToJob", new
+        {
+            BookingId = booking.Id,
+            BookingNumber = booking.BookingNumber,
+            JobCardId = jobCard.Id,
+            JobNumber = jobCard.JobNumber
+        }, branchId);
 
         return Ok(new SingleObjectResponseModel<object>
         {

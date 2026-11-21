@@ -74,6 +74,7 @@ public class RepositoryContext : DbContext
     public virtual DbSet<HolidayDate> HolidayDates { get; set; } = null!;
     public virtual DbSet<Booking> Bookings { get; set; } = null!;
     public virtual DbSet<BookingService> BookingServices { get; set; } = null!;
+    public virtual DbSet<OutboxEvent> OutboxEvents { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

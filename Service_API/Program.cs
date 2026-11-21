@@ -42,6 +42,7 @@ public class Program
             builder.Services.ConfigureDataBase(builder.Configuration);
             builder.Services.ConfigureRepositoryWrapper();
             builder.Services.ConfigureJwtBearer(builder.Configuration);
+            builder.Services.AddScoped<Service_API.Services.IOutboxService, Service_API.Services.OutboxService>();
 
             builder.Services.AddResponseCompression(options =>
             {
