@@ -28,46 +28,208 @@ public class ClientsController : ControllerBase
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
+    private static string NormalizePhoneNumber(string? phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone)) return string.Empty;
+        var digits = new string(phone.Where(char.IsDigit).ToArray());
+        if (digits.StartsWith("0") && digits.Length == 11)
+        {
+            return "+20" + digits.Substring(1);
+        }
+        if (digits.StartsWith("20") && digits.Length == 12)
+        {
+            return "+" + digits;
+        }
+        if (!phone.StartsWith("+") && digits.Length == 10)
+        {
+            return "+20" + digits;
+        }
+        return phone.Trim();
+    }
+
+    // ==========================================
+    // 1. Clients List & Search (CRM Core)
+    // ==========================================
+
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] string? search = null)
+    public async Task<IActionResult> GetAll(
+        [FromQuery] string? search = null,
+        [FromQuery] int? type = null,
+        [FromQuery] int? tagId = null,
+        [FromQuery] bool? hasBalance = null)
     {
         var branchId = GetUserBranchId();
         var query = _context.Clients
+            .Include(c => c.Vehicles.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.BrandLookup)
+            .Include(c => c.Vehicles.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.ColorLookup)
+            .Include(c => c.Tags.Where(t => !t.IsDeleted))
+                .ThenInclude(t => t.TagLookupValue)
+            .Include(c => c.SourceLookup)
             .Where(c => c.BranchId == branchId && !c.IsDeleted);
+
+        if (type.HasValue && type.Value > 0)
+        {
+            query = query.Where(c => (int)c.Type == type.Value);
+        }
+
+        if (tagId.HasValue && tagId.Value > 0)
+        {
+            query = query.Where(c => c.Tags.Any(t => !t.IsDeleted && t.TagLookupValueId == tagId.Value));
+        }
+
+        if (hasBalance == true)
+        {
+            query = query.Where(c => c.CurrentBalance > 0);
+        }
 
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim().ToLower();
             query = query.Where(c => c.Name.ToLower().Contains(s) ||
                                      c.Phone.Contains(s) ||
-                                     (c.CarPlate != null && c.CarPlate.ToLower().Contains(s)));
+                                     (c.SecondPhone != null && c.SecondPhone.Contains(s)) ||
+                                     (c.CarPlate != null && c.CarPlate.ToLower().Contains(s)) ||
+                                     c.Vehicles.Any(v => !v.IsDeleted && v.PlateNumber.ToLower().Contains(s)));
         }
 
-        var clients = await query
+        var clientEntities = await query
             .OrderBy(c => c.Name)
-            .Select(c => new ClientDto
+            .ToListAsync();
+
+        // Calculate statistics per client
+        var clientIds = clientEntities.Select(c => c.Id).ToList();
+
+        var jobStats = await _context.JobCards
+            .Where(j => j.ClientId.HasValue && clientIds.Contains(j.ClientId.Value) && !j.IsDeleted)
+            .GroupBy(j => j.ClientId!.Value)
+            .Select(g => new
+            {
+                ClientId = g.Key,
+                TotalSpent = g.Sum(j => j.PaidAmount),
+                VisitsCount = g.Count(),
+                LastVisitDate = g.Max(j => j.InsertDate)
+            })
+            .ToDictionaryAsync(x => x.ClientId);
+
+        var list = clientEntities.Select(c =>
+        {
+            jobStats.TryGetValue(c.Id, out var stat);
+            return new ClientDto
             {
                 Id = c.Id,
                 Name = c.Name,
                 Phone = c.Phone,
+                SecondPhone = c.SecondPhone,
                 Email = c.Email,
                 NationalId = c.NationalId,
                 CarPlate = c.CarPlate,
                 CarModel = c.CarModel,
                 Address = c.Address,
                 Notes = c.Notes,
+                Type = c.Type,
+                CreditLimit = c.CreditLimit,
+                SourceLookupId = c.SourceLookupId,
+                SourceName = c.SourceLookup?.LabelAr,
+                PreferredContactMethod = c.PreferredContactMethod,
+                AcceptsMessages = c.AcceptsMessages,
                 CurrentBalance = c.CurrentBalance,
+                TotalSpent = stat?.TotalSpent ?? 0,
+                VisitsCount = stat?.VisitsCount ?? 0,
+                LastVisitDate = stat?.LastVisitDate,
+                VehiclesCount = c.Vehicles.Count,
+                Vehicles = c.Vehicles.Select(v => new VehicleDto
+                {
+                    Id = v.Id,
+                    ClientId = v.ClientId,
+                    ClientName = c.Name,
+                    PlateNumber = v.PlateNumber,
+                    Brand = v.Brand,
+                    BrandLookupId = v.BrandLookupId,
+                    BrandName = v.BrandLookup?.LabelAr ?? v.Brand,
+                    Model = v.Model,
+                    Year = v.Year,
+                    Color = v.Color,
+                    ColorLookupId = v.ColorLookupId,
+                    ColorName = v.ColorLookup?.LabelAr ?? v.Color,
+                    ColorCode = v.ColorLookup?.ColorCode,
+                    VIN = v.VIN,
+                    CurrentMileage = v.CurrentMileage,
+                    FuelType = v.FuelType,
+                    FuelTypeLookupId = v.FuelTypeLookupId,
+                    FuelTypeName = v.FuelTypeLookup?.LabelAr ?? v.FuelType,
+                    Notes = v.Notes,
+                    IsActive = v.IsActive
+                }).ToList(),
+                Tags = c.Tags.Where(t => t.TagLookupValue != null).Select(t => new ClientTagDto
+                {
+                    Id = t.Id,
+                    TagLookupValueId = t.TagLookupValueId,
+                    Value = t.TagLookupValue!.Value,
+                    LabelAr = t.TagLookupValue.LabelAr,
+                    ColorCode = t.TagLookupValue.ColorCode
+                }).ToList(),
                 InsertDate = c.InsertDate
-            })
-            .ToListAsync();
+            };
+        }).ToList();
 
         return Ok(new ListOfObjectsResponseModel<ClientDto>
         {
             ErrorCode = ErrorCatalog.noError,
             IsDone = true,
-            ReturnMessage = "Clients loaded successfully",
-            Objects = clients,
-            TotalCount = clients.Count
+            ReturnMessage = "تم جلب بيانات العملاء بنجاح",
+            Objects = list,
+            TotalCount = list.Count
+        });
+    }
+
+    [HttpGet("search-fast")]
+    public async Task<IActionResult> FastSearch([FromQuery] string? q = null)
+    {
+        var branchId = GetUserBranchId();
+        if (string.IsNullOrWhiteSpace(q))
+            return Ok(new ListOfObjectsResponseModel<ClientQuickSearchResultDto> { IsDone = true, Objects = new() });
+
+        var s = q.Trim().ToLower();
+        var results = await _context.Clients
+            .Include(c => c.Vehicles.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.BrandLookup)
+            .Where(c => c.BranchId == branchId && !c.IsDeleted &&
+                        (c.Name.ToLower().Contains(s) ||
+                         c.Phone.Contains(s) ||
+                         (c.SecondPhone != null && c.SecondPhone.Contains(s)) ||
+                         (c.CarPlate != null && c.CarPlate.ToLower().Contains(s)) ||
+                         c.Vehicles.Any(v => !v.IsDeleted && v.PlateNumber.ToLower().Contains(s))))
+            .Take(20)
+            .Select(c => new ClientQuickSearchResultDto
+            {
+                Id = c.Id,
+                Name = c.Name,
+                Phone = c.Phone,
+                SecondPhone = c.SecondPhone,
+                CurrentBalance = c.CurrentBalance,
+                VehiclePlates = c.Vehicles.Select(v => v.PlateNumber).ToList(),
+                Vehicles = c.Vehicles.Select(v => new VehicleDto
+                {
+                    Id = v.Id,
+                    ClientId = v.ClientId,
+                    ClientName = c.Name,
+                    PlateNumber = v.PlateNumber,
+                    Brand = v.Brand,
+                    BrandName = v.BrandLookup != null ? v.BrandLookup.LabelAr : v.Brand,
+                    Model = v.Model,
+                    Year = v.Year,
+                    CurrentMileage = v.CurrentMileage
+                }).ToList()
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<ClientQuickSearchResultDto>
+        {
+            IsDone = true,
+            ReturnMessage = "نتائج البحث السريع",
+            Objects = results
         });
     }
 
@@ -76,23 +238,85 @@ public class ClientsController : ControllerBase
     {
         var branchId = GetUserBranchId();
         var client = await _context.Clients
+            .Include(c => c.Vehicles.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.BrandLookup)
+            .Include(c => c.Vehicles.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.ColorLookup)
+            .Include(c => c.Vehicles.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.FuelTypeLookup)
+            .Include(c => c.Tags.Where(t => !t.IsDeleted))
+                .ThenInclude(t => t.TagLookupValue)
+            .Include(c => c.SourceLookup)
             .FirstOrDefaultAsync(c => c.Id == id && c.BranchId == branchId && !c.IsDeleted);
 
         if (client == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل غير موجود." });
+
+        var stat = await _context.JobCards
+            .Where(j => j.ClientId == id && !j.IsDeleted)
+            .GroupBy(j => j.ClientId)
+            .Select(g => new
+            {
+                TotalSpent = g.Sum(j => j.PaidAmount),
+                VisitsCount = g.Count(),
+                LastVisitDate = g.Max(j => j.InsertDate)
+            })
+            .FirstOrDefaultAsync();
 
         var dto = new ClientDto
         {
             Id = client.Id,
             Name = client.Name,
             Phone = client.Phone,
+            SecondPhone = client.SecondPhone,
             Email = client.Email,
             NationalId = client.NationalId,
             CarPlate = client.CarPlate,
             CarModel = client.CarModel,
             Address = client.Address,
             Notes = client.Notes,
+            Type = client.Type,
+            CreditLimit = client.CreditLimit,
+            SourceLookupId = client.SourceLookupId,
+            SourceName = client.SourceLookup?.LabelAr,
+            PreferredContactMethod = client.PreferredContactMethod,
+            AcceptsMessages = client.AcceptsMessages,
             CurrentBalance = client.CurrentBalance,
+            TotalSpent = stat?.TotalSpent ?? 0,
+            VisitsCount = stat?.VisitsCount ?? 0,
+            LastVisitDate = stat?.LastVisitDate,
+            VehiclesCount = client.Vehicles.Count,
+            Vehicles = client.Vehicles.Select(v => new VehicleDto
+            {
+                Id = v.Id,
+                ClientId = v.ClientId,
+                ClientName = client.Name,
+                PlateNumber = v.PlateNumber,
+                Brand = v.Brand,
+                BrandLookupId = v.BrandLookupId,
+                BrandName = v.BrandLookup?.LabelAr ?? v.Brand,
+                Model = v.Model,
+                Year = v.Year,
+                Color = v.Color,
+                ColorLookupId = v.ColorLookupId,
+                ColorName = v.ColorLookup?.LabelAr ?? v.Color,
+                ColorCode = v.ColorLookup?.ColorCode,
+                VIN = v.VIN,
+                CurrentMileage = v.CurrentMileage,
+                FuelType = v.FuelType,
+                FuelTypeLookupId = v.FuelTypeLookupId,
+                FuelTypeName = v.FuelTypeLookup?.LabelAr ?? v.FuelType,
+                Notes = v.Notes,
+                IsActive = v.IsActive
+            }).ToList(),
+            Tags = client.Tags.Where(t => t.TagLookupValue != null).Select(t => new ClientTagDto
+            {
+                Id = t.Id,
+                TagLookupValueId = t.TagLookupValueId,
+                Value = t.TagLookupValue!.Value,
+                LabelAr = t.TagLookupValue.LabelAr,
+                ColorCode = t.TagLookupValue.ColorCode
+            }).ToList(),
             InsertDate = client.InsertDate
         };
 
@@ -100,7 +324,7 @@ public class ClientsController : ControllerBase
         {
             ErrorCode = ErrorCatalog.noError,
             IsDone = true,
-            ReturnMessage = "Client retrieved successfully",
+            ReturnMessage = "تم جلب بيانات العميل بنجاح",
             SingleObject = dto
         });
     }
@@ -112,18 +336,35 @@ public class ClientsController : ControllerBase
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم الهاتف مطلوبان." });
 
         var branchId = GetUserBranchId();
+        var normalizedPhone = NormalizePhoneNumber(dto.Phone);
+
+        var existingClient = await _context.Clients
+            .FirstOrDefaultAsync(c => c.Phone == normalizedPhone && c.BranchId == branchId && !c.IsDeleted);
+
+        if (existingClient != null)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"يوجد عميل مسجل بالفعل بهذا الهاتف ({existingClient.Name})."
+            });
+        }
 
         var client = new Client
         {
             BranchId = branchId,
             Name = dto.Name.Trim(),
-            Phone = dto.Phone.Trim(),
+            Phone = normalizedPhone,
+            SecondPhone = !string.IsNullOrWhiteSpace(dto.SecondPhone) ? NormalizePhoneNumber(dto.SecondPhone) : null,
             Email = dto.Email?.Trim(),
             NationalId = dto.NationalId?.Trim(),
-            CarPlate = dto.CarPlate?.Trim(),
-            CarModel = dto.CarModel?.Trim(),
             Address = dto.Address?.Trim(),
             Notes = dto.Notes?.Trim(),
+            Type = dto.Type,
+            CreditLimit = dto.CreditLimit,
+            SourceLookupId = dto.SourceLookupId,
+            PreferredContactMethod = dto.PreferredContactMethod ?? "phone",
+            AcceptsMessages = dto.AcceptsMessages,
             CurrentBalance = dto.InitialBalance,
             InsertDate = DateTime.UtcNow
         };
@@ -131,11 +372,57 @@ public class ClientsController : ControllerBase
         await _context.Clients.AddAsync(client);
         await _context.SaveChangesAsync();
 
+        // 1. Tags
+        if (dto.TagIds != null && dto.TagIds.Count > 0)
+        {
+            foreach (var tId in dto.TagIds)
+            {
+                await _context.ClientTags.AddAsync(new ClientTag
+                {
+                    BranchId = branchId,
+                    ClientId = client.Id,
+                    TagLookupValueId = tId,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+            await _context.SaveChangesAsync();
+        }
+
+        // 2. Initial Vehicle (if provided)
+        if (dto.InitialVehicle != null && !string.IsNullOrWhiteSpace(dto.InitialVehicle.PlateNumber))
+        {
+            var vehicle = new Vehicle
+            {
+                BranchId = branchId,
+                ClientId = client.Id,
+                PlateNumber = dto.InitialVehicle.PlateNumber.Trim(),
+                Brand = dto.InitialVehicle.Brand?.Trim(),
+                BrandLookupId = dto.InitialVehicle.BrandLookupId,
+                Model = dto.InitialVehicle.Model?.Trim(),
+                Year = dto.InitialVehicle.Year,
+                Color = dto.InitialVehicle.Color?.Trim(),
+                ColorLookupId = dto.InitialVehicle.ColorLookupId,
+                VIN = dto.InitialVehicle.VIN?.Trim(),
+                CurrentMileage = dto.InitialVehicle.CurrentMileage,
+                FuelType = dto.InitialVehicle.FuelType?.Trim(),
+                FuelTypeLookupId = dto.InitialVehicle.FuelTypeLookupId,
+                Notes = dto.InitialVehicle.Notes?.Trim(),
+                IsActive = true,
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.Vehicles.AddAsync(vehicle);
+
+            // Also keep legacy fields synchronized
+            client.CarPlate = vehicle.PlateNumber;
+            client.CarModel = $"{vehicle.Brand} {vehicle.Model}".Trim();
+            await _context.SaveChangesAsync();
+        }
+
         return Ok(new SingleObjectResponseModel<object>
         {
             ErrorCode = ErrorCatalog.noError,
             IsDone = true,
-            ReturnMessage = "تمت إضافة العميل بنجاح.",
+            ReturnMessage = "تمت إضافة ملف العميل ومركبته بنجاح.",
             SingleObject = new { client.Id, client.Name }
         });
     }
@@ -145,20 +432,41 @@ public class ClientsController : ControllerBase
     {
         var branchId = GetUserBranchId();
         var client = await _context.Clients
+            .Include(c => c.Tags)
             .FirstOrDefaultAsync(c => c.Id == id && c.BranchId == branchId && !c.IsDeleted);
 
         if (client == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل غير موجود." });
 
         client.Name = dto.Name.Trim();
-        client.Phone = dto.Phone.Trim();
+        client.Phone = NormalizePhoneNumber(dto.Phone);
+        client.SecondPhone = !string.IsNullOrWhiteSpace(dto.SecondPhone) ? NormalizePhoneNumber(dto.SecondPhone) : null;
         client.Email = dto.Email?.Trim();
         client.NationalId = dto.NationalId?.Trim();
-        client.CarPlate = dto.CarPlate?.Trim();
-        client.CarModel = dto.CarModel?.Trim();
         client.Address = dto.Address?.Trim();
         client.Notes = dto.Notes?.Trim();
+        client.Type = dto.Type;
+        client.CreditLimit = dto.CreditLimit;
+        client.SourceLookupId = dto.SourceLookupId;
+        client.PreferredContactMethod = dto.PreferredContactMethod ?? client.PreferredContactMethod;
+        client.AcceptsMessages = dto.AcceptsMessages;
         client.LastUpdate = DateTime.UtcNow;
+
+        // Update tags
+        if (dto.TagIds != null)
+        {
+            _context.ClientTags.RemoveRange(client.Tags);
+            foreach (var tId in dto.TagIds)
+            {
+                await _context.ClientTags.AddAsync(new ClientTag
+                {
+                    BranchId = branchId,
+                    ClientId = client.Id,
+                    TagLookupValueId = tId,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+        }
 
         await _context.SaveChangesAsync();
 
@@ -191,6 +499,7 @@ public class ClientsController : ControllerBase
 
         client.IsDeleted = true;
         client.DeleteDate = DateTime.UtcNow;
+        client.DeleteUserCode = User.Identity?.Name ?? "Admin";
         client.LastUpdate = DateTime.UtcNow;
         await _context.SaveChangesAsync();
 
@@ -201,6 +510,159 @@ public class ClientsController : ControllerBase
             ReturnMessage = "تم حذف العميل بنجاح."
         });
     }
+
+    // ==========================================
+    // 2. Client Vehicles Sub-resource
+    // ==========================================
+
+    [HttpGet("{id}/vehicles")]
+    public async Task<IActionResult> GetClientVehicles(int id)
+    {
+        var branchId = GetUserBranchId();
+        var vehicles = await _context.Vehicles
+            .Include(v => v.BrandLookup)
+            .Include(v => v.ColorLookup)
+            .Include(v => v.FuelTypeLookup)
+            .Where(v => v.ClientId == id && v.BranchId == branchId && !v.IsDeleted)
+            .OrderBy(v => v.PlateNumber)
+            .Select(v => new VehicleDto
+            {
+                Id = v.Id,
+                ClientId = v.ClientId,
+                PlateNumber = v.PlateNumber,
+                Brand = v.Brand,
+                BrandLookupId = v.BrandLookupId,
+                BrandName = v.BrandLookup != null ? v.BrandLookup.LabelAr : v.Brand,
+                Model = v.Model,
+                Year = v.Year,
+                Color = v.Color,
+                ColorLookupId = v.ColorLookupId,
+                ColorName = v.ColorLookup != null ? v.ColorLookup.LabelAr : v.Color,
+                ColorCode = v.ColorLookup != null ? v.ColorLookup.ColorCode : null,
+                VIN = v.VIN,
+                CurrentMileage = v.CurrentMileage,
+                FuelType = v.FuelType,
+                FuelTypeLookupId = v.FuelTypeLookupId,
+                FuelTypeName = v.FuelTypeLookup != null ? v.FuelTypeLookup.LabelAr : v.FuelType,
+                Notes = v.Notes,
+                IsActive = v.IsActive,
+                ServiceJobsCount = v.JobCards.Count(j => !j.IsDeleted)
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<VehicleDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب مركبات العميل بنجاح",
+            Objects = vehicles
+        });
+    }
+
+    [HttpPost("{id}/vehicles")]
+    public async Task<IActionResult> AddVehicle(int id, [FromBody] VehicleCreateDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.PlateNumber))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم اللوحة مطلوب." });
+
+        var branchId = GetUserBranchId();
+        var client = await _context.Clients
+            .FirstOrDefaultAsync(c => c.Id == id && c.BranchId == branchId && !c.IsDeleted);
+
+        if (client == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل غير موجود." });
+
+        var vehicle = new Vehicle
+        {
+            BranchId = branchId,
+            ClientId = id,
+            PlateNumber = dto.PlateNumber.Trim(),
+            Brand = dto.Brand?.Trim(),
+            BrandLookupId = dto.BrandLookupId,
+            Model = dto.Model?.Trim(),
+            Year = dto.Year,
+            Color = dto.Color?.Trim(),
+            ColorLookupId = dto.ColorLookupId,
+            VIN = dto.VIN?.Trim(),
+            CurrentMileage = dto.CurrentMileage,
+            FuelType = dto.FuelType?.Trim(),
+            FuelTypeLookupId = dto.FuelTypeLookupId,
+            Notes = dto.Notes?.Trim(),
+            IsActive = true,
+            InsertDate = DateTime.UtcNow
+        };
+
+        await _context.Vehicles.AddAsync(vehicle);
+
+        // Update client's default car plate if not set
+        if (string.IsNullOrWhiteSpace(client.CarPlate))
+        {
+            client.CarPlate = vehicle.PlateNumber;
+            client.CarModel = $"{vehicle.Brand} {vehicle.Model}".Trim();
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = "تمت إضافة المركبة بنجاح",
+            SingleObject = new { vehicle.Id, vehicle.PlateNumber }
+        });
+    }
+
+    [HttpPut("vehicles/{vehicleId}")]
+    public async Task<IActionResult> UpdateVehicle(int vehicleId, [FromBody] VehicleUpdateDto dto)
+    {
+        var branchId = GetUserBranchId();
+        var vehicle = await _context.Vehicles
+            .FirstOrDefaultAsync(v => v.Id == vehicleId && v.BranchId == branchId && !v.IsDeleted);
+
+        if (vehicle == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المركبة غير موجودة." });
+
+        vehicle.PlateNumber = dto.PlateNumber.Trim();
+        vehicle.Brand = dto.Brand?.Trim();
+        vehicle.BrandLookupId = dto.BrandLookupId;
+        vehicle.Model = dto.Model?.Trim();
+        vehicle.Year = dto.Year;
+        vehicle.Color = dto.Color?.Trim();
+        vehicle.ColorLookupId = dto.ColorLookupId;
+        vehicle.VIN = dto.VIN?.Trim();
+        vehicle.CurrentMileage = dto.CurrentMileage;
+        vehicle.FuelType = dto.FuelType?.Trim();
+        vehicle.FuelTypeLookupId = dto.FuelTypeLookupId;
+        vehicle.Notes = dto.Notes?.Trim();
+        vehicle.IsActive = dto.IsActive;
+        vehicle.LastUpdate = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم تحديث بيانات المركبة بنجاح" });
+    }
+
+    [HttpDelete("vehicles/{vehicleId}")]
+    public async Task<IActionResult> DeleteVehicle(int vehicleId)
+    {
+        var branchId = GetUserBranchId();
+        var vehicle = await _context.Vehicles
+            .FirstOrDefaultAsync(v => v.Id == vehicleId && v.BranchId == branchId && !v.IsDeleted);
+
+        if (vehicle == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المركبة غير موجودة." });
+
+        vehicle.IsDeleted = true;
+        vehicle.DeleteDate = DateTime.UtcNow;
+        vehicle.DeleteUserCode = User.Identity?.Name ?? "Admin";
+        vehicle.LastUpdate = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حذف المركبة بنجاح" });
+    }
+
+    // ==========================================
+    // 3. Statement & Payments
+    // ==========================================
 
     [HttpGet("{id}/statement")]
     public async Task<IActionResult> GetStatement(int id)
@@ -284,7 +746,7 @@ public class ClientsController : ControllerBase
         {
             ErrorCode = ErrorCatalog.noError,
             IsDone = true,
-            ReturnMessage = "Statement loaded successfully",
+            ReturnMessage = "تم جلب كشف الحساب بنجاح",
             Objects = ordered,
             TotalCount = ordered.Count
         });

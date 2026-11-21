@@ -7,6 +7,7 @@ public class JobCardDto
     public int Id { get; set; }
     public string JobNumber { get; set; } = string.Empty;
     public int? ClientId { get; set; }
+    public int? VehicleId { get; set; }
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public string CarPlate { get; set; } = string.Empty;
@@ -47,6 +48,7 @@ public class JobCardDto
 public class JobCardCreateDto
 {
     public int? ClientId { get; set; }
+    public int? VehicleId { get; set; }
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public string CarPlate { get; set; } = string.Empty;
@@ -69,6 +71,7 @@ public class JobCardUpdateDto
 {
     public int Id { get; set; }
     public int? ClientId { get; set; }
+    public int? VehicleId { get; set; }
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public string CarPlate { get; set; } = string.Empty;

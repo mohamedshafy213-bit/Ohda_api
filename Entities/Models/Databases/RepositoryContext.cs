@@ -62,6 +62,8 @@ public class RepositoryContext : DbContext
     public virtual DbSet<ProductReturnItem> ProductReturnItems { get; set; } = null!;
     public virtual DbSet<LookupType> LookupTypes { get; set; } = null!;
     public virtual DbSet<LookupValue> LookupValues { get; set; } = null!;
+    public virtual DbSet<Vehicle> Vehicles { get; set; } = null!;
+    public virtual DbSet<ClientTag> ClientTags { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;

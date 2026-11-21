@@ -9,7 +9,8 @@ public enum UserRole
     Manager = 4,
     Cashier = 5,
     Storekeeper = 6,
-    HR = 7
+    HR = 7,
+    Receptionist = 8
 }
 
 public enum InventoryType
@@ -151,6 +152,13 @@ public enum CashDrawerStatus
     Open = 1,   // درج النقدية مفتوح (يوم العمل جاري)
     Closed = 2  // درج النقدية مغلق (يوم العمل مقفل)
 }
+
+public enum ClientType
+{
+    Individual = 1, // أفراد (سيارة خاصة)
+    Company = 2     // شركات وأساطيل
+}
+
 
 
 

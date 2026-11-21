@@ -90,6 +90,8 @@ public class JobCardController : ControllerBase
         var job = new JobCard
         {
             JobNumber = jobNumber,
+            ClientId = dto.ClientId,
+            VehicleId = dto.VehicleId,
             CustomerName = dto.CustomerName.Trim(),
             CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
             CarPlate = dto.CarPlate.Trim(),
@@ -617,6 +619,7 @@ public class JobCardController : ControllerBase
             Id = j.Id,
             JobNumber = j.JobNumber,
             ClientId = j.ClientId,
+            VehicleId = j.VehicleId,
             CustomerName = j.CustomerName,
             CustomerPhone = j.CustomerPhone,
             CarPlate = j.CarPlate,

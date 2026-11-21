@@ -656,6 +656,7 @@ public class JobCardConfiguration : IEntityTypeConfiguration<JobCard>
         builder.HasIndex(j => j.BranchId);
         builder.HasIndex(j => j.Status);
         builder.HasIndex(j => j.CarPlate);
+        builder.HasIndex(j => j.VehicleId);
 
         builder.Property(j => j.JobNumber).IsRequired().HasMaxLength(50);
         builder.Property(j => j.CustomerName).IsRequired().HasMaxLength(150);
@@ -683,6 +684,11 @@ public class JobCardConfiguration : IEntityTypeConfiguration<JobCard>
             .WithOne(p => p.JobCard)
             .HasForeignKey(p => p.JobCardId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(j => j.Vehicle)
+            .WithMany(v => v.JobCards)
+            .HasForeignKey(j => j.VehicleId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -939,15 +945,83 @@ public class ClientConfiguration : IEntityTypeConfiguration<Client>
         builder.HasKey(c => c.Id);
         builder.HasIndex(c => c.BranchId);
         builder.HasIndex(c => c.Phone);
+        builder.HasIndex(c => c.SecondPhone);
+
         builder.Property(c => c.Name).IsRequired().HasMaxLength(150);
         builder.Property(c => c.Phone).IsRequired().HasMaxLength(50);
+        builder.Property(c => c.SecondPhone).HasMaxLength(50);
         builder.Property(c => c.Email).HasMaxLength(100);
         builder.Property(c => c.NationalId).HasMaxLength(50);
         builder.Property(c => c.CarPlate).HasMaxLength(50);
         builder.Property(c => c.CarModel).HasMaxLength(100);
         builder.Property(c => c.Address).HasMaxLength(250);
         builder.Property(c => c.Notes).HasMaxLength(500);
+        builder.Property(c => c.CreditLimit).HasPrecision(18, 2);
+        builder.Property(c => c.PreferredContactMethod).HasMaxLength(50);
         builder.Property(c => c.CurrentBalance).HasPrecision(18, 2);
+
+        builder.HasOne(c => c.SourceLookup)
+            .WithMany()
+            .HasForeignKey(c => c.SourceLookupId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasMany(c => c.Vehicles)
+            .WithOne(v => v.Client)
+            .HasForeignKey(v => v.ClientId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasMany(c => c.Tags)
+            .WithOne(t => t.Client)
+            .HasForeignKey(t => t.ClientId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class VehicleConfiguration : IEntityTypeConfiguration<Vehicle>
+{
+    public void Configure(EntityTypeBuilder<Vehicle> builder)
+    {
+        builder.HasKey(v => v.Id);
+        builder.HasIndex(v => v.ClientId);
+        builder.HasIndex(v => v.PlateNumber);
+        builder.HasIndex(v => new { v.BranchId, v.PlateNumber });
+
+        builder.Property(v => v.PlateNumber).IsRequired().HasMaxLength(50);
+        builder.Property(v => v.Brand).HasMaxLength(100);
+        builder.Property(v => v.Model).HasMaxLength(100);
+        builder.Property(v => v.Color).HasMaxLength(50);
+        builder.Property(v => v.VIN).HasMaxLength(100);
+        builder.Property(v => v.FuelType).HasMaxLength(50);
+        builder.Property(v => v.Notes).HasMaxLength(500);
+
+        builder.HasOne(v => v.BrandLookup)
+            .WithMany()
+            .HasForeignKey(v => v.BrandLookupId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(v => v.ColorLookup)
+            .WithMany()
+            .HasForeignKey(v => v.ColorLookupId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(v => v.FuelTypeLookup)
+            .WithMany()
+            .HasForeignKey(v => v.FuelTypeLookupId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class ClientTagConfiguration : IEntityTypeConfiguration<ClientTag>
+{
+    public void Configure(EntityTypeBuilder<ClientTag> builder)
+    {
+        builder.HasKey(t => t.Id);
+        builder.HasIndex(t => new { t.ClientId, t.TagLookupValueId }).IsUnique();
+
+        builder.HasOne(t => t.TagLookupValue)
+            .WithMany()
+            .HasForeignKey(t => t.TagLookupValueId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }
 

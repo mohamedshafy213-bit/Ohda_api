@@ -9,6 +9,9 @@ public class JobCard : TenantBaseTable
     public int? ClientId { get; set; }
     public Client? Client { get; set; }
 
+    public int? VehicleId { get; set; }
+    public Vehicle? Vehicle { get; set; }
+
     public string CustomerName { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public string CarPlate { get; set; } = string.Empty;
