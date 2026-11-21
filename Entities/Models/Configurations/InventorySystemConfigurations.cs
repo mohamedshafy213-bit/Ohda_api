@@ -1240,6 +1240,96 @@ public class LookupValueConfiguration : IEntityTypeConfiguration<LookupValue>
     }
 }
 
+public class EstimateConfiguration : IEntityTypeConfiguration<Estimate>
+{
+    public void Configure(EntityTypeBuilder<Estimate> builder)
+    {
+        builder.HasKey(e => e.Id);
+        builder.HasIndex(e => new { e.BranchId, e.EstimateNumber }).IsUnique();
+        builder.HasIndex(e => e.BranchId);
+        builder.HasIndex(e => e.ClientId);
+        builder.HasIndex(e => e.VehicleId);
+        builder.HasIndex(e => e.Status);
+
+        builder.Property(e => e.EstimateNumber).IsRequired().HasMaxLength(50);
+        builder.Property(e => e.SubTotal).HasPrecision(18, 2);
+        builder.Property(e => e.Discount).HasPrecision(18, 2);
+        builder.Property(e => e.Tax).HasPrecision(18, 2);
+        builder.Property(e => e.TotalAmount).HasPrecision(18, 2);
+        builder.Property(e => e.Notes).HasMaxLength(500);
+        builder.Property(e => e.RejectReason).HasMaxLength(500);
+        builder.Property(e => e.UserName).HasMaxLength(100);
+
+        builder.HasOne(e => e.Client)
+            .WithMany()
+            .HasForeignKey(e => e.ClientId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(e => e.Vehicle)
+            .WithMany()
+            .HasForeignKey(e => e.VehicleId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(e => e.ConvertedToJobCard)
+            .WithMany()
+            .HasForeignKey(e => e.ConvertedToJobCardId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasMany(e => e.Services)
+            .WithOne(s => s.Estimate)
+            .HasForeignKey(s => s.EstimateId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasMany(e => e.Products)
+            .WithOne(p => p.Estimate)
+            .HasForeignKey(p => p.EstimateId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class EstimateServiceConfiguration : IEntityTypeConfiguration<EstimateService>
+{
+    public void Configure(EntityTypeBuilder<EstimateService> builder)
+    {
+        builder.HasKey(s => s.Id);
+        builder.HasIndex(s => s.EstimateId);
+
+        builder.Property(s => s.ServiceName).IsRequired().HasMaxLength(200);
+        builder.Property(s => s.Category).HasMaxLength(100);
+        builder.Property(s => s.Price).HasPrecision(18, 2);
+        builder.Property(s => s.Notes).HasMaxLength(300);
+
+        builder.HasOne(s => s.WorkshopService)
+            .WithMany()
+            .HasForeignKey(s => s.WorkshopServiceId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class EstimateProductConfiguration : IEntityTypeConfiguration<EstimateProduct>
+{
+    public void Configure(EntityTypeBuilder<EstimateProduct> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.EstimateId);
+        builder.HasIndex(p => p.ProductId);
+
+        builder.Property(p => p.ProductName).IsRequired().HasMaxLength(200);
+        builder.Property(p => p.ProductSKU).HasMaxLength(100);
+        builder.Property(p => p.Unit).HasMaxLength(50);
+        builder.Property(p => p.Quantity).HasPrecision(18, 2);
+        builder.Property(p => p.UnitPrice).HasPrecision(18, 2);
+        builder.Property(p => p.CostPrice).HasPrecision(18, 2);
+        builder.Property(p => p.TotalPrice).HasPrecision(18, 2);
+        builder.Property(p => p.Notes).HasMaxLength(300);
+
+        builder.HasOne(p => p.Product)
+            .WithMany()
+            .HasForeignKey(p => p.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
 
 
 

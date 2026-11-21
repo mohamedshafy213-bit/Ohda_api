@@ -159,6 +159,15 @@ public enum ClientType
     Company = 2     // شركات وأساطيل
 }
 
+public enum EstimateStatus
+{
+    Draft = 1,     // مسودة
+    Sent = 2,      // مرسل للعميل
+    Approved = 3,  // معتمد / مقبول
+    Rejected = 4,  // مرفوض
+    Expired = 5    // منتهي الصلاحية
+}
+
 
 
 
