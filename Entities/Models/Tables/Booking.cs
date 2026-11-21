@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using Entities.Models.BaseTables;
 using Entities.Models.Enums;
 
 namespace Entities.Models.Tables;

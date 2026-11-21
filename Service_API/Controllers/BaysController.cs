@@ -49,7 +49,7 @@ public class BaysController : ControllerBase
                 Id = b.Id,
                 Name = b.Name,
                 BayTypeLookupId = b.BayTypeLookupId,
-                BayTypeName = b.BayTypeLookup != null ? b.BayTypeLookup.NameAr : null,
+                BayTypeName = b.BayTypeLookup != null ? b.BayTypeLookup.LabelAr : null,
                 IsActive = b.IsActive,
                 SortOrder = b.SortOrder,
                 Notes = b.Notes,
@@ -83,7 +83,7 @@ public class BaysController : ControllerBase
             Id = bay.Id,
             Name = bay.Name,
             BayTypeLookupId = bay.BayTypeLookupId,
-            BayTypeName = bay.BayTypeLookup != null ? bay.BayTypeLookup.NameAr : null,
+            BayTypeName = bay.BayTypeLookup != null ? bay.BayTypeLookup.LabelAr : null,
             IsActive = bay.IsActive,
             SortOrder = bay.SortOrder,
             Notes = bay.Notes

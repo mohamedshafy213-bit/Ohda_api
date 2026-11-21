@@ -432,7 +432,7 @@ public class BookingsController : ControllerBase
                     BookingId = booking.Id,
                     WorkshopServiceId = s.WorkshopServiceId,
                     EstimatedDurationMinutes = s.EstimatedDurationMinutes ?? ws?.EstimatedDurationMinutes ?? 30,
-                    Price = s.Price ?? ws?.SellingPrice ?? 0,
+                    Price = s.Price ?? ws?.Price ?? 0,
                     BranchId = branchId,
                     InsertDate = DateTime.UtcNow,
                     InsertUserCode = userCode
@@ -586,7 +586,7 @@ public class BookingsController : ControllerBase
                 WorkshopServiceId = s.WorkshopServiceId,
                 ServiceName = s.WorkshopService?.Name ?? "خدمة صيانة",
                 Price = s.Price,
-                TechnicianEmployeeId = booking.TechnicianEmployeeId,
+                Notes = booking.Technician != null ? $"الفني المكلف: {booking.Technician.Name}" : null,
                 BranchId = branchId,
                 InsertDate = DateTime.UtcNow,
                 InsertUserCode = userCode
@@ -761,7 +761,7 @@ public class BookingsController : ControllerBase
             ClientPhone = b.Client?.Phone ?? "",
             VehicleId = b.VehicleId,
             PlateNumber = b.Vehicle?.PlateNumber ?? b.Client?.CarPlate,
-            VehicleBrand = b.Vehicle?.BrandLookup?.NameAr ?? b.Vehicle?.Brand,
+            VehicleBrand = b.Vehicle?.BrandLookup?.LabelAr ?? b.Vehicle?.Brand,
             VehicleModel = b.Vehicle?.Model ?? b.Client?.CarModel,
             BayId = b.BayId,
             BayName = b.Bay?.Name ?? "الرافعة الرئيسية",
