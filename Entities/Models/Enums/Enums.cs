@@ -183,6 +183,26 @@ public enum FollowUpStatus
     Cancelled = 3  // ملغية
 }
 
+public enum BookingStatus
+{
+    Pending = 1,    // قيد التأكيد
+    Confirmed = 2,  // مؤكد
+    Arrived = 3,    // حضر للورشة
+    InProgress = 4, // قيد العمل
+    Completed = 5,  // مكتمل
+    Cancelled = 6,  // ملغي
+    NoShow = 7      // لم يحضر
+}
+
+public enum BookingSource
+{
+    Phone = 1,      // هاتفياً
+    WalkIn = 2,     // حضور مباشر
+    Online = 3,     // رابط الحجز الإلكتروني
+    WhatsApp = 4,   // واتساب
+    Other = 5       // أخرى
+}
+
 
 
 

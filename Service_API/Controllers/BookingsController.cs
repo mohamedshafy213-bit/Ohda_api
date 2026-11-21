@@ -1,0 +1,772 @@
+using System.Security.Claims;
+using Contracts.DTOs.Reservations;
+using Contracts.Responses;
+using Entities.Models.Databases;
+using Entities.Models.Enums;
+using Entities.Models.Tables;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Service_API.Controllers;
+
+[Authorize]
+[ApiController]
+[Route("api/[controller]")]
+public class BookingsController : ControllerBase
+{
+    private readonly RepositoryContext _context;
+
+    public BookingsController(RepositoryContext context)
+    {
+        _context = context;
+    }
+
+    private int GetUserBranchId()
+    {
+        var branchClaim = User.FindFirst("BranchId")?.Value;
+        if (!string.IsNullOrEmpty(branchClaim) && int.TryParse(branchClaim, out int branchId))
+            return branchId;
+        return 1;
+    }
+
+    // ==========================================
+    // 1. Availability & Conflict Checker
+    // ==========================================
+
+    [HttpPost("check-availability")]
+    public async Task<IActionResult> CheckAvailability([FromBody] CheckAvailabilityRequestDto dto)
+    {
+        var branchId = GetUserBranchId();
+        var dateUtc = DateTime.SpecifyKind(dto.BookingDate.Date, DateTimeKind.Utc);
+
+        if (!TimeSpan.TryParse(dto.StartTime, out var startTime))
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "صيغة وقت البدء غير صحيحة (مثال: 09:30)."
+            });
+        }
+
+        var duration = dto.DurationMinutes > 0 ? dto.DurationMinutes : 60;
+        var endTime = startTime.Add(TimeSpan.FromMinutes(duration));
+
+        // 1. Check Holiday
+        var isHoliday = await _context.HolidayDates.AnyAsync(h => h.BranchId == branchId && !h.IsDeleted &&
+            (h.HolidayDateValue.Date == dateUtc || (h.IsRecurring && h.HolidayDateValue.Month == dateUtc.Month && h.HolidayDateValue.Day == dateUtc.Day)));
+
+        if (isHoliday)
+        {
+            return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+            {
+                IsDone = true,
+                SingleObject = new CheckAvailabilityResponseDto
+                {
+                    IsAvailable = false,
+                    IsHoliday = true,
+                    ConflictReason = "هذا التاريخ يوافق عطلة رسمية بالورشة."
+                }
+            });
+        }
+
+        // 2. Check Working Hours Config
+        int dayOfWeek = (int)dateUtc.DayOfWeek;
+        var workingConfig = await _context.WorkingHoursConfigs
+            .FirstOrDefaultAsync(w => w.BranchId == branchId && w.DayOfWeek == dayOfWeek && !w.IsDeleted);
+
+        if (workingConfig != null)
+        {
+            if (!workingConfig.IsWorkingDay)
+            {
+                return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+                {
+                    IsDone = true,
+                    SingleObject = new CheckAvailabilityResponseDto
+                    {
+                        IsAvailable = false,
+                        IsClosedDay = true,
+                        ConflictReason = $"يوم {workingConfig.DayName} يوم إجازة وعطلة أسبوعية بالورشة."
+                    }
+                });
+            }
+
+            if (startTime < workingConfig.OpenTime || endTime > workingConfig.CloseTime)
+            {
+                return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+                {
+                    IsDone = true,
+                    SingleObject = new CheckAvailabilityResponseDto
+                    {
+                        IsAvailable = false,
+                        IsOutsideWorkingHours = true,
+                        ConflictReason = $"الوقت المطلوب خارج مواعيد العمل الرسمية (ساعات العمل من {workingConfig.OpenTime:hh\\:mm} حتى {workingConfig.CloseTime:hh\\:mm})."
+                    }
+                });
+            }
+        }
+
+        // 3. Check Bay Overlap
+        var query = _context.Bookings.Where(b => b.BranchId == branchId && !b.IsDeleted &&
+            b.BookingDate.Date == dateUtc &&
+            b.Status != BookingStatus.Cancelled);
+
+        if (dto.ExcludeBookingId.HasValue)
+            query = query.Where(b => b.Id != dto.ExcludeBookingId.Value);
+
+        var bayConflict = await query
+            .Where(b => b.BayId == dto.BayId &&
+                        startTime < b.EndTime && endTime > b.StartTime)
+            .FirstOrDefaultAsync();
+
+        if (bayConflict != null)
+        {
+            return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+            {
+                IsDone = true,
+                SingleObject = new CheckAvailabilityResponseDto
+                {
+                    IsAvailable = false,
+                    ConflictReason = $"يوجد تعارض في الحجز! الرافعة محجوزة بالفعل من الساعة {bayConflict.StartTime:hh\\:mm} حتى {bayConflict.EndTime:hh\\:mm} برقم حجز ({bayConflict.BookingNumber})."
+                }
+            });
+        }
+
+        // 4. Check Technician Overlap (if assigned)
+        if (dto.TechnicianEmployeeId.HasValue && dto.TechnicianEmployeeId.Value > 0)
+        {
+            var techConflict = await query
+                .Where(b => b.TechnicianEmployeeId == dto.TechnicianEmployeeId.Value &&
+                            startTime < b.EndTime && endTime > b.StartTime)
+                .FirstOrDefaultAsync();
+
+            if (techConflict != null)
+            {
+                return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+                {
+                    IsDone = true,
+                    SingleObject = new CheckAvailabilityResponseDto
+                    {
+                        IsAvailable = false,
+                        ConflictReason = $"الفني المختار لديه حجز آخر في نفس التوقيت من {techConflict.StartTime:hh\\:mm} حتى {techConflict.EndTime:hh\\:mm}."
+                    }
+                });
+            }
+        }
+
+        return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+        {
+            IsDone = true,
+            SingleObject = new CheckAvailabilityResponseDto
+            {
+                IsAvailable = true,
+                ConflictReason = null
+            }
+        });
+    }
+
+    // ==========================================
+    // 2. Get Bookings
+    // ==========================================
+
+    [HttpGet]
+    public async Task<IActionResult> GetAll(
+        [FromQuery] DateTime? date = null,
+        [FromQuery] DateTime? fromDate = null,
+        [FromQuery] DateTime? toDate = null,
+        [FromQuery] int? bayId = null,
+        [FromQuery] int? technicianId = null,
+        [FromQuery] BookingStatus? status = null,
+        [FromQuery] string? search = null)
+    {
+        var branchId = GetUserBranchId();
+        var query = _context.Bookings
+            .Include(b => b.Client)
+            .Include(b => b.Vehicle)
+                .ThenInclude(v => v.BrandLookup)
+            .Include(b => b.Bay)
+            .Include(b => b.Technician)
+            .Include(b => b.ConvertedJobCard)
+            .Include(b => b.Services)
+                .ThenInclude(s => s.WorkshopService)
+            .Where(b => b.BranchId == branchId && !b.IsDeleted);
+
+        if (date.HasValue)
+        {
+            var d = DateTime.SpecifyKind(date.Value.Date, DateTimeKind.Utc);
+            query = query.Where(b => b.BookingDate.Date == d);
+        }
+        else
+        {
+            if (fromDate.HasValue)
+            {
+                var f = DateTime.SpecifyKind(fromDate.Value.Date, DateTimeKind.Utc);
+                query = query.Where(b => b.BookingDate.Date >= f);
+            }
+            if (toDate.HasValue)
+            {
+                var t = DateTime.SpecifyKind(toDate.Value.Date, DateTimeKind.Utc);
+                query = query.Where(b => b.BookingDate.Date <= t);
+            }
+        }
+
+        if (bayId.HasValue)
+            query = query.Where(b => b.BayId == bayId.Value);
+
+        if (technicianId.HasValue)
+            query = query.Where(b => b.TechnicianEmployeeId == technicianId.Value);
+
+        if (status.HasValue)
+            query = query.Where(b => b.Status == status.Value);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var s = search.Trim().ToLower();
+            query = query.Where(b =>
+                (b.BookingNumber != null && b.BookingNumber.ToLower().Contains(s)) ||
+                (b.Client != null && (b.Client.Name.ToLower().Contains(s) || b.Client.Phone.Contains(s))) ||
+                (b.Vehicle != null && b.Vehicle.PlateNumber.ToLower().Contains(s)));
+        }
+
+        var entities = await query
+            .OrderBy(b => b.BookingDate)
+            .ThenBy(b => b.StartTime)
+            .ToListAsync();
+
+        var list = entities.Select(MapToDto).ToList();
+
+        return Ok(new ListOfObjectsResponseModel<BookingDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب الحجوزات بنجاح",
+            Objects = list
+        });
+    }
+
+    [HttpGet("{id}")]
+    public async Task<IActionResult> GetById([FromRoute] int id)
+    {
+        var branchId = GetUserBranchId();
+        var booking = await _context.Bookings
+            .Include(b => b.Client)
+            .Include(b => b.Vehicle)
+                .ThenInclude(v => v.BrandLookup)
+            .Include(b => b.Bay)
+            .Include(b => b.Technician)
+            .Include(b => b.ConvertedJobCard)
+            .Include(b => b.Services)
+                .ThenInclude(s => s.WorkshopService)
+            .FirstOrDefaultAsync(b => b.Id == id && b.BranchId == branchId && !b.IsDeleted);
+
+        if (booking == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الحجز غير موجود." });
+
+        return Ok(new SingleObjectResponseModel<BookingDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب بيانات الحجز بنجاح",
+            SingleObject = MapToDto(booking)
+        });
+    }
+
+    // ==========================================
+    // 3. Create Booking
+    // ==========================================
+
+    [HttpPost]
+    public async Task<IActionResult> Create([FromBody] CreateBookingDto dto)
+    {
+        var branchId = GetUserBranchId();
+        var userCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
+
+        // 1. Resolve or Create Client
+        int clientId;
+        if (dto.ClientId.HasValue && dto.ClientId.Value > 0)
+        {
+            clientId = dto.ClientId.Value;
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(dto.NewClientName) || string.IsNullOrWhiteSpace(dto.NewClientPhone))
+            {
+                return BadRequest(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = "بيانات العميل مطلوبة (اسم العميل ورقم هاتفه)."
+                });
+            }
+
+            var phone = dto.NewClientPhone.Trim();
+            var existingClient = await _context.Clients
+                .FirstOrDefaultAsync(c => c.BranchId == branchId && !c.IsDeleted && c.Phone == phone);
+
+            if (existingClient != null)
+            {
+                clientId = existingClient.Id;
+            }
+            else
+            {
+                var newClient = new Client
+                {
+                    Name = dto.NewClientName.Trim(),
+                    Phone = phone,
+                    Type = ClientType.Individual,
+                    BranchId = branchId,
+                    InsertDate = DateTime.UtcNow,
+                    InsertUserCode = userCode
+                };
+                await _context.Clients.AddAsync(newClient);
+                await _context.SaveChangesAsync();
+                clientId = newClient.Id;
+            }
+        }
+
+        // 2. Resolve or Create Vehicle
+        int? vehicleId = dto.VehicleId;
+        if (!vehicleId.HasValue && !string.IsNullOrWhiteSpace(dto.NewVehiclePlate))
+        {
+            var plate = dto.NewVehiclePlate.Trim().ToUpper();
+            var existingVehicle = await _context.Vehicles
+                .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted && v.PlateNumber == plate);
+
+            if (existingVehicle != null)
+            {
+                vehicleId = existingVehicle.Id;
+            }
+            else
+            {
+                var newVehicle = new Vehicle
+                {
+                    ClientId = clientId,
+                    PlateNumber = plate,
+                    Model = dto.NewVehicleModel?.Trim(),
+                    BranchId = branchId,
+                    InsertDate = DateTime.UtcNow,
+                    InsertUserCode = userCode
+                };
+                await _context.Vehicles.AddAsync(newVehicle);
+                await _context.SaveChangesAsync();
+                vehicleId = newVehicle.Id;
+            }
+        }
+
+        // 3. Time Calculations & Conflict Check
+        var dateUtc = DateTime.SpecifyKind(dto.BookingDate.Date, DateTimeKind.Utc);
+        if (!TimeSpan.TryParse(dto.StartTime, out var startTime))
+            startTime = new TimeSpan(9, 0, 0);
+
+        var duration = dto.DurationMinutes > 0 ? dto.DurationMinutes : 60;
+        var endTime = startTime.Add(TimeSpan.FromMinutes(duration));
+
+        if (!dto.AllowOverride)
+        {
+            var conflict = await _context.Bookings.AnyAsync(b => b.BranchId == branchId && !b.IsDeleted &&
+                b.BookingDate.Date == dateUtc &&
+                b.BayId == dto.BayId &&
+                b.Status != BookingStatus.Cancelled &&
+                startTime < b.EndTime && endTime > b.StartTime);
+
+            if (conflict)
+            {
+                return BadRequest(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = "يوجد تعارض في الموعد! الرافعة محجوزة بالفعل في هذا التوقيت. يمكنك تأكيد الحجز بخيار تجاوز التعارض (Manager Override)."
+                });
+            }
+        }
+
+        // 4. Generate Booking Number
+        var prefix = $"BKG-{DateTime.UtcNow:yyMM}";
+        var lastNum = await _context.Bookings
+            .Where(b => b.BookingNumber.StartsWith(prefix))
+            .OrderByDescending(b => b.BookingNumber)
+            .Select(b => b.BookingNumber)
+            .FirstOrDefaultAsync();
+
+        int seq = 1;
+        if (!string.IsNullOrEmpty(lastNum) && lastNum.Length >= 13)
+        {
+            var seqStr = lastNum.Substring(9);
+            if (int.TryParse(seqStr, out int parsed))
+                seq = parsed + 1;
+        }
+        var bookingNumber = $"{prefix}-{seq:D4}";
+
+        var booking = new Booking
+        {
+            BookingNumber = bookingNumber,
+            ClientId = clientId,
+            VehicleId = vehicleId,
+            BayId = dto.BayId,
+            TechnicianEmployeeId = dto.TechnicianEmployeeId > 0 ? dto.TechnicianEmployeeId : null,
+            BookingDate = dateUtc,
+            StartTime = startTime,
+            EndTime = endTime,
+            DurationMinutes = duration,
+            Status = BookingStatus.Pending,
+            Source = dto.Source,
+            Notes = dto.Notes,
+            CustomerNotes = dto.CustomerNotes,
+            BranchId = branchId,
+            InsertDate = DateTime.UtcNow,
+            InsertUserCode = userCode
+        };
+
+        await _context.Bookings.AddAsync(booking);
+        await _context.SaveChangesAsync();
+
+        // 5. Add Services
+        if (dto.Services != null && dto.Services.Any())
+        {
+            var serviceEntities = new List<BookingService>();
+            foreach (var s in dto.Services)
+            {
+                var ws = await _context.WorkshopServices.FindAsync(s.WorkshopServiceId);
+                serviceEntities.Add(new BookingService
+                {
+                    BookingId = booking.Id,
+                    WorkshopServiceId = s.WorkshopServiceId,
+                    EstimatedDurationMinutes = s.EstimatedDurationMinutes ?? ws?.EstimatedDurationMinutes ?? 30,
+                    Price = s.Price ?? ws?.SellingPrice ?? 0,
+                    BranchId = branchId,
+                    InsertDate = DateTime.UtcNow,
+                    InsertUserCode = userCode
+                });
+            }
+            await _context.BookingServices.AddRangeAsync(serviceEntities);
+            await _context.SaveChangesAsync();
+        }
+
+        return Ok(new SingleObjectResponseModel<BookingDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تسجيل الحجز بنجاح برقم {booking.BookingNumber}",
+            SingleObject = MapToDto(booking)
+        });
+    }
+
+    // ==========================================
+    // 4. Update Status (Arrived, InProgress, Cancelled, etc.)
+    // ==========================================
+
+    [HttpPut("{id}/status")]
+    public async Task<IActionResult> UpdateStatus([FromRoute] int id, [FromBody] UpdateBookingStatusDto dto)
+    {
+        var branchId = GetUserBranchId();
+        var booking = await _context.Bookings
+            .FirstOrDefaultAsync(b => b.Id == id && b.BranchId == branchId && !b.IsDeleted);
+
+        if (booking == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الحجز غير موجود." });
+
+        booking.Status = dto.Status;
+        if (!string.IsNullOrEmpty(dto.Notes))
+            booking.Notes = (booking.Notes ?? "") + $" [{DateTime.UtcNow:dd/MM}: {dto.Notes}]";
+
+        booking.LastUpdate = DateTime.UtcNow;
+        booking.UpdateUserCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تحديث حالة الحجز إلى '{GetStatusName(dto.Status)}' بنجاح."
+        });
+    }
+
+    // ==========================================
+    // 5. One-Click Convert to Job Card
+    // ==========================================
+
+    [HttpPost("{id}/convert-to-job")]
+    public async Task<IActionResult> ConvertToJob([FromRoute] int id)
+    {
+        var branchId = GetUserBranchId();
+        var userCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
+
+        var booking = await _context.Bookings
+            .Include(b => b.Client)
+            .Include(b => b.Vehicle)
+            .Include(b => b.Services)
+                .ThenInclude(s => s.WorkshopService)
+            .FirstOrDefaultAsync(b => b.Id == id && b.BranchId == branchId && !b.IsDeleted);
+
+        if (booking == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الحجز غير موجود." });
+
+        if (booking.ConvertedJobCardId.HasValue)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"تم تحويل هذا الحجز مسبقاً إلى أمر الشغل رقم {booking.ConvertedJobCard?.JobNumber ?? booking.ConvertedJobCardId.ToString()}."
+            });
+        }
+
+        // Generate JobCard Number
+        var prefix = $"JOB-{DateTime.UtcNow:yyMM}";
+        var lastJob = await _context.JobCards
+            .Where(j => j.JobNumber.StartsWith(prefix))
+            .OrderByDescending(j => j.JobNumber)
+            .Select(j => j.JobNumber)
+            .FirstOrDefaultAsync();
+
+        int seq = 1;
+        if (!string.IsNullOrEmpty(lastJob) && lastJob.Length >= 13)
+        {
+            var seqStr = lastJob.Substring(9);
+            if (int.TryParse(seqStr, out int parsed))
+                seq = parsed + 1;
+        }
+        var jobNumber = $"{prefix}-{seq:D4}";
+
+        var vehiclePlate = booking.Vehicle?.PlateNumber ?? booking.Client?.CarPlate ?? "غير محدد";
+        var vehicleModel = booking.Vehicle?.Model ?? booking.Client?.CarModel;
+
+        var jobCard = new JobCard
+        {
+            JobNumber = jobNumber,
+            ClientId = booking.ClientId,
+            CustomerName = booking.Client?.Name ?? "عميل حجز",
+            CustomerPhone = booking.Client?.Phone ?? "",
+            CarPlate = vehiclePlate,
+            CarModel = vehicleModel,
+            VehicleId = booking.VehicleId,
+            Status = JobCardStatus.Open,
+            BranchId = branchId,
+            InsertDate = DateTime.UtcNow,
+            InsertUserCode = userCode
+        };
+
+        await _context.JobCards.AddAsync(jobCard);
+        await _context.SaveChangesAsync();
+
+        // Copy services
+        decimal totalServices = 0;
+        if (booking.Services.Any())
+        {
+            var jobServices = booking.Services.Select(s => new JobCardService
+            {
+                JobCardId = jobCard.Id,
+                WorkshopServiceId = s.WorkshopServiceId,
+                ServiceName = s.WorkshopService?.Name ?? "خدمة صيانة",
+                Price = s.Price,
+                TechnicianEmployeeId = booking.TechnicianEmployeeId,
+                BranchId = branchId,
+                InsertDate = DateTime.UtcNow,
+                InsertUserCode = userCode
+            }).ToList();
+
+            await _context.JobCardServices.AddRangeAsync(jobServices);
+            totalServices = jobServices.Sum(s => s.Price);
+        }
+
+        jobCard.TotalAmount = totalServices;
+        jobCard.RemainingBalance = totalServices;
+
+        // Update booking state
+        booking.ConvertedJobCardId = jobCard.Id;
+        booking.Status = BookingStatus.InProgress;
+        booking.LastUpdate = DateTime.UtcNow;
+        booking.UpdateUserCode = userCode;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تحويل الحجز بنجاح إلى أمر شغل رقم {jobCard.JobNumber}",
+            SingleObject = new
+            {
+                JobId = jobCard.Id,
+                JobNumber = jobCard.JobNumber,
+                BookingId = booking.Id
+            }
+        });
+    }
+
+    // ==========================================
+    // 6. Today's Board
+    // ==========================================
+
+    [HttpGet("todays-board")]
+    public async Task<IActionResult> GetTodaysBoard()
+    {
+        var branchId = GetUserBranchId();
+        var today = DateTime.UtcNow.Date;
+
+        var bookings = await _context.Bookings
+            .Include(b => b.Client)
+            .Include(b => b.Vehicle)
+                .ThenInclude(v => v.BrandLookup)
+            .Include(b => b.Bay)
+            .Include(b => b.Technician)
+            .Include(b => b.ConvertedJobCard)
+            .Include(b => b.Services)
+                .ThenInclude(s => s.WorkshopService)
+            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.BookingDate.Date == today)
+            .OrderBy(b => b.StartTime)
+            .ToListAsync();
+
+        var list = bookings.Select(MapToDto).ToList();
+
+        var summary = new
+        {
+            TotalToday = list.Count,
+            PendingCount = list.Count(b => b.Status == BookingStatus.Pending),
+            ConfirmedCount = list.Count(b => b.Status == BookingStatus.Confirmed),
+            ArrivedCount = list.Count(b => b.Status == BookingStatus.Arrived),
+            InProgressCount = list.Count(b => b.Status == BookingStatus.InProgress),
+            CompletedCount = list.Count(b => b.Status == BookingStatus.Completed),
+            Bookings = list
+        };
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب لوحة حجوزات اليوم بنجاح",
+            SingleObject = summary
+        });
+    }
+
+    // ==========================================
+    // 7. Capacity Indicator (Next 7 Days)
+    // ==========================================
+
+    [HttpGet("capacity-indicator")]
+    public async Task<IActionResult> GetCapacityIndicator()
+    {
+        var branchId = GetUserBranchId();
+        var startDate = DateTime.UtcNow.Date;
+        var endDate = startDate.AddDays(7);
+
+        var activeBaysCount = await _context.Bays
+            .CountAsync(b => b.BranchId == branchId && !b.IsDeleted && b.IsActive);
+
+        if (activeBaysCount == 0) activeBaysCount = 1;
+
+        var workingConfigs = await _context.WorkingHoursConfigs
+            .Where(w => w.BranchId == branchId && !w.IsDeleted)
+            .ToDictionaryAsync(w => w.DayOfWeek);
+
+        var bookings = await _context.Bookings
+            .Where(b => b.BranchId == branchId && !b.IsDeleted &&
+                b.BookingDate.Date >= startDate && b.BookingDate.Date < endDate &&
+                b.Status != BookingStatus.Cancelled)
+            .ToListAsync();
+
+        var days = new List<CalendarOverviewDto>();
+
+        for (int i = 0; i < 7; i++)
+        {
+            var day = startDate.AddDays(i);
+            var dayBookings = bookings.Where(b => b.BookingDate.Date == day).ToList();
+
+            int dayOfWeek = (int)day.DayOfWeek;
+            double openHours = 12; // default 09:00 - 21:00
+            if (workingConfigs.TryGetValue(dayOfWeek, out var cfg))
+            {
+                if (!cfg.IsWorkingDay)
+                    openHours = 0;
+                else
+                    openHours = (cfg.CloseTime - cfg.OpenTime).TotalHours;
+            }
+
+            double totalCapacityHours = activeBaysCount * openHours;
+            double bookedMinutes = dayBookings.Sum(b => b.DurationMinutes);
+            double bookedHours = bookedMinutes / 60.0;
+
+            double capacityPct = totalCapacityHours > 0
+                ? Math.Min(100.0, Math.Round((bookedHours / totalCapacityHours) * 100, 1))
+                : 0;
+
+            days.Add(new CalendarOverviewDto
+            {
+                Date = day,
+                TotalBookings = dayBookings.Count,
+                ConfirmedCount = dayBookings.Count(b => b.Status == BookingStatus.Confirmed),
+                ArrivedCount = dayBookings.Count(b => b.Status == BookingStatus.Arrived),
+                InProgressCount = dayBookings.Count(b => b.Status == BookingStatus.InProgress),
+                CompletedCount = dayBookings.Count(b => b.Status == BookingStatus.Completed),
+                CancelledCount = dayBookings.Count(b => b.Status == BookingStatus.Cancelled),
+                NoShowCount = dayBookings.Count(b => b.Status == BookingStatus.NoShow),
+                CapacityPercentage = capacityPct
+            });
+        }
+
+        return Ok(new ListOfObjectsResponseModel<CalendarOverviewDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم حساب مؤشر سعة الحجوزات بنجاح",
+            Objects = days
+        });
+    }
+
+    // ==========================================
+    // Helper Mappers
+    // ==========================================
+
+    private static BookingDto MapToDto(Booking b)
+    {
+        return new BookingDto
+        {
+            Id = b.Id,
+            BookingNumber = b.BookingNumber,
+            ClientId = b.ClientId,
+            ClientName = b.Client?.Name ?? "غير محدد",
+            ClientPhone = b.Client?.Phone ?? "",
+            VehicleId = b.VehicleId,
+            PlateNumber = b.Vehicle?.PlateNumber ?? b.Client?.CarPlate,
+            VehicleBrand = b.Vehicle?.BrandLookup?.NameAr ?? b.Vehicle?.Brand,
+            VehicleModel = b.Vehicle?.Model ?? b.Client?.CarModel,
+            BayId = b.BayId,
+            BayName = b.Bay?.Name ?? "الرافعة الرئيسية",
+            TechnicianEmployeeId = b.TechnicianEmployeeId,
+            TechnicianName = b.Technician?.Name,
+            BookingDate = b.BookingDate,
+            StartTime = b.StartTime.ToString(@"hh\:mm"),
+            EndTime = b.EndTime.ToString(@"hh\:mm"),
+            DurationMinutes = b.DurationMinutes,
+            Status = b.Status,
+            StatusName = GetStatusName(b.Status),
+            Source = b.Source,
+            SourceName = GetSourceName(b.Source),
+            Notes = b.Notes,
+            CustomerNotes = b.CustomerNotes,
+            ConvertedJobCardId = b.ConvertedJobCardId,
+            ConvertedJobCardNumber = b.ConvertedJobCard?.JobNumber,
+            TotalEstimatedPrice = b.Services?.Sum(s => s.Price) ?? 0,
+            Services = b.Services?.Select(s => new BookingServiceItemDto
+            {
+                Id = s.Id,
+                WorkshopServiceId = s.WorkshopServiceId,
+                ServiceName = s.WorkshopService?.Name ?? "خدمة ورشة",
+                EstimatedDurationMinutes = s.EstimatedDurationMinutes,
+                Price = s.Price
+            }).ToList() ?? new List<BookingServiceItemDto>()
+        };
+    }
+
+    private static string GetStatusName(BookingStatus status) => status switch
+    {
+        BookingStatus.Pending => "قيد التأكيد",
+        BookingStatus.Confirmed => "مؤكد",
+        BookingStatus.Arrived => "حضر للورشة",
+        BookingStatus.InProgress => "قيد العمل",
+        BookingStatus.Completed => "مكتمل",
+        BookingStatus.Cancelled => "ملغي",
+        BookingStatus.NoShow => "لم يحضر",
+        _ => "أخرى"
+    };
+
+    private static string GetSourceName(BookingSource source) => source switch
+    {
+        BookingSource.Phone => "هاتفياً",
+        BookingSource.WalkIn => "حضور مباشر",
+        BookingSource.Online => "رابط الحجز",
+        BookingSource.WhatsApp => "واتساب",
+        _ => "أخرى"
+    };
+}

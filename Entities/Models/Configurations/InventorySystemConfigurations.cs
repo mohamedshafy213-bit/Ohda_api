@@ -1399,6 +1399,103 @@ public class FollowUpTaskConfiguration : IEntityTypeConfiguration<FollowUpTask>
     }
 }
 
+public class BayConfiguration : IEntityTypeConfiguration<Bay>
+{
+    public void Configure(EntityTypeBuilder<Bay> builder)
+    {
+        builder.HasKey(b => b.Id);
+        builder.HasIndex(b => b.BranchId);
+        builder.HasIndex(b => b.IsActive);
+        builder.Property(b => b.Name).IsRequired().HasMaxLength(150);
+
+        builder.HasOne(b => b.BayTypeLookup)
+            .WithMany()
+            .HasForeignKey(b => b.BayTypeLookupId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class WorkingHoursConfigConfiguration : IEntityTypeConfiguration<WorkingHoursConfig>
+{
+    public void Configure(EntityTypeBuilder<WorkingHoursConfig> builder)
+    {
+        builder.HasKey(w => w.Id);
+        builder.HasIndex(w => new { w.BranchId, w.DayOfWeek });
+        builder.Property(w => w.DayName).IsRequired().HasMaxLength(50);
+    }
+}
+
+public class HolidayDateConfiguration : IEntityTypeConfiguration<HolidayDate>
+{
+    public void Configure(EntityTypeBuilder<HolidayDate> builder)
+    {
+        builder.HasKey(h => h.Id);
+        builder.HasIndex(h => new { h.BranchId, h.HolidayDateValue });
+        builder.Property(h => h.Name).IsRequired().HasMaxLength(200);
+    }
+}
+
+public class BookingConfiguration : IEntityTypeConfiguration<Booking>
+{
+    public void Configure(EntityTypeBuilder<Booking> builder)
+    {
+        builder.HasKey(b => b.Id);
+        builder.HasIndex(b => b.BranchId);
+        builder.HasIndex(b => b.BookingDate);
+        builder.HasIndex(b => b.BayId);
+        builder.HasIndex(b => b.TechnicianEmployeeId);
+        builder.HasIndex(b => b.Status);
+        builder.HasIndex(b => new { b.BookingDate, b.BayId, b.Status });
+        builder.Property(b => b.BookingNumber).IsRequired().HasMaxLength(100);
+
+        builder.HasOne(b => b.Client)
+            .WithMany()
+            .HasForeignKey(b => b.ClientId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(b => b.Vehicle)
+            .WithMany()
+            .HasForeignKey(b => b.VehicleId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(b => b.Bay)
+            .WithMany(b => b.Bookings)
+            .HasForeignKey(b => b.BayId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(b => b.Technician)
+            .WithMany()
+            .HasForeignKey(b => b.TechnicianEmployeeId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasOne(b => b.ConvertedJobCard)
+            .WithMany()
+            .HasForeignKey(b => b.ConvertedJobCardId)
+            .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class BookingServiceConfiguration : IEntityTypeConfiguration<BookingService>
+{
+    public void Configure(EntityTypeBuilder<BookingService> builder)
+    {
+        builder.HasKey(s => s.Id);
+        builder.HasIndex(s => s.BookingId);
+        builder.HasIndex(s => s.WorkshopServiceId);
+
+        builder.HasOne(s => s.Booking)
+            .WithMany(b => b.Services)
+            .HasForeignKey(s => s.BookingId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(s => s.WorkshopService)
+            .WithMany()
+            .HasForeignKey(s => s.WorkshopServiceId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+
 
 
 

@@ -69,6 +69,11 @@ public class RepositoryContext : DbContext
     public virtual DbSet<EstimateProduct> EstimateProducts { get; set; } = null!;
     public virtual DbSet<ServiceReminder> ServiceReminders { get; set; } = null!;
     public virtual DbSet<FollowUpTask> FollowUpTasks { get; set; } = null!;
+    public virtual DbSet<Bay> Bays { get; set; } = null!;
+    public virtual DbSet<WorkingHoursConfig> WorkingHoursConfigs { get; set; } = null!;
+    public virtual DbSet<HolidayDate> HolidayDates { get; set; } = null!;
+    public virtual DbSet<Booking> Bookings { get; set; } = null!;
+    public virtual DbSet<BookingService> BookingServices { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;
