@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using Entities.Models.BaseTables;
 using Entities.Models.Enums;
 
@@ -25,13 +26,15 @@ public class Product : TenantBaseTable
     public decimal CurrentQuantity { get; set; } = 0;
     public decimal MinQuantity { get; set; } = 5;
 
-    // Convenient aliases
+    // Convenient aliases (Unmapped to prevent EF Core from querying nonexistent columns)
+    [NotMapped]
     public decimal CostPrice
     {
         get => PurchasePrice ?? 0;
         set => PurchasePrice = value;
     }
 
+    [NotMapped]
     public decimal SellingPrice
     {
         get => UnitPrice ?? 0;

@@ -24,6 +24,9 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(p => p.CurrentQuantity).HasPrecision(18, 2).HasDefaultValue(0);
         builder.Property(p => p.MinQuantity).HasPrecision(18, 2).HasDefaultValue(5);
 
+        builder.Ignore(p => p.CostPrice);
+        builder.Ignore(p => p.SellingPrice);
+
         builder.HasOne(p => p.Branch)
             .WithMany()
             .HasForeignKey(p => p.BranchId)

@@ -141,10 +141,35 @@ public class MonthClosingController : ControllerBase
         decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
 
         var returns = await _context.ProductReturns
+            .Include(r => r.Supplier)
+            .Include(r => r.Client)
+            .Include(r => r.OriginalJobCard)
+            .Include(r => r.OriginalPurchase)
             .Where(r => !r.IsDeleted && r.ReturnDate.Month == m && r.ReturnDate.Year == y)
             .ToListAsync();
+
         decimal totalSupplierReturns = returns.Where(r => r.ReturnType == ProductReturnType.SupplierReturn).Sum(r => r.TotalAmount);
         decimal totalClientReturns = returns.Where(r => r.ReturnType == ProductReturnType.ClientReturn).Sum(r => r.TotalAmount);
+
+        var returnsBreakdown = returns
+            .OrderByDescending(r => r.ReturnDate)
+            .Select(r => new ClosingReturnItemDto
+            {
+                ReturnId = r.Id,
+                ReturnNumber = r.ReturnNumber,
+                ReturnType = (int)r.ReturnType,
+                ReturnDate = r.ReturnDate,
+                PartyName = r.ReturnType == ProductReturnType.ClientReturn
+                    ? (r.Client?.Name ?? "عميل")
+                    : (r.Supplier?.CompanyName ?? "مورد"),
+                RelatedInvoiceNumber = r.ReturnType == ProductReturnType.ClientReturn
+                    ? (r.OriginalJobCard != null ? $"أمر شغل #{r.OriginalJobCard.JobNumber}" : "مرتجع مبيعات مباشر")
+                    : (r.OriginalPurchase != null ? $"فاتورة شراء #{r.OriginalPurchase.InvoiceNumber}" : "مرتجع مشتريات مباشر"),
+                TotalAmount = r.TotalAmount,
+                RefundMethodName = r.RefundMethod == RefundMethod.CashRefund ? "استرداد نقدي (خزينة)" : "تسوية رصيد آجل",
+                Reason = r.Reason
+            })
+            .ToList();
 
         // 7. Receivables (Clients) & Payables (Suppliers)
         decimal totalClientReceivables = await _context.Clients
@@ -191,6 +216,7 @@ public class MonthClosingController : ControllerBase
             PayrollTotal = payrollTotal,
             UnpaidJobs = unpaidJobs,
             ExpensesBreakdown = expensesBreakdown,
+            ReturnsBreakdown = returnsBreakdown,
             AccountsReconciliation = accounts
         };
 

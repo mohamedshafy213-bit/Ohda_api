@@ -18,6 +18,8 @@ public class MonthClosingSummaryDto
     public decimal TotalPurchases { get; set; }
     public decimal TotalSupplierReturns { get; set; }
     public decimal TotalClientReturns { get; set; }
+    public decimal NetSales => TotalInvoiced - TotalClientReturns;
+    public decimal NetPurchases => TotalPurchases - TotalSupplierReturns;
 
     public decimal TotalClientReceivables { get; set; }
     public decimal TotalSupplierPayables { get; set; }
@@ -34,7 +36,22 @@ public class MonthClosingSummaryDto
 
     public List<UnpaidCustomerJobDto> UnpaidJobs { get; set; } = new();
     public List<ClosingExpenseItemDto> ExpensesBreakdown { get; set; } = new();
+    public List<ClosingReturnItemDto> ReturnsBreakdown { get; set; } = new();
     public List<AccountReconciliationDto> AccountsReconciliation { get; set; } = new();
+}
+
+public class ClosingReturnItemDto
+{
+    public int ReturnId { get; set; }
+    public string ReturnNumber { get; set; } = string.Empty;
+    public int ReturnType { get; set; }
+    public string ReturnTypeName => ReturnType == 1 ? "مرتجع مشتريات لمورد" : "مرتجع مبيعات لعميل";
+    public DateTime ReturnDate { get; set; }
+    public string PartyName { get; set; } = string.Empty;
+    public string? RelatedInvoiceNumber { get; set; }
+    public decimal TotalAmount { get; set; }
+    public string RefundMethodName { get; set; } = string.Empty;
+    public string? Reason { get; set; }
 }
 
 public class UnpaidCustomerJobDto
