@@ -1131,6 +1131,41 @@ public class ProductReturnItemConfiguration : IEntityTypeConfiguration<ProductRe
     }
 }
 
+public class LookupTypeConfiguration : IEntityTypeConfiguration<LookupType>
+{
+    public void Configure(EntityTypeBuilder<LookupType> builder)
+    {
+        builder.HasKey(t => t.Id);
+        builder.HasIndex(t => new { t.BranchId, t.Code }).IsUnique();
+
+        builder.Property(t => t.Code).IsRequired().HasMaxLength(100);
+        builder.Property(t => t.NameAr).IsRequired().HasMaxLength(150);
+        builder.Property(t => t.NameEn).IsRequired().HasMaxLength(150);
+        builder.Property(t => t.Description).HasMaxLength(300);
+
+        builder.HasMany(t => t.Values)
+            .WithOne(v => v.LookupType)
+            .HasForeignKey(v => v.LookupTypeId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class LookupValueConfiguration : IEntityTypeConfiguration<LookupValue>
+{
+    public void Configure(EntityTypeBuilder<LookupValue> builder)
+    {
+        builder.HasKey(v => v.Id);
+        builder.HasIndex(v => new { v.LookupTypeId, v.Value });
+        builder.HasIndex(v => v.SortOrder);
+        builder.HasIndex(v => v.IsActive);
+
+        builder.Property(v => v.Value).IsRequired().HasMaxLength(100);
+        builder.Property(v => v.LabelAr).IsRequired().HasMaxLength(150);
+        builder.Property(v => v.LabelEn).HasMaxLength(150);
+        builder.Property(v => v.ColorCode).HasMaxLength(20);
+    }
+}
+
 
 
 
