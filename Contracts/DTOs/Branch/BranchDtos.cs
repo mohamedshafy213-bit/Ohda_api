@@ -64,6 +64,18 @@ public class BranchUpdateDto
     public int MaxStorageMB { get; set; }
 }
 
+public class BranchSettingsDto
+{
+    public string Name { get; set; } = string.Empty;
+    public string? ContactName { get; set; }
+    public string? ContactPhone { get; set; }
+    public string? ContactEmail { get; set; }
+    public string? LogoUrl { get; set; }
+    public string? Currency { get; set; }
+    public string? TimeZone { get; set; }
+    public string? IndustryTemplate { get; set; }
+}
+
 public class BranchCreatedResultDto
 {
     public BranchDto Branch { get; set; } = null!;

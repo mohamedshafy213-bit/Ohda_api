@@ -574,13 +574,13 @@ public class BookingsController : ControllerBase
         var vehicleModel = booking.Vehicle?.Model ?? booking.Client?.CarModel ?? "";
 
         int? validClientId = null;
-        if (booking.ClientId.HasValue && await _context.Clients.AnyAsync(c => c.Id == booking.ClientId.Value))
+        if (booking.ClientId > 0 && await _context.Clients.AnyAsync(c => c.Id == booking.ClientId))
         {
-            validClientId = booking.ClientId.Value;
+            validClientId = booking.ClientId;
         }
 
         int? validVehicleId = null;
-        if (booking.VehicleId.HasValue && await _context.Vehicles.AnyAsync(v => v.Id == booking.VehicleId.Value))
+        if (booking.VehicleId.HasValue && booking.VehicleId.Value > 0 && await _context.Vehicles.AnyAsync(v => v.Id == booking.VehicleId.Value))
         {
             validVehicleId = booking.VehicleId.Value;
         }

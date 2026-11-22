@@ -331,6 +331,125 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         return Ok(result);
     }
 
+    [HttpGet("current")]
+    public async Task<IActionResult> GetCurrentBranch()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int.TryParse(branchClaim, out var userBranchId);
+        if (userBranchId <= 0)
+        {
+            userBranchId = 1;
+        }
+
+        var branch = await _context.Branches.FirstOrDefaultAsync(b => b.Id == userBranchId && !b.IsDeleted);
+        if (branch == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.ObjectNotFound,
+                IsDone = false,
+                ReturnMessage = "Branch not found"
+            });
+        }
+
+        return Ok(new SingleObjectResponseModel<Branch>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "Branch retrieved successfully",
+            SingleObject = branch
+        });
+    }
+
+    [HttpPost("settings")]
+    [HttpPut("save-settings")]
+    public async Task<IActionResult> UpdateSettings([FromBody] BranchSettingsDto dto)
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int.TryParse(branchClaim, out var userBranchId);
+        if (userBranchId <= 0)
+        {
+            userBranchId = 1;
+        }
+
+        var branch = await _context.Branches.FirstOrDefaultAsync(b => b.Id == userBranchId && !b.IsDeleted);
+        if (branch == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.ObjectNotFound,
+                IsDone = false,
+                ReturnMessage = "الفرع غير موجود"
+            });
+        }
+
+        // Anti-Reselling Security Protection:
+        // The official branch name is strictly tied to the vendor's software license.
+        // Ordinary workshop users/managers CANNOT change the licensed branch name under any circumstances.
+        // Only the platform SuperAdmin can modify the official branch name!
+        var isSuperAdmin = User.IsInRole("SuperAdmin");
+        if (isSuperAdmin && !string.IsNullOrWhiteSpace(dto.Name))
+        {
+            branch.Name = dto.Name.Trim();
+        }
+
+        if (dto.ContactName != null) branch.ContactName = dto.ContactName;
+        if (dto.ContactPhone != null) branch.ContactPhone = dto.ContactPhone;
+        if (dto.ContactEmail != null) branch.ContactEmail = dto.ContactEmail;
+        if (dto.LogoUrl != null) branch.LogoUrl = dto.LogoUrl;
+
+        if (!string.IsNullOrWhiteSpace(dto.Currency))
+        {
+            var curr = dto.Currency.Trim();
+            branch.Currency = curr.Length > 10 ? curr.Substring(0, 10) : curr;
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.TimeZone))
+        {
+            var tz = dto.TimeZone.Trim();
+            branch.TimeZone = tz.Length > 50 ? tz.Substring(0, 50) : tz;
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.IndustryTemplate))
+        {
+            // PostgreSQL column is character varying(50), guarantee safe length
+            var template = dto.IndustryTemplate.Trim();
+            branch.IndustryTemplate = template.Length > 50 ? template.Substring(0, 50) : template;
+        }
+
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException dbEx)
+        {
+            var inner = dbEx.InnerException?.Message ?? dbEx.Message;
+            return BadRequest(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.DataBaseFauiler,
+                IsDone = false,
+                ReturnMessage = $"خطأ في تحديث قاعدة البيانات: {inner}"
+            });
+        }
+        catch (Exception ex)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.DataBaseFauiler,
+                IsDone = false,
+                ReturnMessage = $"حدث خطأ أثناء الحفظ: {ex.Message}"
+            });
+        }
+
+        return Ok(new SingleObjectResponseModel<Branch>
+        {
+            ErrorCode = ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = "تم حفظ إعدادات وهوية الورشة بنجاح",
+            SingleObject = branch
+        });
+    }
+
     [HttpPut("{id:int}")]
     [Authorize(Roles = "SuperAdmin")]
     public override async Task<IActionResult> Update([FromRoute] string id, [FromBody] BranchUpdateDto updateDto)
