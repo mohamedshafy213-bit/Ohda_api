@@ -573,15 +573,27 @@ public class BookingsController : ControllerBase
         var vehiclePlate = booking.Vehicle?.PlateNumber ?? booking.Client?.CarPlate ?? "غير محدد";
         var vehicleModel = booking.Vehicle?.Model ?? booking.Client?.CarModel ?? "";
 
+        int? validClientId = null;
+        if (booking.ClientId.HasValue && await _context.Clients.AnyAsync(c => c.Id == booking.ClientId.Value))
+        {
+            validClientId = booking.ClientId.Value;
+        }
+
+        int? validVehicleId = null;
+        if (booking.VehicleId.HasValue && await _context.Vehicles.AnyAsync(v => v.Id == booking.VehicleId.Value))
+        {
+            validVehicleId = booking.VehicleId.Value;
+        }
+
         var jobCard = new JobCard
         {
             JobNumber = jobNumber,
-            ClientId = booking.ClientId,
+            ClientId = validClientId,
             CustomerName = booking.Client?.Name ?? "عميل حجز",
             CustomerPhone = booking.Client?.Phone ?? "",
             CarPlate = vehiclePlate,
             CarModel = vehicleModel,
-            VehicleId = booking.VehicleId,
+            VehicleId = validVehicleId,
             Status = JobCardStatus.Open,
             BranchId = branchId,
             SubTotal = 0,
@@ -591,42 +603,56 @@ public class BookingsController : ControllerBase
             PaidAmount = 0,
             RemainingBalance = 0,
             InsertDate = DateTime.UtcNow,
-            InsertUserCode = userCode
+            InsertUserCode = userCode,
+            UserName = userCode
         };
 
-        await _context.JobCards.AddAsync(jobCard);
-        await _context.SaveChangesAsync();
-
-        // Copy services
-        decimal totalServices = 0;
-        if (booking.Services.Any())
+        try
         {
-            var jobServices = booking.Services.Select(s => new JobCardService
+            await _context.JobCards.AddAsync(jobCard);
+            await _context.SaveChangesAsync();
+
+            // Copy services
+            decimal totalServices = 0;
+            if (booking.Services != null && booking.Services.Any())
             {
-                JobCardId = jobCard.Id,
-                WorkshopServiceId = s.WorkshopServiceId,
-                ServiceName = s.WorkshopService?.Name ?? "خدمة صيانة",
-                Price = s.Price,
-                Notes = booking.Technician != null ? $"الفني المكلف: {booking.Technician.Name}" : null,
-                BranchId = branchId,
-                InsertDate = DateTime.UtcNow,
-                InsertUserCode = userCode
-            }).ToList();
+                var jobServices = booking.Services.Select(s => new JobCardService
+                {
+                    JobCardId = jobCard.Id,
+                    WorkshopServiceId = s.WorkshopServiceId,
+                    ServiceName = s.WorkshopService?.Name ?? "خدمة صيانة",
+                    Category = "صيانة",
+                    Price = s.Price,
+                    Notes = booking.Technician != null ? $"الفني المكلف: {booking.Technician.Name}" : null,
+                    BranchId = branchId,
+                    InsertDate = DateTime.UtcNow,
+                    InsertUserCode = userCode
+                }).ToList();
 
-            await _context.JobCardServices.AddRangeAsync(jobServices);
-            totalServices = jobServices.Sum(s => s.Price);
+                await _context.JobCardServices.AddRangeAsync(jobServices);
+                totalServices = jobServices.Sum(s => s.Price);
+            }
+
+            jobCard.TotalAmount = totalServices;
+            jobCard.RemainingBalance = totalServices;
+
+            // Update booking state
+            booking.ConvertedJobCardId = jobCard.Id;
+            booking.Status = BookingStatus.InProgress;
+            booking.LastUpdate = DateTime.UtcNow;
+            booking.UpdateUserCode = userCode;
+
+            await _context.SaveChangesAsync();
         }
-
-        jobCard.TotalAmount = totalServices;
-        jobCard.RemainingBalance = totalServices;
-
-        // Update booking state
-        booking.ConvertedJobCardId = jobCard.Id;
-        booking.Status = BookingStatus.InProgress;
-        booking.LastUpdate = DateTime.UtcNow;
-        booking.UpdateUserCode = userCode;
-
-        await _context.SaveChangesAsync();
+        catch (DbUpdateException dbEx)
+        {
+            var innerMsg = dbEx.InnerException?.Message ?? dbEx.Message;
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"تعذر فتح أمر الشغل: {innerMsg}"
+            });
+        }
 
         // Queue Outbox Event
         await _outboxService.QueueEventAsync("BookingConvertedToJob", new
