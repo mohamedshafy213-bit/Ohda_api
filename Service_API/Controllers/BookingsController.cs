@@ -382,20 +382,27 @@ public class BookingsController : ControllerBase
 
         // 4. Generate Booking Number
         var prefix = $"BKG-{DateTime.UtcNow:yyMM}";
-        var lastNum = await _context.Bookings
+        var existingBookings = await _context.Bookings
+            .IgnoreQueryFilters()
             .Where(b => b.BookingNumber.StartsWith(prefix))
-            .OrderByDescending(b => b.BookingNumber)
             .Select(b => b.BookingNumber)
-            .FirstOrDefaultAsync();
+            .ToListAsync();
 
-        int seq = 1;
-        if (!string.IsNullOrEmpty(lastNum) && lastNum.Length >= 13)
+        int seq = 0;
+        foreach (var bn in existingBookings)
         {
-            var seqStr = lastNum.Substring(9);
-            if (int.TryParse(seqStr, out int parsed))
-                seq = parsed + 1;
+            var parts = bn.Split('-');
+            if (parts.Length >= 3 && int.TryParse(parts[2], out int num))
+            {
+                if (num > seq) seq = num;
+            }
         }
-        var bookingNumber = $"{prefix}-{seq:D4}";
+        var bookingNumber = $"{prefix}-{(seq + 1):D4}";
+        while (await _context.Bookings.IgnoreQueryFilters().AnyAsync(b => b.BookingNumber == bookingNumber))
+        {
+            seq++;
+            bookingNumber = $"{prefix}-{(seq + 1):D4}";
+        }
 
         var booking = new Booking
         {
@@ -522,6 +529,7 @@ public class BookingsController : ControllerBase
         var booking = await _context.Bookings
             .Include(b => b.Client)
             .Include(b => b.Vehicle)
+            .Include(b => b.Technician)
             .Include(b => b.Services)
                 .ThenInclude(s => s.WorkshopService)
             .FirstOrDefaultAsync(b => b.Id == id && b.BranchId == branchId && !b.IsDeleted);
@@ -538,25 +546,32 @@ public class BookingsController : ControllerBase
             });
         }
 
-        // Generate JobCard Number
+        // Generate JobCard Number (Safe across branches and soft-deletes)
         var prefix = $"JOB-{DateTime.UtcNow:yyMM}";
-        var lastJob = await _context.JobCards
+        var existingJobs = await _context.JobCards
+            .IgnoreQueryFilters()
             .Where(j => j.JobNumber.StartsWith(prefix))
-            .OrderByDescending(j => j.JobNumber)
             .Select(j => j.JobNumber)
-            .FirstOrDefaultAsync();
+            .ToListAsync();
 
-        int seq = 1;
-        if (!string.IsNullOrEmpty(lastJob) && lastJob.Length >= 13)
+        int maxSeq = 0;
+        foreach (var jn in existingJobs)
         {
-            var seqStr = lastJob.Substring(9);
-            if (int.TryParse(seqStr, out int parsed))
-                seq = parsed + 1;
+            var parts = jn.Split('-');
+            if (parts.Length >= 3 && int.TryParse(parts[2], out int num))
+            {
+                if (num > maxSeq) maxSeq = num;
+            }
         }
-        var jobNumber = $"{prefix}-{seq:D4}";
+        var jobNumber = $"{prefix}-{(maxSeq + 1):D4}";
+        while (await _context.JobCards.IgnoreQueryFilters().AnyAsync(j => j.JobNumber == jobNumber))
+        {
+            maxSeq++;
+            jobNumber = $"{prefix}-{(maxSeq + 1):D4}";
+        }
 
         var vehiclePlate = booking.Vehicle?.PlateNumber ?? booking.Client?.CarPlate ?? "غير محدد";
-        var vehicleModel = booking.Vehicle?.Model ?? booking.Client?.CarModel;
+        var vehicleModel = booking.Vehicle?.Model ?? booking.Client?.CarModel ?? "";
 
         var jobCard = new JobCard
         {
@@ -569,6 +584,12 @@ public class BookingsController : ControllerBase
             VehicleId = booking.VehicleId,
             Status = JobCardStatus.Open,
             BranchId = branchId,
+            SubTotal = 0,
+            Discount = 0,
+            Tax = 0,
+            TotalAmount = 0,
+            PaidAmount = 0,
+            RemainingBalance = 0,
             InsertDate = DateTime.UtcNow,
             InsertUserCode = userCode
         };
