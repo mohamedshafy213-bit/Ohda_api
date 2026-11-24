@@ -1,0 +1,94 @@
+using Entities.Models.Enums;
+
+namespace Contracts.DTOs.Pos;
+
+public class PosSaleItemDto
+{
+    public int ProductId { get; set; }
+    public int? PackageId { get; set; }
+    public string UnitName { get; set; } = "قطعة";
+    public decimal PackageMultiplier { get; set; } = 1;
+    public decimal Quantity { get; set; }
+    public decimal UnitPrice { get; set; }
+    public decimal Discount { get; set; } = 0;
+}
+
+public class PosSaleCreateDto
+{
+    public int? ClientId { get; set; }
+    public int? FinancialAccountId { get; set; }
+    public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public decimal DiscountAmount { get; set; } = 0;
+    public decimal TaxAmount { get; set; } = 0;
+    public string? Notes { get; set; }
+    public List<PosSaleItemDto> Items { get; set; } = new();
+}
+
+public class PosInvoiceItemDto
+{
+    public int Id { get; set; }
+    public int ProductId { get; set; }
+    public string ProductName { get; set; } = string.Empty;
+    public string? ProductCode { get; set; }
+    public string? Barcode { get; set; }
+    public int? PackageId { get; set; }
+    public string UnitName { get; set; } = "قطعة";
+    public decimal PackageMultiplier { get; set; } = 1;
+    public decimal Quantity { get; set; }
+    public decimal BaseQuantity { get; set; }
+    public decimal UnitPrice { get; set; }
+    public decimal CostPrice { get; set; }
+    public decimal Discount { get; set; }
+    public decimal TotalPrice { get; set; }
+    public int? AllocatedBatchId { get; set; }
+    public string? BatchCode { get; set; }
+    public string? ShelfLocation { get; set; }
+    public decimal ReturnedQuantity { get; set; }
+}
+
+public class PosInvoiceDto
+{
+    public int Id { get; set; }
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public DateTime InvoiceDate { get; set; }
+    public int? ClientId { get; set; }
+    public string? ClientName { get; set; }
+    public string? ClientPhone { get; set; }
+    public int? DailyClosingId { get; set; }
+    public int? FinancialAccountId { get; set; }
+    public string? FinancialAccountName { get; set; }
+    public decimal TotalAmount { get; set; }
+    public decimal DiscountAmount { get; set; }
+    public decimal TaxAmount { get; set; }
+    public decimal NetAmount { get; set; }
+    public decimal PaidAmount { get; set; }
+    public PaymentMethod PaymentMethod { get; set; }
+    public string PaymentMethodName => PaymentMethod switch
+    {
+        PaymentMethod.Cash => "كاش",
+        PaymentMethod.Card => "شبكة / بنك",
+        PaymentMethod.InstaPay => "إنستاباي (InstaPay)",
+        PaymentMethod.BankTransfer => "تحويل بنكي",
+        _ => "آجل (على الحساب)"
+    };
+    public decimal TotalCostOfGoodsSold { get; set; }
+    public bool IsReturned { get; set; }
+    public string? Notes { get; set; }
+    public string? CreatedByUserName { get; set; }
+    public List<PosInvoiceItemDto> Items { get; set; } = new();
+}
+
+public class PosRefundItemDto
+{
+    public int PosInvoiceItemId { get; set; }
+    public decimal QuantityToRefund { get; set; }
+}
+
+public class PosRefundDto
+{
+    public int PosInvoiceId { get; set; }
+    public RefundMethod RefundMethod { get; set; } = RefundMethod.CashRefund;
+    public int? FinancialAccountId { get; set; }
+    public string? Notes { get; set; }
+    public List<PosRefundItemDto> Items { get; set; } = new();
+}

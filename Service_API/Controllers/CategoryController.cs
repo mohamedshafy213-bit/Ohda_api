@@ -45,4 +45,34 @@ public class CategoryController : BaseController<Category, CategoryDto, Category
 
         return await base.Delete(id);
     }
+
+    [HttpPost("bulk-move")]
+    public async Task<IActionResult> BulkMoveProducts([FromBody] CategoryBulkMoveDto dto)
+    {
+        if (dto == null || dto.FromCategoryId <= 0 || dto.ToCategoryId <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات النقل غير مكتملة." });
+
+        if (dto.FromCategoryId == dto.ToCategoryId)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن النقل لنفس التصنيف الحالي." });
+
+        var fromExists = await _context.Categories.AnyAsync(c => c.Id == dto.FromCategoryId && !c.IsDeleted);
+        var toExists = await _context.Categories.AnyAsync(c => c.Id == dto.ToCategoryId && !c.IsDeleted);
+
+        if (!fromExists || !toExists)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أحد التصنيفين غير موجود أو محذوف." });
+
+        var products = await _context.Products.Where(p => p.CategoryId == dto.FromCategoryId && !p.IsDeleted).ToListAsync();
+        foreach (var p in products)
+        {
+            p.CategoryId = dto.ToCategoryId;
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم نقل {products.Count} أصناف بنجاح إلى التصنيف الجديد."
+        });
+    }
 }

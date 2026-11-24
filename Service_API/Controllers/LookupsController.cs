@@ -37,7 +37,7 @@ public class LookupsController : ControllerBase
     [HttpGet("types")]
     public async Task<IActionResult> GetTypes()
     {
-        await EnsureDefaultLookupsAsync();
+        await EnsureDefaultLookupsAsync(_context, GetCurrentBranchId());
 
         var types = await _context.LookupTypes
             .Where(t => !t.IsDeleted)
@@ -65,7 +65,7 @@ public class LookupsController : ControllerBase
     [HttpGet("types/{code}")]
     public async Task<IActionResult> GetTypeByCode([FromRoute] string code)
     {
-        await EnsureDefaultLookupsAsync();
+        await EnsureDefaultLookupsAsync(_context, GetCurrentBranchId());
 
         var type = await _context.LookupTypes
             .Include(t => t.Values.Where(v => !v.IsDeleted).OrderBy(v => v.SortOrder))
@@ -295,14 +295,14 @@ public class LookupsController : ControllerBase
         return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تمت زراعة وتحديث البيانات الأساسية الافتراضية بنجاح" });
     }
 
-    private async Task EnsureDefaultLookupsAsync(bool force = false)
+    private Task EnsureDefaultLookupsAsync(bool force = false) => EnsureDefaultLookupsAsync(_context, GetCurrentBranchId(), force);
+
+    public static async Task EnsureDefaultLookupsAsync(RepositoryContext context, int branchId, bool force = false)
     {
-        if (!force && await _context.LookupTypes.AnyAsync(t => !t.IsDeleted))
+        if (!force && await context.LookupTypes.AnyAsync(t => !t.IsDeleted))
         {
             return;
         }
-
-        var branchId = GetCurrentBranchId();
 
         var defaultData = new List<(string Code, string NameAr, string NameEn, string Desc, List<(string Val, string Ar, string En, string? Color)> Values)>
         {
@@ -414,12 +414,29 @@ public class LookupsController : ControllerBase
                 ("not_interested", "غير مهتم بالخدمة حالياً", "Not Interested", "#ef4444"),
                 ("sold_car", "قام ببيع السيارة", "Sold Vehicle", "#9ca3af"),
                 ("no_answer", "لا يرد / غير متاح", "No Answer", "#6366f1")
+            }),
+
+            ("employee_job_title", "المسميات والوظائف المهنية", "Employee Job Titles", "قائمة المسميات والوظائف الفنية والإدارية بالورشة والمركز", new List<(string, string, string, string?)>
+            {
+                ("mechanic", "فني ميكانيكا", "Mechanic Technician", null),
+                ("electrician", "فني كهرباء سيارات", "Auto Electrician", null),
+                ("ac_tech", "فني تكييف سيارات", "AC Technician", null),
+                ("suspension_tech", "فني عفشة وزوايا", "Suspension & Alignment", null),
+                ("body_painter", "سمكري ودهان", "Bodywork & Painter", null),
+                ("diagnostic_tech", "فني فحص وتشخيص أعطال (كمبيوتر)", "Diagnostic Technician", null),
+                ("oil_lube_tech", "فني تغيير زيوت وسوائل", "Lube Service Tech", null),
+                ("service_advisor", "مهندس استقبال وصيانة", "Service Advisor", null),
+                ("workshop_foreman", "مشرف فني / مدير ورشة", "Workshop Supervisor", null),
+                ("storekeeper", "مسؤول مخزن وقطع غيار", "Storekeeper", null),
+                ("cashier", "كاشير / محاسب فرع", "Cashier / Accountant", null),
+                ("helper", "مساعد فني / خدمات ونظافة", "Helper / Assistant", null),
+                ("other", "مسمى وظيفي آخر", "Other Job Title", null)
             })
         };
 
         foreach (var (code, nameAr, nameEn, desc, vals) in defaultData)
         {
-            var existingType = await _context.LookupTypes
+            var existingType = await context.LookupTypes
                 .Include(t => t.Values)
                 .FirstOrDefaultAsync(t => t.Code == code && !t.IsDeleted);
 
@@ -429,14 +446,15 @@ public class LookupsController : ControllerBase
                 {
                     BranchId = branchId,
                     Code = code,
+                    Name = nameAr,
                     NameAr = nameAr,
                     NameEn = nameEn,
                     Description = desc,
                     IsSystem = true,
                     InsertDate = DateTime.UtcNow
                 };
-                await _context.LookupTypes.AddAsync(existingType);
-                await _context.SaveChangesAsync();
+                await context.LookupTypes.AddAsync(existingType);
+                await context.SaveChangesAsync();
             }
 
             int sortOrder = 1;
@@ -458,11 +476,11 @@ public class LookupsController : ControllerBase
                         ColorCode = color,
                         InsertDate = DateTime.UtcNow
                     };
-                    await _context.LookupValues.AddAsync(newVal);
+                    await context.LookupValues.AddAsync(newVal);
                 }
             }
         }
 
-        await _context.SaveChangesAsync();
+        await context.SaveChangesAsync();
     }
 }

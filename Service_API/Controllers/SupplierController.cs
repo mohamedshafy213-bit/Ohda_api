@@ -94,6 +94,32 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
         });
     }
 
+    [HttpPost]
+    public override async Task<IActionResult> Create([FromBody] SupplierCreateDto createDto)
+    {
+        if (!string.IsNullOrWhiteSpace(createDto.Phone))
+        {
+            var p = createDto.Phone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+        return await base.Create(createDto);
+    }
+
+    [HttpPut("{id}")]
+    public override async Task<IActionResult> Update([FromRoute] string id, [FromBody] SupplierUpdateDto updateDto)
+    {
+        if (!string.IsNullOrWhiteSpace(updateDto.Phone))
+        {
+            var p = updateDto.Phone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+        return await base.Update(id, updateDto);
+    }
+
     [HttpGet("{id}/statement")]
     public async Task<IActionResult> GetStatement(int id)
     {

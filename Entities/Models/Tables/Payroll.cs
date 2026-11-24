@@ -11,6 +11,10 @@ public class Payroll : TenantBaseTable
     public int Month { get; set; }
     public int Year { get; set; }
 
+    public SalaryType SalaryType { get; set; } = SalaryType.Monthly;
+    public int DaysWorked { get; set; } = 0;
+    public decimal DailyRate { get; set; } = 0;
+
     public decimal BaseSalary { get; set; }
     public decimal BonusAmount { get; set; } = 0;
     public decimal CommissionAmount { get; set; } = 0;

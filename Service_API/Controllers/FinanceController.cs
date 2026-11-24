@@ -15,6 +15,7 @@ namespace Service_API.Controllers;
 public class FinanceController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private static readonly System.Threading.SemaphoreSlim _accountLock = new(1, 1);
 
     public FinanceController(RepositoryContext context)
     {
@@ -25,50 +26,70 @@ public class FinanceController : ControllerBase
     // 1. Accounts Management
     // ==========================================
 
-    private async Task EnsureDefaultAccountsAsync()
+    private async Task EnsureDefaultAccountsAsync(int? branchId = null)
     {
-        if (!await _context.FinancialAccounts.AnyAsync(a => !a.IsDeleted))
+        var bId = branchId ?? GetCurrentBranchId();
+        await _accountLock.WaitAsync();
+        try
         {
-            var branchId = GetCurrentBranchId();
-            var defaultCash = new FinancialAccount
+            var hasCash = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+            if (!hasCash)
             {
-                Name = "درج الكاش والخزينة الرئيسية",
-                AccountType = FinancialAccountType.CashBox,
-                CurrentBalance = 0,
-                IsActive = true,
-                BranchId = branchId,
-                InsertDate = DateTime.UtcNow
-            };
-            var defaultBank = new FinancialAccount
+                await _context.FinancialAccounts.AddAsync(new FinancialAccount
+                {
+                    Name = "درج الكاش والخزينة الرئيسية",
+                    AccountType = FinancialAccountType.CashBox,
+                    CurrentBalance = 0,
+                    IsActive = true,
+                    BranchId = bId,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+
+            var hasBank = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted);
+            if (!hasBank)
             {
-                Name = "الحساب البنكي الرئيسي",
-                AccountType = FinancialAccountType.BankAccount,
-                CurrentBalance = 0,
-                IsActive = true,
-                BranchId = branchId,
-                InsertDate = DateTime.UtcNow
-            };
-            var defaultInstaPay = new FinancialAccount
+                await _context.FinancialAccounts.AddAsync(new FinancialAccount
+                {
+                    Name = "الحساب البنكي الرئيسي",
+                    AccountType = FinancialAccountType.BankAccount,
+                    CurrentBalance = 0,
+                    IsActive = true,
+                    BranchId = bId,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+
+            var hasInsta = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.InstaPay && !a.IsDeleted);
+            if (!hasInsta)
             {
-                Name = "محفظة إنستاباي (InstaPay)",
-                AccountType = FinancialAccountType.InstaPay,
-                CurrentBalance = 0,
-                IsActive = true,
-                BranchId = branchId,
-                InsertDate = DateTime.UtcNow
-            };
-            await _context.FinancialAccounts.AddRangeAsync(defaultCash, defaultBank, defaultInstaPay);
+                await _context.FinancialAccounts.AddAsync(new FinancialAccount
+                {
+                    Name = "محفظة إنستاباي (InstaPay)",
+                    AccountType = FinancialAccountType.InstaPay,
+                    CurrentBalance = 0,
+                    IsActive = true,
+                    BranchId = bId,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+
             await _context.SaveChangesAsync();
+        }
+        finally
+        {
+            _accountLock.Release();
         }
     }
 
     [HttpGet("accounts")]
     public async Task<IActionResult> GetAccounts()
     {
-        await EnsureDefaultAccountsAsync();
+        var branchId = GetCurrentBranchId();
+        await EnsureDefaultAccountsAsync(branchId);
 
         var accounts = await _context.FinancialAccounts
-            .Where(a => !a.IsDeleted)
+            .Where(a => a.BranchId == branchId && !a.IsDeleted)
             .OrderBy(a => a.AccountType)
             .Select(a => new FinancialAccountDto
             {
@@ -96,6 +117,7 @@ public class FinanceController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Name))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم الحساب مطلوب." });
 
+        var branchId = GetCurrentBranchId();
         var account = new FinancialAccount
         {
             Name = dto.Name.Trim(),
@@ -104,7 +126,7 @@ public class FinanceController : ControllerBase
             CurrentBalance = dto.InitialBalance,
             IsActive = true,
             Notes = dto.Notes,
-            BranchId = 1,
+            BranchId = branchId,
             InsertDate = DateTime.UtcNow
         };
 
@@ -115,6 +137,7 @@ public class FinanceController : ControllerBase
         {
             var initialTx = new FinancialTransaction
             {
+                BranchId = branchId,
                 AccountId = account.Id,
                 TransactionType = FinancialTransactionType.Income,
                 Amount = dto.InitialBalance,
@@ -144,6 +167,83 @@ public class FinanceController : ControllerBase
                 IsActive = account.IsActive,
                 Notes = account.Notes
             }
+        });
+    }
+
+    [HttpPut("accounts/{id}")]
+    public async Task<IActionResult> UpdateAccount(int id, [FromBody] FinancialAccountUpdateDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Name))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم الحساب مطلوب." });
+
+        var branchId = GetCurrentBranchId();
+        var account = await _context.FinancialAccounts
+            .FirstOrDefaultAsync(a => a.Id == id && a.BranchId == branchId && !a.IsDeleted);
+
+        if (account == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الحساب المالي غير موجود." });
+
+        account.Name = dto.Name.Trim();
+        account.AccountType = dto.AccountType;
+        account.AccountNumber = dto.AccountNumber?.Trim();
+        account.IsActive = dto.IsActive;
+        account.Notes = dto.Notes;
+        account.LastUpdate = DateTime.UtcNow;
+        account.UpdateUserCode = User.Identity?.Name ?? "Admin";
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<FinancialAccountDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تحديث الحساب المالي بنجاح",
+            SingleObject = new FinancialAccountDto
+            {
+                Id = account.Id,
+                Name = account.Name,
+                AccountType = account.AccountType,
+                AccountNumber = account.AccountNumber,
+                CurrentBalance = account.CurrentBalance,
+                IsActive = account.IsActive,
+                Notes = account.Notes
+            }
+        });
+    }
+
+    [HttpDelete("accounts/{id}")]
+    public async Task<IActionResult> DeleteAccount(int id)
+    {
+        var branchId = GetCurrentBranchId();
+        var account = await _context.FinancialAccounts
+            .FirstOrDefaultAsync(a => a.Id == id && a.BranchId == branchId && !a.IsDeleted);
+
+        if (account == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الحساب المالي غير موجود." });
+
+        // Check if there is an active/open cash drawer session
+        var hasOpenSession = await _context.DailyClosings
+            .AnyAsync(c => c.AccountId == id && c.Status == CashDrawerStatus.Open && !c.IsDeleted);
+
+        if (hasOpenSession)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن حذف الحساب لأن درج النقدية التابع له مفتوح حالياً. يرجى تقفيل الوردية أولاً."
+            });
+        }
+
+        // Soft delete
+        account.IsDeleted = true;
+        account.DeleteDate = DateTime.UtcNow;
+        account.DeleteUserCode = User.Identity?.Name ?? "Admin";
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = "تم حذف الحساب المالي بنجاح"
         });
     }
 
@@ -292,10 +392,16 @@ public class FinanceController : ControllerBase
         if (account == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الخزينة النقدية غير موجودة." });
 
-        // Calculate cash inflows today
+        // Calculate cash inflows today (Jobs + POS)
         var cashInFromJobs = await _context.JobCardPayments
             .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.PaymentDate >= startOfDay && p.PaymentDate <= endOfDay)
             .SumAsync(p => p.Amount);
+
+        var cashInFromPos = await _context.PosInvoices
+            .Where(i => !i.IsDeleted && i.PaymentMethod == PaymentMethod.Cash && i.InsertDate >= startOfDay && i.InsertDate <= endOfDay)
+            .SumAsync(i => (decimal?)i.PaidAmount) ?? 0m;
+
+        var totalCashIn = cashInFromJobs + cashInFromPos;
 
         // Calculate cash outflows today (expenses paid in Cash)
         var cashOutFromExpenses = await _context.Expenses
@@ -303,7 +409,7 @@ public class FinanceController : ControllerBase
             .SumAsync(e => e.Amount);
 
         // Net expected movement
-        var openingBalance = account.CurrentBalance - cashInFromJobs + cashOutFromExpenses;
+        var openingBalance = account.CurrentBalance - totalCashIn + cashOutFromExpenses;
         var expectedCash = account.CurrentBalance;
 
         var calc = new DailyClosingCalculationDto
@@ -312,7 +418,7 @@ public class FinanceController : ControllerBase
             AccountId = account.Id,
             AccountName = account.Name,
             OpeningBalance = openingBalance,
-            TotalCashIn = cashInFromJobs,
+            TotalCashIn = totalCashIn,
             TotalCashOut = cashOutFromExpenses,
             ExpectedCash = expectedCash
         };
@@ -474,7 +580,11 @@ public class FinanceController : ControllerBase
             .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.InsertDate >= openedAt)
             .SumAsync(p => (decimal?)p.Amount) ?? 0m;
 
-        var totalCashIn = cashFromJobs + cashFromClients;
+        var cashFromPos = await _context.PosInvoices
+            .Where(i => !i.IsDeleted && i.PaymentMethod == PaymentMethod.Cash && i.InsertDate >= openedAt)
+            .SumAsync(i => (decimal?)i.PaidAmount) ?? 0m;
+
+        var totalCashIn = cashFromJobs + cashFromClients + cashFromPos;
 
         var cashExpenses = await _context.Expenses
             .Where(e => !e.IsDeleted && e.PaymentMethod == PaymentMethod.Cash && e.InsertDate >= openedAt)
@@ -639,7 +749,11 @@ public class FinanceController : ControllerBase
             .Where(p => !p.IsDeleted && p.PaymentMethod == PaymentMethod.Cash && p.InsertDate >= openedAt)
             .SumAsync(p => (decimal?)p.Amount) ?? 0m;
 
-        var totalCashIn = cashFromJobs + cashFromClients;
+        var cashFromPos = await _context.PosInvoices
+            .Where(i => !i.IsDeleted && i.PaymentMethod == PaymentMethod.Cash && i.InsertDate >= openedAt)
+            .SumAsync(i => (decimal?)i.PaidAmount) ?? 0m;
+
+        var totalCashIn = cashFromJobs + cashFromClients + cashFromPos;
 
         var cashExpenses = await _context.Expenses
             .Where(e => !e.IsDeleted && e.PaymentMethod == PaymentMethod.Cash && e.InsertDate >= openedAt)
@@ -756,6 +870,12 @@ public class FinanceController : ControllerBase
 
     private int GetCurrentBranchId()
     {
+        if (HttpContext.Request.Query.TryGetValue("branchId", out var qVal) && int.TryParse(qVal, out var qId) && qId > 0)
+            return qId;
+
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }

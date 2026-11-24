@@ -35,13 +35,6 @@ public class UserPagePermissionRepository
 
     public async Task<List<PageDto>> GetAllowedPagesForUserAsync(long userId, Entities.Models.Enums.UserRole? role = null, int? userGroupId = null)
     {
-        var cache = MemoryCache;
-        string cacheKey = $"UserAllowedPages_{userId}";
-        if (cache != null && cache.TryGetValue(cacheKey, out List<PageDto>? cachedPages) && cachedPages != null)
-        {
-            return cachedPages;
-        }
-
         Entities.Models.Enums.UserRole effectiveRole;
         int? effectiveUserGroupId;
 
@@ -111,29 +104,9 @@ public class UserPagePermissionRepository
         }
         else
         {
-            // 1. Direct user-specific page permissions
-            var directUserPages = await RepositoryContext.UserPagePermissions
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(p => p.UserId == userId && !p.IsDeleted && p.Page != null && !p.Page.IsDeleted)
-                .OrderBy(p => p.Page!.SortOrder)
-                .Select(p => new PageDto
-                {
-                    Id = p.Page!.Id,
-                    Title = p.Page.Title,
-                    Path = p.Page.Path,
-                    Icon = p.Page.Icon,
-                    SortOrder = p.Page.SortOrder
-                })
-                .ToListAsync();
-
-            if (directUserPages.Any())
+            if (effectiveUserGroupId.HasValue)
             {
-                result = directUserPages;
-            }
-            else if (effectiveUserGroupId.HasValue)
-            {
-                // 2. User group permissions if assigned
+                // 1. User group permissions as primary source
                 var groupPages = await RepositoryContext.GroupPagePermissions
                     .IgnoreQueryFilters()
                     .AsNoTracking()
@@ -149,13 +122,30 @@ public class UserPagePermissionRepository
                     })
                     .ToListAsync();
 
-                if (groupPages.Any())
+                // Direct user-specific page additions if any
+                var directUserPages = await RepositoryContext.UserPagePermissions
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(p => p.UserId == userId && !p.IsDeleted && p.Page != null && !p.Page.IsDeleted)
+                    .OrderBy(p => p.Page!.SortOrder)
+                    .Select(p => new PageDto
+                    {
+                        Id = p.Page!.Id,
+                        Title = p.Page.Title,
+                        Path = p.Page.Path,
+                        Icon = p.Page.Icon,
+                        SortOrder = p.Page.SortOrder
+                    })
+                    .ToListAsync();
+
+                var combined = groupPages.Concat(directUserPages).GroupBy(p => p.Id).Select(g => g.First()).OrderBy(p => p.SortOrder).ToList();
+                if (combined.Any())
                 {
-                    result = groupPages;
+                    result = combined;
                 }
                 else if (effectiveRole == Entities.Models.Enums.UserRole.Admin)
                 {
-                    // 3. Fallback for branch Admin without specific group
+                    // Fallback for branch Admin
                     result = await RepositoryContext.Pages
                         .IgnoreQueryFilters()
                         .AsNoTracking()
@@ -173,7 +163,7 @@ public class UserPagePermissionRepository
                 }
                 else
                 {
-                    // 4. Default minimal fallback for other users
+                    // Fallback minimal
                     result = await RepositoryContext.Pages
                         .IgnoreQueryFilters()
                         .AsNoTracking()
@@ -190,50 +180,68 @@ public class UserPagePermissionRepository
                         .ToListAsync();
                 }
             }
-            else if (effectiveRole == Entities.Models.Enums.UserRole.Admin)
-            {
-                result = await RepositoryContext.Pages
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(p => !p.IsDeleted && p.Path != "/branches" && p.Path != "/branches-dashboard" && p.Path != "/ohda/branches" && p.Path != "/ohda/branches-dashboard")
-                    .OrderBy(p => p.SortOrder)
-                    .Select(p => new PageDto
-                    {
-                        Id = p.Id,
-                        Title = p.Title,
-                        Path = p.Path,
-                        Icon = p.Icon,
-                        SortOrder = p.SortOrder
-                    })
-                    .ToListAsync();
-            }
             else
             {
-                result = await RepositoryContext.Pages
+                // No group assigned: check direct user pages
+                var directUserPages = await RepositoryContext.UserPagePermissions
                     .IgnoreQueryFilters()
                     .AsNoTracking()
-                    .Where(p => !p.IsDeleted && (p.Path == "/dashboard" || p.Path == "/ohda/dashboard"))
-                    .OrderBy(p => p.SortOrder)
+                    .Where(p => p.UserId == userId && !p.IsDeleted && p.Page != null && !p.Page.IsDeleted)
+                    .OrderBy(p => p.Page!.SortOrder)
                     .Select(p => new PageDto
                     {
-                        Id = p.Id,
-                        Title = p.Title,
-                        Path = p.Path,
-                        Icon = p.Icon,
-                        SortOrder = p.SortOrder
+                        Id = p.Page!.Id,
+                        Title = p.Page.Title,
+                        Path = p.Page.Path,
+                        Icon = p.Page.Icon,
+                        SortOrder = p.Page.SortOrder
                     })
                     .ToListAsync();
+
+                if (directUserPages.Any())
+                {
+                    result = directUserPages;
+                }
+                else if (effectiveRole == Entities.Models.Enums.UserRole.Admin)
+                {
+                    result = await RepositoryContext.Pages
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .Where(p => !p.IsDeleted && p.Path != "/branches" && p.Path != "/branches-dashboard" && p.Path != "/ohda/branches" && p.Path != "/ohda/branches-dashboard")
+                        .OrderBy(p => p.SortOrder)
+                        .Select(p => new PageDto
+                        {
+                            Id = p.Id,
+                            Title = p.Title,
+                            Path = p.Path,
+                            Icon = p.Icon,
+                            SortOrder = p.SortOrder
+                        })
+                        .ToListAsync();
+                }
+                else
+                {
+                    result = await RepositoryContext.Pages
+                        .IgnoreQueryFilters()
+                        .AsNoTracking()
+                        .Where(p => !p.IsDeleted && (p.Path == "/dashboard" || p.Path == "/ohda/dashboard"))
+                        .OrderBy(p => p.SortOrder)
+                        .Select(p => new PageDto
+                        {
+                            Id = p.Id,
+                            Title = p.Title,
+                            Path = p.Path,
+                            Icon = p.Icon,
+                            SortOrder = p.SortOrder
+                        })
+                        .ToListAsync();
+                }
             }
 
             if (effectiveRole != Entities.Models.Enums.UserRole.SuperAdmin)
             {
                 result = result.Where(p => !p.Path.ToLower().Contains("branches")).ToList();
             }
-        }
-
-        if (cache != null)
-        {
-            cache.Set(cacheKey, result, TimeSpan.FromMinutes(10));
         }
 
         return result;
@@ -258,18 +266,38 @@ public class UserPagePermissionRepository
             return false;
         }
 
-        var existing = await RepositoryContext.UserPagePermissions
-            .FirstOrDefaultAsync(p => p.UserId == userId && p.PageId == pageId && !p.IsDeleted);
+        var records = await RepositoryContext.UserPagePermissions
+            .IgnoreQueryFilters()
+            .Where(p => p.UserId == userId && p.PageId == pageId)
+            .ToListAsync();
 
-        if (existing != null)
+        if (records.Any())
+        {
+            var primary = records.First();
+            primary.IsDeleted = false;
+            primary.DeleteDate = null;
+            primary.DeleteUserCode = null;
+            primary.BranchId = user.BranchId ?? 0;
+            primary.GrantedByUserId = grantedByUserId;
+            primary.LastUpdate = DateTime.UtcNow;
+
+            if (records.Count > 1)
+            {
+                RepositoryContext.UserPagePermissions.RemoveRange(records.Skip(1));
+            }
+
+            await RepositoryContext.SaveChangesAsync();
+            InvalidateUserPermissionCache(userId);
             return true;
+        }
 
         var permission = new UserPagePermission
         {
             UserId = userId,
             PageId = pageId,
             GrantedByUserId = grantedByUserId,
-            BranchId = user.BranchId ?? 0
+            BranchId = user.BranchId ?? 0,
+            IsDeleted = false
         };
 
         await RepositoryContext.UserPagePermissions.AddAsync(permission);
@@ -280,14 +308,20 @@ public class UserPagePermissionRepository
 
     public async Task<bool> RevokePermissionAsync(long userId, int pageId)
     {
-        var existing = await RepositoryContext.UserPagePermissions
-            .FirstOrDefaultAsync(p => p.UserId == userId && p.PageId == pageId && !p.IsDeleted);
+        var records = await RepositoryContext.UserPagePermissions
+            .IgnoreQueryFilters()
+            .Where(p => p.UserId == userId && p.PageId == pageId && !p.IsDeleted)
+            .ToListAsync();
 
-        if (existing == null)
+        if (!records.Any())
             return false;
 
-        existing.IsDeleted = true;
-        existing.DeleteDate = DateTime.UtcNow;
+        foreach (var r in records)
+        {
+            r.IsDeleted = true;
+            r.DeleteDate = DateTime.UtcNow;
+        }
+
         await RepositoryContext.SaveChangesAsync();
         InvalidateUserPermissionCache(userId);
         return true;

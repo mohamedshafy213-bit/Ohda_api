@@ -5,6 +5,7 @@ namespace Entities.Models.Tables;
 public class LookupType : TenantBaseTable
 {
     public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
     public string NameAr { get; set; } = string.Empty;
     public string NameEn { get; set; } = string.Empty;
     public string? Description { get; set; }

@@ -15,16 +15,19 @@ namespace Service_API.Controllers;
 public class JobCardController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly Contracts.Interfaces.Services.IInventoryAllocationService _allocationService;
 
-    public JobCardController(RepositoryContext context)
+    public JobCardController(RepositoryContext context, Contracts.Interfaces.Services.IInventoryAllocationService allocationService)
     {
         _context = context;
+        _allocationService = allocationService;
     }
 
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] JobCardStatus? status = null)
     {
         var query = _context.JobCards
+            .Include(j => j.Booking)
             .Include(j => j.Services.Where(s => !s.IsDeleted))
             .Include(j => j.Products.Where(p => !p.IsDeleted))
             .Include(j => j.Payments.Where(p => !p.IsDeleted))
@@ -55,6 +58,7 @@ public class JobCardController : ControllerBase
     public async Task<IActionResult> GetById([FromRoute] int id)
     {
         var job = await _context.JobCards
+            .Include(j => j.Booking)
             .Include(j => j.Services.Where(s => !s.IsDeleted))
             .Include(j => j.Products.Where(p => !p.IsDeleted))
             .Include(j => j.Payments.Where(p => !p.IsDeleted))
@@ -74,6 +78,35 @@ public class JobCardController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] JobCardCreateDto dto)
     {
+        if (dto.BookingId <= 0)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن إنشاء أمر عمل إلا عبر 'بدء أمر العمل' من حجز مسبق في النظام."
+            });
+        }
+
+        var booking = await _context.Bookings.FirstOrDefaultAsync(b => b.Id == dto.BookingId && !b.IsDeleted);
+        if (booking == null)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "بيانات الحجز المرجعي غير موجودة في النظام."
+            });
+        }
+
+        var alreadyLinked = await _context.JobCards.AnyAsync(j => j.BookingId == dto.BookingId && !j.IsDeleted);
+        if (alreadyLinked || booking.ConvertedJobCardId.HasValue)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "هذا الحجز مرتبط مسبقاً بأمر شغل آخر."
+            });
+        }
+
         if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان." });
 
@@ -90,6 +123,7 @@ public class JobCardController : ControllerBase
         var job = new JobCard
         {
             JobNumber = jobNumber,
+            BookingId = booking.Id,
             ClientId = dto.ClientId,
             VehicleId = dto.VehicleId,
             CustomerName = dto.CustomerName.Trim(),
@@ -257,6 +291,10 @@ public class JobCardController : ControllerBase
         await _context.JobCards.AddAsync(job);
         await _context.SaveChangesAsync();
 
+        booking.ConvertedJobCardId = job.Id;
+        booking.Status = BookingStatus.InProgress;
+        await _context.SaveChangesAsync();
+
         return Ok(new SingleObjectResponseModel<JobCardDto>
         {
             IsDone = true,
@@ -394,11 +432,18 @@ public class JobCardController : ControllerBase
         {
             if (!job.IsStockDeducted)
             {
-                await DeductStockForJobCardAsync(job);
+                var allocResult = await DeductStockForJobCardAsync(job);
+                if (!allocResult.Success)
+                {
+                    return BadRequest(new SingleObjectResponseModel
+                    {
+                        IsDone = false,
+                        ReturnMessage = allocResult.ErrorMessage ?? "فشل صرف قطع الغيار للمخزون."
+                    });
+                }
                 job.IsStockDeducted = true;
                 job.ClosedDate = DateTime.UtcNow;
             }
-            await CreateServiceRemindersForJobCardAsync(job);
             await CreateServiceRemindersForJobCardAsync(job);
         }
 
@@ -457,7 +502,15 @@ public class JobCardController : ControllerBase
             job.Status = JobCardStatus.Paid;
             if (!job.IsStockDeducted)
             {
-                await DeductStockForJobCardAsync(job);
+                var allocResult = await DeductStockForJobCardAsync(job);
+                if (!allocResult.Success)
+                {
+                    return BadRequest(new SingleObjectResponseModel
+                    {
+                        IsDone = false,
+                        ReturnMessage = allocResult.ErrorMessage ?? "فشل صرف قطع الغيار للمخزون."
+                    });
+                }
                 job.IsStockDeducted = true;
                 job.ClosedDate = DateTime.UtcNow;
             }
@@ -535,43 +588,20 @@ public class JobCardController : ControllerBase
         });
     }
 
-    private async Task DeductStockForJobCardAsync(JobCard job)
+    private async Task<Contracts.DTOs.Inventory.SalePostingResult> DeductStockForJobCardAsync(JobCard job)
     {
         var userName = User.Identity?.Name ?? "Admin";
+        var itemsToDeduct = new List<Contracts.DTOs.Inventory.SalePostingItemRequest>();
 
         // 1. Deduct directly added spare parts
         foreach (var item in job.Products.Where(p => !p.IsDeleted))
         {
-            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == item.ProductId && !p.IsDeleted);
-            if (product != null)
+            itemsToDeduct.Add(new Contracts.DTOs.Inventory.SalePostingItemRequest
             {
-                decimal before = product.CurrentQuantity;
-                product.CurrentQuantity = Math.Max(0, product.CurrentQuantity - item.Quantity);
-                product.LastUpdate = DateTime.UtcNow;
-
-                var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && !i.IsDeleted);
-                if (inventory != null)
-                {
-                    inventory.Quantity = (int)product.CurrentQuantity;
-                    inventory.LastUpdate = DateTime.UtcNow;
-                }
-
-                await _context.StockMovements.AddAsync(new StockMovement
-                {
-                    ProductId = product.Id,
-                    BranchId = product.BranchId,
-                    MovementType = StockMovementType.JobUsed,
-                    Quantity = -item.Quantity,
-                    QuantityBefore = before,
-                    QuantityAfter = product.CurrentQuantity,
-                    CostPrice = item.CostPrice,
-                    UnitPrice = item.UnitPrice,
-                    Reference = $"أمر شغل رقم {job.JobNumber}",
-                    Notes = $"صرف لسيارة: {job.CarPlate} ({job.CarModel})",
-                    MovementDate = DateTime.UtcNow,
-                    UserName = userName
-                });
-            }
+                ProductId = item.ProductId,
+                Quantity = item.Quantity,
+                PackageMultiplier = 1m
+            });
         }
 
         // 2. Deduct items linked to workshop services (e.g. oil change consumes 4L oil + 1 filter)
@@ -579,43 +609,34 @@ public class JobCardController : ControllerBase
         if (serviceIds.Any())
         {
             var consumptions = await _context.WorkshopServiceConsumptions
-                .Include(c => c.Product)
                 .Where(c => serviceIds.Contains(c.WorkshopServiceId) && !c.IsDeleted)
                 .ToListAsync();
 
             foreach (var cons in consumptions)
             {
-                if (cons.Product != null && !cons.Product.IsDeleted)
+                itemsToDeduct.Add(new Contracts.DTOs.Inventory.SalePostingItemRequest
                 {
-                    decimal before = cons.Product.CurrentQuantity;
-                    cons.Product.CurrentQuantity = Math.Max(0, cons.Product.CurrentQuantity - cons.Quantity);
-                    cons.Product.LastUpdate = DateTime.UtcNow;
-
-                    var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == cons.ProductId && !i.IsDeleted);
-                    if (inventory != null)
-                    {
-                        inventory.Quantity = (int)cons.Product.CurrentQuantity;
-                        inventory.LastUpdate = DateTime.UtcNow;
-                    }
-
-                    await _context.StockMovements.AddAsync(new StockMovement
-                    {
-                        ProductId = cons.ProductId,
-                        BranchId = cons.Product.BranchId,
-                        MovementType = StockMovementType.JobUsed,
-                        Quantity = -cons.Quantity,
-                        QuantityBefore = before,
-                        QuantityAfter = cons.Product.CurrentQuantity,
-                        CostPrice = cons.Product.PurchasePrice,
-                        UnitPrice = cons.Product.UnitPrice,
-                        Reference = $"أمر شغل رقم {job.JobNumber}",
-                        Notes = $"استهلاك خدمة تلقائي: {cons.Notes ?? "صيانة"}",
-                        MovementDate = DateTime.UtcNow,
-                        UserName = userName
-                    });
-                }
+                    ProductId = cons.ProductId,
+                    Quantity = cons.Quantity,
+                    PackageMultiplier = 1m
+                });
             }
         }
+
+        if (!itemsToDeduct.Any())
+        {
+            return new Contracts.DTOs.Inventory.SalePostingResult { Success = true };
+        }
+
+        return await _allocationService.AllocateAndDeductSaleAsync(
+            job.BranchId,
+            itemsToDeduct,
+            "JobCard",
+            job.Id,
+            $"أمر شغل #{job.JobNumber}",
+            $"سيارة: {job.CarPlate} ({job.CarModel})",
+            userName
+        );
     }
 
     private static JobCardDto MapToDto(JobCard j)
@@ -624,6 +645,8 @@ public class JobCardController : ControllerBase
         {
             Id = j.Id,
             JobNumber = j.JobNumber,
+            BookingId = j.BookingId,
+            BookingNumber = j.Booking?.BookingNumber,
             ClientId = j.ClientId,
             VehicleId = j.VehicleId,
             CustomerName = j.CustomerName,

@@ -362,4 +362,49 @@ public class ReportsController : ControllerBase
             SingleObject = report
         });
     }
+
+    // ==========================================
+    // 6. Stock by Category Report
+    // ==========================================
+
+    [HttpGet("stock-by-category")]
+    public async Task<IActionResult> GetStockByCategoryReport()
+    {
+        var branchId = GetUserBranchId();
+
+        var products = await _context.Products
+            .Include(p => p.Category)
+            .Where(p => p.BranchId == branchId && !p.IsDeleted)
+            .ToListAsync();
+
+        var grouped = products
+            .GroupBy(p => new { Id = p.CategoryId, Name = p.Category != null ? p.Category.Name : "غير مصنف" })
+            .Select(g => new StockByCategoryItemDto
+            {
+                CategoryId = g.Key.Id,
+                CategoryName = g.Key.Name,
+                ProductsCount = g.Count(),
+                TotalQuantity = g.Sum(p => p.CurrentQuantity),
+                TotalCostValue = g.Sum(p => p.CurrentQuantity * (p.PurchasePrice ?? 0)),
+                TotalSellingValue = g.Sum(p => p.CurrentQuantity * (p.UnitPrice ?? 0))
+            })
+            .OrderByDescending(x => x.TotalSellingValue)
+            .ToList();
+
+        var report = new StockByCategoryReportDto
+        {
+            TotalProducts = products.Count,
+            TotalQuantity = grouped.Sum(x => x.TotalQuantity),
+            TotalCostValue = grouped.Sum(x => x.TotalCostValue),
+            TotalSellingValue = grouped.Sum(x => x.TotalSellingValue),
+            Items = grouped
+        };
+
+        return Ok(new SingleObjectResponseModel<StockByCategoryReportDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب تقرير المخزون حسب التصنيف بنجاح",
+            SingleObject = report
+        });
+    }
 }

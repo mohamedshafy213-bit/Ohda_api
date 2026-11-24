@@ -126,3 +126,17 @@ public class CalendarOverviewDto
     public int NoShowCount { get; set; }
     public double CapacityPercentage { get; set; }
 }
+
+public class InstantWalkInRequestDto
+{
+    public int? ClientId { get; set; }
+    public int? VehicleId { get; set; }
+    public string CustomerName { get; set; } = string.Empty;
+    public string CustomerPhone { get; set; } = string.Empty;
+    public string CarPlate { get; set; } = string.Empty;
+    public string CarModel { get; set; } = string.Empty;
+    public int? BayId { get; set; }
+    public int? TechnicianId { get; set; }
+    public List<int>? ServiceIds { get; set; }
+    public string? Notes { get; set; }
+}

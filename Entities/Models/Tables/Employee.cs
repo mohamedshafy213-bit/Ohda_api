@@ -1,4 +1,5 @@
 using Entities.Models.BaseTables;
+using Entities.Models.Enums;
 
 namespace Entities.Models.Tables;
 
@@ -13,6 +14,12 @@ public class Employee : TenantBaseTable
     public bool IsActive { get; set; } = true;
     public string? NationalId { get; set; }
     public string? Notes { get; set; }
+
+    public SalaryType SalaryType { get; set; } = SalaryType.Monthly;
+
+    // Optional link to system User account
+    public long? UserId { get; set; }
+    public User? User { get; set; }
 
     public ICollection<EmployeeAttendance> Attendances { get; set; } = new List<EmployeeAttendance>();
     public ICollection<Payroll> Payrolls { get; set; } = new List<Payroll>();

@@ -19,3 +19,9 @@ public class CategoryUpdateDto : BaseUpdateDto
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
 }
+
+public class CategoryBulkMoveDto
+{
+    public int FromCategoryId { get; set; }
+    public int ToCategoryId { get; set; }
+}

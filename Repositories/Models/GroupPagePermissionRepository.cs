@@ -74,18 +74,37 @@ public class GroupPagePermissionRepository
             return false;
         }
 
-        var existing = await RepositoryContext.GroupPagePermissions
-            .FirstOrDefaultAsync(p => p.UserGroupId == groupId && p.PageId == pageId && !p.IsDeleted);
+        var records = await RepositoryContext.GroupPagePermissions
+            .IgnoreQueryFilters()
+            .Where(p => p.UserGroupId == groupId && p.PageId == pageId)
+            .ToListAsync();
 
-        if (existing != null)
+        if (records.Any())
+        {
+            var primary = records.First();
+            primary.IsDeleted = false;
+            primary.DeleteDate = null;
+            primary.DeleteUserCode = null;
+            primary.BranchId = group.BranchId;
+            primary.GrantedByUserId = grantedByUserId;
+            primary.LastUpdate = DateTime.UtcNow;
+
+            if (records.Count > 1)
+            {
+                RepositoryContext.GroupPagePermissions.RemoveRange(records.Skip(1));
+            }
+
+            await RepositoryContext.SaveChangesAsync();
             return true;
+        }
 
         var permission = new GroupPagePermission
         {
             BranchId = group.BranchId,
             UserGroupId = groupId,
             PageId = pageId,
-            GrantedByUserId = grantedByUserId
+            GrantedByUserId = grantedByUserId,
+            IsDeleted = false
         };
 
         await RepositoryContext.GroupPagePermissions.AddAsync(permission);
@@ -95,14 +114,20 @@ public class GroupPagePermissionRepository
 
     public async Task<bool> RevokePermissionAsync(int groupId, int pageId)
     {
-        var existing = await RepositoryContext.GroupPagePermissions
-            .FirstOrDefaultAsync(p => p.UserGroupId == groupId && p.PageId == pageId && !p.IsDeleted);
+        var records = await RepositoryContext.GroupPagePermissions
+            .IgnoreQueryFilters()
+            .Where(p => p.UserGroupId == groupId && p.PageId == pageId && !p.IsDeleted)
+            .ToListAsync();
 
-        if (existing == null)
+        if (!records.Any())
             return false;
 
-        existing.IsDeleted = true;
-        existing.DeleteDate = DateTime.UtcNow;
+        foreach (var r in records)
+        {
+            r.IsDeleted = true;
+            r.DeleteDate = DateTime.UtcNow;
+        }
+
         await RepositoryContext.SaveChangesAsync();
         return true;
     }

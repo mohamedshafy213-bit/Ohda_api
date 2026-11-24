@@ -246,8 +246,8 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
             await RepositoryContext.GroupPagePermissions.AddRangeAsync(groupPermissions);
             await RepositoryContext.SaveChangesAsync();
 
-            // 4. Generate Branch Admin Account with Default Secure Password (P@ssw0rd)
-            const string defaultPassword = "P@ssw0rd";
+            // 4. Generate Branch Admin Account with Default Secure Password (123456)
+            const string defaultPassword = "123456";
             long militaryNumber = dto.AdminMilitaryNumber ?? 0;
 
             if (militaryNumber <= 0)

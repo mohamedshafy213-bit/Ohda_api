@@ -26,6 +26,13 @@ public class ProductDto : BaseDto
     public decimal CostPrice => PurchasePrice ?? 0;
     public decimal SellingPrice => UnitPrice ?? 0;
     public bool IsLowStock => CurrentQuantity <= MinQuantity;
+
+    public bool IsMeasurable { get; set; } = false;
+    public bool TrackSerialNumbers { get; set; } = false;
+    public bool HasExpiryDate { get; set; } = false;
+    public string? DefaultShelfLocation { get; set; }
+    public List<ProductPackageDto> Packages { get; set; } = new();
+    public List<ProductBatchDto> Batches { get; set; } = new();
 }
 
 public class ProductCreateDto : BaseCreateDto
@@ -50,6 +57,12 @@ public class ProductCreateDto : BaseCreateDto
     public decimal? SellingPrice { get; set; }
     public decimal? InitialQuantity { get; set; }
     public decimal MinQuantity { get; set; } = 5;
+
+    public bool IsMeasurable { get; set; } = false;
+    public bool TrackSerialNumbers { get; set; } = false;
+    public bool HasExpiryDate { get; set; } = false;
+    public string? DefaultShelfLocation { get; set; }
+    public List<ProductPackageCreateDto>? Packages { get; set; }
 }
 
 public class ProductUpdateDto : BaseUpdateDto
@@ -73,6 +86,11 @@ public class ProductUpdateDto : BaseUpdateDto
     public decimal? SellingPrice { get; set; }
     public decimal CurrentQuantity { get; set; }
     public decimal MinQuantity { get; set; } = 5;
+
+    public bool IsMeasurable { get; set; } = false;
+    public bool TrackSerialNumbers { get; set; } = false;
+    public bool HasExpiryDate { get; set; } = false;
+    public string? DefaultShelfLocation { get; set; }
 }
 
 public class ProductQuickUpdateDto
@@ -120,4 +138,58 @@ public class StockMovementCreateDto
     public decimal? SellingPrice { get; set; }
     public string? Reference { get; set; }
     public string? Notes { get; set; }
+}
+
+public class ProductBatchDto
+{
+    public int Id { get; set; }
+    public int ProductId { get; set; }
+    public string? ProductName { get; set; }
+    public string? ProductSKU { get; set; }
+    public string BatchCode { get; set; } = string.Empty;
+    public DateTime ReceivedDate { get; set; }
+    public DateTime? ExpiryDate { get; set; }
+    public decimal CostPerBaseUnit { get; set; }
+    public decimal QuantityReceived { get; set; }
+    public decimal QuantityRemaining { get; set; }
+    public string? ShelfLocation { get; set; }
+    public string? Notes { get; set; }
+}
+
+public class ProductPackageDto
+{
+    public int Id { get; set; }
+    public int ProductId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public decimal Multiplier { get; set; }
+    public string? Barcode { get; set; }
+    public decimal? SalePrice { get; set; }
+}
+
+public class ProductPackageCreateDto
+{
+    public int ProductId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public decimal Multiplier { get; set; } = 1;
+    public string? Barcode { get; set; }
+    public decimal? SalePrice { get; set; }
+}
+
+public class InventoryDiagnosticDto
+{
+    public bool HasMismatches { get; set; }
+    public int TotalCheckedProducts { get; set; }
+    public int MismatchesCount { get; set; }
+    public List<ProductDiagnosticItemDto> Discrepancies { get; set; } = new();
+}
+
+public class ProductDiagnosticItemDto
+{
+    public int ProductId { get; set; }
+    public string ProductName { get; set; } = string.Empty;
+    public string SKU { get; set; } = string.Empty;
+    public decimal ProductCurrentQuantity { get; set; }
+    public decimal SumBatchesRemaining { get; set; }
+    public decimal Difference { get; set; }
+    public string Status { get; set; } = string.Empty;
 }

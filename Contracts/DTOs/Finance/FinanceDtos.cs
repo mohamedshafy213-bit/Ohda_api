@@ -30,6 +30,15 @@ public class FinancialAccountCreateDto
     public string? Notes { get; set; }
 }
 
+public class FinancialAccountUpdateDto
+{
+    public string Name { get; set; } = string.Empty;
+    public FinancialAccountType AccountType { get; set; } = FinancialAccountType.CashBox;
+    public string? AccountNumber { get; set; }
+    public bool IsActive { get; set; } = true;
+    public string? Notes { get; set; }
+}
+
 public class FinancialTransactionDto
 {
     public int Id { get; set; }

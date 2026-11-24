@@ -538,7 +538,7 @@ public class ExcelController : ControllerBase
                     updatedCount++;
                 }
 
-                // 4. Resolve Stock / Inventory record
+                // 4. Resolve Stock / Inventory record (Always 0 stock for product definitions)
                 var inventory = await _context.Inventories.IgnoreQueryFilters()
                     .FirstOrDefaultAsync(i => i.ProductId == productId && i.BranchId == branchId && !i.IsDeleted);
 
@@ -548,7 +548,7 @@ public class ExcelController : ControllerBase
                     {
                         ProductId = productId,
                         BranchId = branchId,
-                        Quantity = rowQty,
+                        Quantity = 0, // Strict rule: definition import creates zero stock
                         MinStock = minStock,
                         MaxStock = maxStock,
                         InsertDate = DateTime.UtcNow,
@@ -558,7 +558,8 @@ public class ExcelController : ControllerBase
                 }
                 else
                 {
-                    inventory.Quantity += rowQty;
+                    inventory.MinStock = minStock;
+                    inventory.MaxStock = maxStock;
                     inventory.LastUpdate = DateTime.UtcNow;
                     inventory.UpdateUserCode = userCode;
                 }

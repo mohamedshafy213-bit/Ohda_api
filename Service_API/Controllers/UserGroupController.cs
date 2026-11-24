@@ -30,9 +30,13 @@ public class UserGroupController : BaseController<UserGroup, UserGroupDto, UserG
         try
         {
             int? branchId = null;
-            if (HttpContext.Request.Query.TryGetValue("branchId", out var branchIdVal) && int.TryParse(branchIdVal, out var parsedBranchId))
+            if (HttpContext.Request.Query.TryGetValue("branchId", out var branchIdVal) && int.TryParse(branchIdVal, out var parsedBranchId) && parsedBranchId > 0)
             {
                 branchId = parsedBranchId;
+            }
+            else if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            {
+                branchId = hId;
             }
 
             var roleClaim = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;

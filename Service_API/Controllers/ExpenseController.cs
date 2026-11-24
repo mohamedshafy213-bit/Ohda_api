@@ -99,8 +99,11 @@ public class ExpenseController : ControllerBase
             supplierName = s?.CompanyName;
         }
 
+        var branchId = GetCurrentBranchId();
+
         var expense = new Expense
         {
+            BranchId = branchId,
             ExpenseType = dto.ExpenseType,
             Amount = dto.Amount,
             ExpenseDate = dto.ExpenseDate ?? DateTime.UtcNow,
@@ -117,6 +120,56 @@ public class ExpenseController : ControllerBase
         };
 
         await _context.Expenses.AddAsync(expense);
+
+        // Deduct from FinancialAccount & record FinancialTransaction
+        if (dto.Amount > 0)
+        {
+            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
+                ? FinancialAccountType.BankAccount
+                : (dto.PaymentMethod == PaymentMethod.InstaPay)
+                    ? FinancialAccountType.InstaPay
+                    : FinancialAccountType.CashBox;
+
+            var account = await _context.FinancialAccounts
+                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
+                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+
+            if (account != null)
+            {
+                var balBefore = account.CurrentBalance;
+                account.CurrentBalance -= dto.Amount;
+
+                var finTx = new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = account.Id,
+                    TransactionType = FinancialTransactionType.Expense,
+                    Amount = dto.Amount,
+                    BalanceBefore = balBefore,
+                    BalanceAfter = account.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = $"تسجيل مصروف: {dto.InvoiceNumber ?? dto.Notes ?? dto.ExpenseType.ToString()}",
+                    Notes = $"طريقة الدفع: {dto.PaymentMethod}",
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.FinancialTransactions.AddAsync(finTx);
+            }
+
+            // Update active cash drawer if payment was Cash
+            if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+            {
+                var activeDrawer = await _context.DailyClosings
+                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+                if (activeDrawer != null)
+                {
+                    activeDrawer.TotalCashOut += dto.Amount;
+                    activeDrawer.ExpectedCash -= dto.Amount;
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
+            }
+        }
+
         await _context.SaveChangesAsync();
 
         return Ok(new SingleObjectResponseModel<ExpenseDto>
@@ -356,6 +409,12 @@ public class ExpenseController : ControllerBase
             IsDone = true,
             ReturnMessage = "تم حذف المصروف بنجاح."
         });
+    }
+
+    private int GetCurrentBranchId()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
     private static ExpenseDto MapToDto(Expense e)

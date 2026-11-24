@@ -312,8 +312,8 @@ public class EstimatesController : ControllerBase
         });
     }
 
-    [HttpPost("{id}/convert-to-job")]
-    public async Task<IActionResult> ConvertToJobCard([FromRoute] int id)
+    [HttpPost("{id}/convert-to-booking")]
+    public async Task<IActionResult> ConvertToBooking([FromRoute] int id)
     {
         var estimate = await _context.Estimates
             .Include(e => e.Client)
@@ -325,100 +325,66 @@ public class EstimatesController : ControllerBase
         if (estimate == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "عرض السعر غير موجود." });
 
-        if (estimate.ConvertedToJobCardId.HasValue)
+        if (estimate.Status == EstimateStatus.Approved && estimate.ConvertedToJobCardId.HasValue)
         {
             return BadRequest(new SingleObjectResponseModel
             {
                 IsDone = false,
-                ReturnMessage = "تم تحويل عرض السعر هذا بالفعل من قبل إلى أمر شغل."
+                ReturnMessage = "تم اعتماد وتحويل هذا العرض مسبقاً."
             });
         }
 
-        var userName = User.Identity?.Name ?? "Admin";
-        long? userId = null;
-        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+        var bay = await _context.Bays.FirstOrDefaultAsync(b => b.BranchId == estimate.BranchId && !b.IsDeleted)
+               ?? await _context.Bays.FirstOrDefaultAsync(b => !b.IsDeleted);
 
-        // Generate Job Number: JOB-YYMM-XXXX
-        var datePrefix = $"JOB-{DateTime.UtcNow:yyMM}";
-        var countThisMonth = await _context.JobCards.IgnoreQueryFilters().CountAsync(j => j.JobNumber.StartsWith(datePrefix));
-        var jobNumber = $"{datePrefix}-{(countThisMonth + 1):D4}";
+        int seqCount = await _context.Bookings.CountAsync(b => b.BranchId == estimate.BranchId && b.BookingDate >= DateTime.UtcNow.Date);
+        string bookingNumber = $"BK-{DateTime.UtcNow:yyMMdd}-{(seqCount + 1):D4}";
 
-        var job = new JobCard
+        var booking = new Booking
         {
-            JobNumber = jobNumber,
+            BranchId = estimate.BranchId,
+            BookingNumber = bookingNumber,
             ClientId = estimate.ClientId,
             VehicleId = estimate.VehicleId,
-            CustomerName = estimate.Client?.Name ?? "عميل",
-            CustomerPhone = estimate.Client?.Phone ?? "",
-            CarPlate = estimate.Vehicle?.PlateNumber ?? estimate.Client?.CarPlate ?? "بدون لوحة",
-            CarModel = estimate.Vehicle != null ? $"{estimate.Vehicle.Model} {estimate.Vehicle.Year}".Trim() : (estimate.Client?.CarModel ?? ""),
-            Odometer = estimate.Vehicle?.CurrentMileage,
-            Notes = $"محول من عرض سعر رقم: {estimate.EstimateNumber}. " + (estimate.Notes ?? ""),
-            Status = JobCardStatus.Open,
-            SubTotal = estimate.SubTotal,
-            Discount = estimate.Discount,
-            Tax = estimate.Tax,
-            TotalAmount = estimate.TotalAmount,
-            PaidAmount = 0,
-            RemainingBalance = estimate.TotalAmount,
-            UserId = userId,
-            UserName = userName,
+            BayId = bay?.Id ?? 1,
+            BookingDate = DateTime.UtcNow.Date,
+            StartTime = DateTime.UtcNow.TimeOfDay,
+            EndTime = DateTime.UtcNow.TimeOfDay.Add(TimeSpan.FromHours(1)),
+            DurationMinutes = 60,
+            Status = BookingStatus.Confirmed,
+            Source = BookingSource.Other,
+            Notes = $"محول من مقايسة / عرض سعر رقم {estimate.EstimateNumber}",
             InsertDate = DateTime.UtcNow
         };
 
-        // Copy services
         foreach (var s in estimate.Services)
         {
-            job.Services.Add(new JobCardService
+            booking.Services.Add(new BookingService
             {
-                WorkshopServiceId = s.WorkshopServiceId,
-                ServiceName = s.ServiceName,
-                Category = s.Category,
+                WorkshopServiceId = s.WorkshopServiceId ?? 1,
                 Price = s.Price,
-                Notes = s.Notes,
                 InsertDate = DateTime.UtcNow
             });
         }
 
-        // Copy products
-        foreach (var p in estimate.Products)
-        {
-            job.Products.Add(new JobCardProduct
-            {
-                ProductId = p.ProductId,
-                ProductName = p.ProductName,
-                ProductSKU = p.ProductSKU,
-                Unit = p.Unit,
-                Quantity = p.Quantity,
-                UnitPrice = p.UnitPrice,
-                CostPrice = p.CostPrice,
-                TotalPrice = p.TotalPrice,
-                Notes = p.Notes,
-                InsertDate = DateTime.UtcNow
-            });
-        }
-
-        _context.JobCards.Add(job);
+        await _context.Bookings.AddAsync(booking);
         await _context.SaveChangesAsync();
 
-        // Update Estimate link
-        estimate.ConvertedToJobCardId = job.Id;
         estimate.Status = EstimateStatus.Approved;
         estimate.LastUpdate = DateTime.UtcNow;
         await _context.SaveChangesAsync();
 
-        return Ok(new SingleObjectResponseModel<EstimateConvertToJobResultDto>
+        return Ok(new SingleObjectResponseModel
         {
             IsDone = true,
-            ReturnMessage = $"تم تحويل عرض السعر إلى أمر الشغل رقم {job.JobNumber} بنجاح",
-            SingleObject = new EstimateConvertToJobResultDto
-            {
-                JobCardId = job.Id,
-                JobNumber = job.JobNumber,
-                EstimateId = estimate.Id
-            }
+            ReturnMessage = $"تم إنشاء الحجز رقم {booking.BookingNumber} بنجاح من عرض السعر. يرجى التوجه لتقويم الحجوزات أو لوحة اليوم لبدء أمر العمل."
         });
+    }
+
+    [HttpPost("{id}/convert-to-job")]
+    public async Task<IActionResult> ConvertToJobCard([FromRoute] int id)
+    {
+        return await ConvertToBooking(id);
     }
 
     [HttpDelete("{id}")]

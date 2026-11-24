@@ -8,6 +8,12 @@ public class StockMovement : TenantBaseTable
     public int ProductId { get; set; }
     public Product? Product { get; set; }
 
+    public int? BatchId { get; set; }
+    public ProductBatch? Batch { get; set; }
+
+    public int? DocumentId { get; set; }
+    public string? DocumentType { get; set; }
+
     public StockMovementType MovementType { get; set; } = StockMovementType.ManualAdjustment;
     public decimal Quantity { get; set; }
     public decimal QuantityBefore { get; set; }

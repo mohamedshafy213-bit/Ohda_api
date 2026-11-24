@@ -26,6 +26,14 @@ public class Product : TenantBaseTable
     public decimal CurrentQuantity { get; set; } = 0;
     public decimal MinQuantity { get; set; } = 5;
 
+    public bool IsMeasurable { get; set; } = false;
+    public bool TrackSerialNumbers { get; set; } = false;
+    public bool HasExpiryDate { get; set; } = false;
+    public string? DefaultShelfLocation { get; set; }
+
+    public virtual ICollection<ProductBatch> Batches { get; set; } = new List<ProductBatch>();
+    public virtual ICollection<ProductPackage> Packages { get; set; } = new List<ProductPackage>();
+
     // Convenient aliases (Unmapped to prevent EF Core from querying nonexistent columns)
     [NotMapped]
     public decimal CostPrice

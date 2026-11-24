@@ -16,10 +16,12 @@ namespace Service_API.Controllers;
 public class ReturnsController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly Contracts.Interfaces.Services.IInventoryAllocationService _allocationService;
 
-    public ReturnsController(RepositoryContext context)
+    public ReturnsController(RepositoryContext context, Contracts.Interfaces.Services.IInventoryAllocationService allocationService)
     {
         _context = context;
+        _allocationService = allocationService;
     }
 
     private int GetUserBranchId()
@@ -269,27 +271,15 @@ public class ReturnsController : ControllerBase
                     };
                     await _context.ProductReturnItems.AddAsync(returnItem);
 
-                    var qtyBefore = product.CurrentQuantity;
-                    product.CurrentQuantity -= item.Quantity;
-
-                    // Log Stock Movement (Out / SupplierReturn)
-                    var movement = new StockMovement
-                    {
-                        BranchId = branchId,
-                        ProductId = product.Id,
-                        MovementType = StockMovementType.SupplierReturn,
-                        Quantity = item.Quantity,
-                        QuantityBefore = qtyBefore,
-                        QuantityAfter = product.CurrentQuantity,
-                        CostPrice = product.CostPrice,
-                        UnitPrice = item.UnitPrice,
-                        Reference = $"مرتجع لمورد #{productReturn.ReturnNumber}",
-                        Notes = $"إرجاع بضاعة للمورد: {supplier.CompanyName}",
-                        MovementDate = DateTime.UtcNow,
-                        UserName = currentUserName,
-                        InsertDate = DateTime.UtcNow
-                    };
-                    await _context.StockMovements.AddAsync(movement);
+                    await _allocationService.DeductSupplierReturnAsync(
+                        branchId,
+                        product.Id,
+                        item.Quantity,
+                        item.BatchId,
+                        productReturn.Id,
+                        productReturn.ReturnNumber,
+                        currentUserName
+                    );
                 }
 
                 // Balance effect
@@ -416,27 +406,15 @@ public class ReturnsController : ControllerBase
                     };
                     await _context.ProductReturnItems.AddAsync(returnItem);
 
-                    var qtyBefore = product.CurrentQuantity;
-                    product.CurrentQuantity += item.Quantity;
-
-                    // Log Stock Movement (In / ClientReturn)
-                    var movement = new StockMovement
-                    {
-                        BranchId = branchId,
-                        ProductId = product.Id,
-                        MovementType = StockMovementType.ClientReturn,
-                        Quantity = item.Quantity,
-                        QuantityBefore = qtyBefore,
-                        QuantityAfter = product.CurrentQuantity,
-                        CostPrice = product.CostPrice,
-                        UnitPrice = item.UnitPrice,
-                        Reference = $"مرتجع من عميل #{productReturn.ReturnNumber}",
-                        Notes = $"إرجاع بضاعة من العميل: {client.Name}",
-                        MovementDate = DateTime.UtcNow,
-                        UserName = currentUserName,
-                        InsertDate = DateTime.UtcNow
-                    };
-                    await _context.StockMovements.AddAsync(movement);
+                    await _allocationService.RestoreCustomerReturnAsync(
+                        branchId,
+                        product.Id,
+                        item.Quantity,
+                        item.BatchId,
+                        productReturn.Id,
+                        productReturn.ReturnNumber,
+                        currentUserName
+                    );
                 }
 
                 // Balance effect

@@ -274,88 +274,60 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                 var createdProduct = (response as SingleObjectResponseModel<ProductDto>)?.SingleObject;
                 if (createdProduct != null)
                 {
-                    int initialAmount = createDto.Amount > 0 ? createDto.Amount : createDto.Quantity;
-                    if (initialAmount <= 0) initialAmount = 1;
+                    // Strict document-only rule: product definition starts with 0 stock until purchased
+                    int initialAmount = 0;
 
-                    // Create corresponding Inventory record with initial amount
+                    // Create corresponding Inventory record with 0 amount
                     await _repositoryWrapper.Inventories.Create(new Contracts.DTOs.Inventory.InventoryCreateDto
                     {
                         ProductId = createdProduct.Id,
-                        Quantity = initialAmount,
-                        MinStock = 5,
+                        Quantity = 0,
+                        MinStock = createDto.MinQuantity > 0 ? (int)createDto.MinQuantity : 5,
                         MaxStock = 500
                     });
 
-                    // Generate or assign individual ProductItems
-                    var customSerials = createDto.SerialNumbers?
-                        .Where(s => !string.IsNullOrWhiteSpace(s))
-                        .Select(s => s.Trim())
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList() ?? new List<string>();
-                    
-                    int assignedCount = 0;
-
-                    foreach (var customSerial in customSerials)
+                    // Update entity fields
+                    var prodEntity = await _context.Products.FirstOrDefaultAsync(p => p.Id == createdProduct.Id);
+                    if (prodEntity != null)
                     {
-                        assignedCount++;
-                        string qrCode = $"QR-{customSerial}";
-                        await _repositoryWrapper.ProductItems.Create(new Contracts.DTOs.ProductItem.ProductItemCreateDto
-                        {
-                            ProductId = createdProduct.Id,
-                            SerialNumber = customSerial,
-                            QRCode = qrCode,
-                            Status = ProductItemStatus.InStock
-                        });
-                    }
+                        prodEntity.CurrentQuantity = 0;
+                        prodEntity.Unit = string.IsNullOrWhiteSpace(createDto.Unit) ? "قطعة" : createDto.Unit;
+                        prodEntity.MinQuantity = createDto.MinQuantity > 0 ? createDto.MinQuantity : 5;
+                        if (createDto.CostPrice.HasValue) prodEntity.PurchasePrice = createDto.CostPrice.Value;
+                        if (createDto.SellingPrice.HasValue) prodEntity.UnitPrice = createDto.SellingPrice.Value;
+                        prodEntity.IsMeasurable = createDto.IsMeasurable;
+                        prodEntity.TrackSerialNumbers = createDto.TrackSerialNumbers;
+                        prodEntity.HasExpiryDate = createDto.HasExpiryDate;
+                        prodEntity.DefaultShelfLocation = createDto.DefaultShelfLocation;
 
-                    for (int u = assignedCount + 1; u <= initialAmount; u++)
-                    {
-                        string guidSuffix = Guid.NewGuid().ToString().Substring(0, 8).ToUpper();
-                        string serialNumber = $"SN-{createdProduct.SKU}-{u}-{guidSuffix}";
-                        string qrCode = $"QR-{serialNumber}";
-
-                        await _repositoryWrapper.ProductItems.Create(new Contracts.DTOs.ProductItem.ProductItemCreateDto
+                        if (createDto.Packages != null && createDto.Packages.Any())
                         {
-                            ProductId = createdProduct.Id,
-                            SerialNumber = serialNumber,
-                            QRCode = qrCode,
-                            Status = ProductItemStatus.InStock
-                        });
+                            foreach (var pkg in createDto.Packages)
+                            {
+                                if (!string.IsNullOrWhiteSpace(pkg.Name) && pkg.Multiplier > 0)
+                                {
+                                    await _context.ProductPackages.AddAsync(new ProductPackage
+                                    {
+                                        ProductId = prodEntity.Id,
+                                        BranchId = prodEntity.BranchId,
+                                        Name = pkg.Name.Trim(),
+                                        Multiplier = pkg.Multiplier,
+                                        Barcode = pkg.Barcode?.Trim(),
+                                        SalePrice = pkg.SalePrice,
+                                        InsertDate = DateTime.UtcNow
+                                    });
+                                }
+                            }
+                        }
+                        await _context.SaveChangesAsync();
+                        createdProduct.Unit = prodEntity.Unit;
+                        createdProduct.CurrentQuantity = 0;
+                        createdProduct.MinQuantity = prodEntity.MinQuantity;
                     }
 
                     await _repositoryWrapper.SaveAsync();
 
-                    var prodEntity = await _context.Products.FirstOrDefaultAsync(p => p.Id == createdProduct.Id);
-                    if (prodEntity != null)
-                    {
-                        prodEntity.Unit = string.IsNullOrWhiteSpace(createDto.Unit) ? "قطعة" : createDto.Unit;
-                        prodEntity.CurrentQuantity = initialAmount;
-                        prodEntity.MinQuantity = createDto.MinQuantity > 0 ? createDto.MinQuantity : 5;
-                        if (createDto.CostPrice.HasValue) prodEntity.PurchasePrice = createDto.CostPrice.Value;
-                        if (createDto.SellingPrice.HasValue) prodEntity.UnitPrice = createDto.SellingPrice.Value;
-
-                        // Record initial stock movement
-                        await _context.StockMovements.AddAsync(new StockMovement
-                        {
-                            ProductId = prodEntity.Id,
-                            BranchId = prodEntity.BranchId,
-                            MovementType = StockMovementType.PurchaseIn,
-                            Quantity = initialAmount,
-                            QuantityBefore = 0,
-                            QuantityAfter = initialAmount,
-                            CostPrice = prodEntity.PurchasePrice,
-                            UnitPrice = prodEntity.UnitPrice,
-                            Reference = "رصيد أولي عند إضافة الصنف",
-                            MovementDate = DateTime.UtcNow,
-                            UserName = User.Identity?.Name ?? "Admin"
-                        });
-                        await _context.SaveChangesAsync();
-                        createdProduct.Unit = prodEntity.Unit;
-                        createdProduct.CurrentQuantity = prodEntity.CurrentQuantity;
-                        createdProduct.MinQuantity = prodEntity.MinQuantity;
-                    }
-
-                    createdProduct.Amount = initialAmount;
+                    createdProduct.Amount = 0;
                     createdProduct.Quantity = initialAmount;
                 }
 
@@ -612,35 +584,6 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         if (dto.CostPrice.HasValue) product.PurchasePrice = dto.CostPrice.Value;
         if (dto.MinQuantity.HasValue) product.MinQuantity = dto.MinQuantity.Value;
 
-        if (dto.CurrentQuantity.HasValue && dto.CurrentQuantity.Value != product.CurrentQuantity)
-        {
-            decimal diff = dto.CurrentQuantity.Value - product.CurrentQuantity;
-            decimal before = product.CurrentQuantity;
-            product.CurrentQuantity = dto.CurrentQuantity.Value;
-
-            var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && !i.IsDeleted);
-            if (inventory != null)
-            {
-                inventory.Quantity = (int)product.CurrentQuantity;
-                inventory.LastUpdate = DateTime.UtcNow;
-            }
-
-            await _context.StockMovements.AddAsync(new StockMovement
-            {
-                ProductId = product.Id,
-                BranchId = product.BranchId,
-                MovementType = StockMovementType.ManualAdjustment,
-                Quantity = diff,
-                QuantityBefore = before,
-                QuantityAfter = product.CurrentQuantity,
-                CostPrice = product.PurchasePrice,
-                UnitPrice = product.UnitPrice,
-                Reference = "تعديل سريع للرصيد",
-                MovementDate = DateTime.UtcNow,
-                UserName = User.Identity?.Name ?? "Admin"
-            });
-        }
-
         product.LastUpdate = DateTime.UtcNow;
         await _context.SaveChangesAsync();
 
@@ -652,6 +595,160 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
             IsDone = true,
             ReturnMessage = "تم تحديث بيانات الصنف بنجاح.",
             SingleObject = product
+        });
+    }
+
+    [HttpGet("{id}/batches")]
+    public async Task<IActionResult> GetProductBatches([FromRoute] int id)
+    {
+        var batches = await _context.ProductBatches
+            .Where(b => b.ProductId == id && !b.IsDeleted && b.QuantityRemaining > 0)
+            .OrderBy(b => b.ExpiryDate ?? DateTime.MaxValue)
+            .ThenBy(b => b.ReceivedDate)
+            .Select(b => new ProductBatchDto
+            {
+                Id = b.Id,
+                ProductId = b.ProductId,
+                BatchCode = b.BatchCode,
+                ReceivedDate = b.ReceivedDate,
+                ExpiryDate = b.ExpiryDate,
+                CostPerBaseUnit = b.CostPerBaseUnit,
+                QuantityReceived = b.QuantityReceived,
+                QuantityRemaining = b.QuantityRemaining,
+                ShelfLocation = b.ShelfLocation,
+                Notes = b.Notes
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<ProductBatchDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب شحنات ودفعات الصنف بنجاح.",
+            Objects = batches
+        });
+    }
+
+    [HttpGet("{id}/packages")]
+    public async Task<IActionResult> GetProductPackages([FromRoute] int id)
+    {
+        var packages = await _context.ProductPackages
+            .Where(p => p.ProductId == id && !p.IsDeleted)
+            .Select(p => new ProductPackageDto
+            {
+                Id = p.Id,
+                ProductId = p.ProductId,
+                Name = p.Name,
+                Multiplier = p.Multiplier,
+                Barcode = p.Barcode,
+                SalePrice = p.SalePrice
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<ProductPackageDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب عبوات وتعبئات الصنف بنجاح.",
+            Objects = packages
+        });
+    }
+
+    [HttpPost("{id}/packages")]
+    public async Task<IActionResult> AddProductPackage([FromRoute] int id, [FromBody] ProductPackageCreateDto dto)
+    {
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Name) || dto.Multiplier <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات العبوة غير مكتملة." });
+
+        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted);
+        if (product == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المنتج غير موجود." });
+
+        var package = new ProductPackage
+        {
+            ProductId = id,
+            BranchId = product.BranchId,
+            Name = dto.Name.Trim(),
+            Multiplier = dto.Multiplier,
+            Barcode = dto.Barcode?.Trim(),
+            SalePrice = dto.SalePrice,
+            InsertDate = DateTime.UtcNow
+        };
+
+        await _context.ProductPackages.AddAsync(package);
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = "تم إضافة خيار التعبئة بنجاح."
+        });
+    }
+
+    [HttpDelete("packages/{packageId}")]
+    public async Task<IActionResult> DeleteProductPackage([FromRoute] int packageId)
+    {
+        var pkg = await _context.ProductPackages.FirstOrDefaultAsync(p => p.Id == packageId && !p.IsDeleted);
+        if (pkg == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العبوة غير موجودة." });
+
+        pkg.IsDeleted = true;
+        pkg.DeleteDate = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = "تم حذف خيار التعبئة بنجاح."
+        });
+    }
+
+    [HttpGet("diagnostic-check")]
+    public async Task<IActionResult> GetInventoryDiagnosticCheck()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int branchId = (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            ? _context.CurrentBranchId.Value
+            : (int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1);
+
+        var products = await _context.Products
+            .Include(p => p.Batches.Where(b => !b.IsDeleted))
+            .Where(p => p.BranchId == branchId && !p.IsDeleted)
+            .ToListAsync();
+
+        var discrepancies = new List<ProductDiagnosticItemDto>();
+
+        foreach (var p in products)
+        {
+            decimal sumBatches = p.Batches.Sum(b => b.QuantityRemaining);
+            decimal diff = p.CurrentQuantity - sumBatches;
+
+            if (Math.Abs(diff) > 0.0001m)
+            {
+                discrepancies.Add(new ProductDiagnosticItemDto
+                {
+                    ProductId = p.Id,
+                    ProductName = p.Name,
+                    SKU = p.SKU,
+                    ProductCurrentQuantity = p.CurrentQuantity,
+                    SumBatchesRemaining = sumBatches,
+                    Difference = diff,
+                    Status = diff > 0 ? "عجز في الدفعات المسجلة" : "زيادة في الدفعات المسجلة"
+                });
+            }
+        }
+
+        var result = new InventoryDiagnosticDto
+        {
+            HasMismatches = discrepancies.Any(),
+            TotalCheckedProducts = products.Count,
+            MismatchesCount = discrepancies.Count,
+            Discrepancies = discrepancies
+        };
+
+        return Ok(new SingleObjectResponseModel<InventoryDiagnosticDto>
+        {
+            IsDone = true,
+            ReturnMessage = discrepancies.Any() ? "تم العثور على فروقات في مطابقة رصيد الدفعات." : "جميع الأصناف مطابقة 100% بين رصيد الصنف ومجموع الدفعات (Batches).",
+            SingleObject = result
         });
     }
 

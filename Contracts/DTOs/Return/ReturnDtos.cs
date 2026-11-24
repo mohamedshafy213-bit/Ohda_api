@@ -76,6 +76,7 @@ public class ProductReturnCreateDto
 public class ProductReturnItemCreateDto
 {
     public int ProductId { get; set; }
+    public int? BatchId { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }
     public string? Notes { get; set; }

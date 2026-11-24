@@ -335,6 +335,27 @@ public class ClientsController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Name) || string.IsNullOrWhiteSpace(dto.Phone))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم الهاتف مطلوبان." });
 
+        if (!string.IsNullOrWhiteSpace(dto.Phone))
+        {
+            var p = dto.Phone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+        if (!string.IsNullOrWhiteSpace(dto.SecondPhone))
+        {
+            var p = dto.SecondPhone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف الثاني غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+        if (!string.IsNullOrWhiteSpace(dto.NationalId))
+        {
+            var nid = dto.NationalId.Trim();
+            if (nid.Length != 14 || !nid.All(char.IsDigit))
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الرقم القومي غير صالح. يجب أن يتكون من 14 رقماً بالضبط وبدون حروف أو رموز." });
+        }
+
         var branchId = GetUserBranchId();
         var normalizedPhone = NormalizePhoneNumber(dto.Phone);
 
@@ -430,6 +451,27 @@ public class ClientsController : ControllerBase
     [HttpPut("{id}")]
     public async Task<IActionResult> Update(int id, [FromBody] ClientUpdateDto dto)
     {
+        if (!string.IsNullOrWhiteSpace(dto.Phone))
+        {
+            var p = dto.Phone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+        if (!string.IsNullOrWhiteSpace(dto.SecondPhone))
+        {
+            var p = dto.SecondPhone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف الثاني غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+        if (!string.IsNullOrWhiteSpace(dto.NationalId))
+        {
+            var nid = dto.NationalId.Trim();
+            if (nid.Length != 14 || !nid.All(char.IsDigit))
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الرقم القومي غير صالح. يجب أن يتكون من 14 رقماً بالضبط وبدون حروف أو رموز." });
+        }
+
         var branchId = GetUserBranchId();
         var client = await _context.Clients
             .Include(c => c.Tags)

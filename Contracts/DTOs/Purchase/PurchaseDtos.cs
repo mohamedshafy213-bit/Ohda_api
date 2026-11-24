@@ -38,8 +38,13 @@ public class PurchaseItemDto : BaseDto
     public string Unit { get; set; } = string.Empty;
 
     public decimal Quantity { get; set; }
+    public decimal BaseQuantity { get; set; }
     public decimal UnitCost { get; set; }
+    public decimal CostPerBaseUnit { get; set; }
+    public string? PurchaseUnit { get; set; }
     public decimal TotalCost { get; set; }
+    public int? BatchId { get; set; }
+    public string? BatchCode { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -62,8 +67,27 @@ public class PurchaseCreateDto
 
 public class PurchaseItemCreateDto
 {
-    public int ProductId { get; set; }
+    public int? ProductId { get; set; }
+
+    // Inline new product creation
+    public string? NewProductName { get; set; }
+    public int? NewProductCategoryId { get; set; }
+    public string? NewProductBaseUnit { get; set; }
+    public string? NewProductBarcode { get; set; }
+
+    // Packaging / Units
+    public int? ProductPackageId { get; set; }
+    public string? PurchaseUnitName { get; set; }
+    public decimal PackageMultiplier { get; set; } = 1;
+
+    // Quantity & Pricing
     public decimal Quantity { get; set; }
     public decimal UnitCost { get; set; }
+    public decimal? NewSellingPrice { get; set; }
+    public bool UpdateSellingPrice { get; set; } = false;
+
+    // Batches & Locations
+    public DateTime? ExpiryDate { get; set; }
+    public string? ShelfLocation { get; set; }
     public string? Notes { get; set; }
 }

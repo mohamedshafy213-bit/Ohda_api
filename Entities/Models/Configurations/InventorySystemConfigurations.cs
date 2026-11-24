@@ -805,6 +805,11 @@ public class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
             .WithOne(p => p.Employee)
             .HasForeignKey(p => p.EmployeeId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(e => e.User)
+            .WithMany()
+            .HasForeignKey(e => e.UserId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -1080,6 +1085,11 @@ public class PurchaseItemConfiguration : IEntityTypeConfiguration<PurchaseItem>
             .WithMany()
             .HasForeignKey(i => i.ProductId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(i => i.Batch)
+            .WithOne(b => b.PurchaseItem)
+            .HasForeignKey<PurchaseItem>(i => i.BatchId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }
 
@@ -1508,6 +1518,48 @@ public class OutboxEventConfiguration : IEntityTypeConfiguration<OutboxEvent>
         builder.Property(e => e.Status).IsRequired().HasMaxLength(50);
     }
 }
+
+public class ProductBatchConfiguration : IEntityTypeConfiguration<ProductBatch>
+{
+    public void Configure(EntityTypeBuilder<ProductBatch> builder)
+    {
+        builder.HasKey(b => b.Id);
+        builder.HasIndex(b => b.ProductId);
+        builder.HasIndex(b => b.BatchCode);
+        builder.HasIndex(b => b.ReceivedDate);
+
+        builder.Property(b => b.BatchCode).IsRequired().HasMaxLength(100);
+        builder.Property(b => b.CostPerBaseUnit).HasPrecision(18, 2);
+        builder.Property(b => b.QuantityReceived).HasPrecision(18, 2);
+        builder.Property(b => b.QuantityRemaining).HasPrecision(18, 2);
+        builder.Property(b => b.ShelfLocation).HasMaxLength(150);
+        builder.Property(b => b.Notes).HasMaxLength(500);
+
+        builder.HasOne(b => b.Product)
+            .WithMany(p => p.Batches)
+            .HasForeignKey(b => b.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class ProductPackageConfiguration : IEntityTypeConfiguration<ProductPackage>
+{
+    public void Configure(EntityTypeBuilder<ProductPackage> builder)
+    {
+        builder.HasKey(p => p.Id);
+        builder.HasIndex(p => p.ProductId);
+        builder.Property(p => p.Name).IsRequired().HasMaxLength(100);
+        builder.Property(p => p.Multiplier).HasPrecision(18, 2);
+        builder.Property(p => p.SalePrice).HasPrecision(18, 2);
+        builder.Property(p => p.Barcode).HasMaxLength(100);
+
+        builder.HasOne(p => p.Product)
+            .WithMany(prod => prod.Packages)
+            .HasForeignKey(p => p.ProductId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
 
 
 

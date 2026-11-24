@@ -16,6 +16,13 @@ public class EmployeeDto
     public string? Notes { get; set; }
     public int? BranchId { get; set; }
     public DateTime InsertDate { get; set; }
+
+    public SalaryType SalaryType { get; set; } = SalaryType.Monthly;
+    public string SalaryTypeName => SalaryType == SalaryType.Daily ? "يومي" : "شهري";
+
+    public long? UserId { get; set; }
+    public string? UserName { get; set; }
+    public string? UserPersonName { get; set; }
 }
 
 public class EmployeeCreateDto
@@ -30,6 +37,9 @@ public class EmployeeCreateDto
     public string? NationalId { get; set; }
     public string? Notes { get; set; }
     public int? BranchId { get; set; }
+
+    public SalaryType SalaryType { get; set; } = SalaryType.Monthly;
+    public long? UserId { get; set; }
 }
 
 public class EmployeeUpdateDto
@@ -43,6 +53,9 @@ public class EmployeeUpdateDto
     public bool IsActive { get; set; }
     public string? NationalId { get; set; }
     public string? Notes { get; set; }
+
+    public SalaryType SalaryType { get; set; } = SalaryType.Monthly;
+    public long? UserId { get; set; }
 }
 
 public class AttendanceRecordDto
@@ -89,6 +102,10 @@ public class PayrollDto
     public string JobTitle { get; set; } = string.Empty;
     public int Month { get; set; }
     public int Year { get; set; }
+    public SalaryType SalaryType { get; set; } = SalaryType.Monthly;
+    public string SalaryTypeName => SalaryType == SalaryType.Daily ? "يومي" : "شهري";
+    public int DaysWorked { get; set; } = 0;
+    public decimal DailyRate { get; set; } = 0;
     public decimal BaseSalary { get; set; }
     public decimal BonusAmount { get; set; }
     public decimal CommissionAmount { get; set; }

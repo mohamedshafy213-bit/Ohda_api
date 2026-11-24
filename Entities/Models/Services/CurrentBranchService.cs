@@ -75,17 +75,17 @@ public class CurrentBranchService : ICurrentTenant, ICurrentBranch, ITenantServi
                     _logger?.LogInformation("[SUPERADMIN_BRANCH_OVERRIDE] SuperAdmin {UserId} overrode branch context to {BranchId}", _explicitUserId, overrideBranchId);
                     _explicitBranchId = overrideBranchId;
                 }
-                else
+                else if (_explicitBranchId.HasValue && overrideBranchId != _explicitBranchId.Value)
                 {
                     _logger?.LogWarning("[SECURITY_ALERT] Non-SuperAdmin user {UserId} attempted unauthorized X-Branch-Id override to {BranchId}", _explicitUserId, overrideBranchId);
                 }
             }
         }
 
-        // 5. Authenticated regular user without branch claim gets 0 (no access, never default to branch 1)
+        // 5. Authenticated regular user without branch claim gets 0 (no access). SuperAdmin defaults to Branch 1 (Main Branch)
         if (!_explicitBranchId.HasValue)
         {
-            _explicitBranchId = isSuperAdmin ? null : 0;
+            _explicitBranchId = isSuperAdmin ? 1 : 0;
         }
     }
 

@@ -269,6 +269,14 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
+            if (!string.IsNullOrWhiteSpace(registerDto.PhoneNumber))
+            {
+                var p = registerDto.PhoneNumber.Trim();
+                var checkDigits = p.StartsWith("+") ? p[1..] : p;
+                if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                    return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+            }
+
             var existingUser = await _repositoryWrapper.Users.GetUserForLoginAsync(registerDto.Username.Trim());
             if (existingUser != null)
             {
@@ -279,9 +287,9 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 });
             }
 
-            if (registerDto.Id > 0)
+            if (registerDto.Id.HasValue && registerDto.Id.Value > 0)
             {
-                var userExistsWithId = await _repositoryWrapper.Users.ExistsAsync(registerDto.Id);
+                var userExistsWithId = await _repositoryWrapper.Users.ExistsAsync(registerDto.Id.Value);
                 if (userExistsWithId)
                 {
                     return BadRequest(new SingleObjectResponseModel
@@ -327,7 +335,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 }
             }
 
-            long targetUserId = registerDto.Id;
+            long targetUserId = registerDto.Id ?? 0;
             if (targetUserId <= 0)
             {
                 targetUserId = await _repositoryWrapper.Users.GetNextUserIdAsync(targetBranchId);
@@ -337,7 +345,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 ? registerDto.UserGroupId.Value
                 : null;
 
-            string rawPassword = string.IsNullOrWhiteSpace(registerDto.Password) ? "P@ssw0rd" : registerDto.Password;
+            string rawPassword = string.IsNullOrWhiteSpace(registerDto.Password) ? "123456" : registerDto.Password;
             var tempUser = new User { Username = registerDto.Username, Id = targetUserId };
             string hashedPassword = PasswordHasherHelper.HashPassword(tempUser, rawPassword);
 
@@ -438,6 +446,14 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                     IsDone = false,
                     ReturnMessage = "لا تملك صلاحية تعديل بيانات مستخدمين تابعين لفروع أخرى"
                 });
+            }
+
+            if (!string.IsNullOrWhiteSpace(updateDto.PhoneNumber))
+            {
+                var p = updateDto.PhoneNumber.Trim();
+                var checkDigits = p.StartsWith("+") ? p[1..] : p;
+                if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                    return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
             }
 
             existingUser.Username = updateDto.Username.Trim();

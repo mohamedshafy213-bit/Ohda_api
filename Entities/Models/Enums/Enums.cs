@@ -23,10 +23,13 @@ public enum StockMovementType
 {
     PurchaseIn = 1,       // شراء / توريد جديد
     JobUsed = 2,          // استهلاك في أمر شغل / صيانة سيارة
+    SaleOut = 2,          // خروج مبيعات
     ManualAdjustment = 3, // تعديل رصيد يدوي / تسوية جرد
     Return = 4,           // مرتجع عام
     SupplierReturn = 5,   // مرتجع لمورد (صادر)
-    ClientReturn = 6      // مرتجع من عميل (وارد)
+    SupplierReturnOut = 5,
+    ClientReturn = 6,     // مرتجع من عميل (وارد)
+    CustomerReturnIn = 6
 }
 
 public enum TransactionType
@@ -201,6 +204,12 @@ public enum BookingSource
     Online = 3,     // رابط الحجز الإلكتروني
     WhatsApp = 4,   // واتساب
     Other = 5       // أخرى
+}
+
+public enum SalaryType
+{
+    Monthly = 1, // راتب شهري ثابت
+    Daily = 2    // يومية (حساب باليوم)
 }
 
 

@@ -28,7 +28,7 @@ public class EmployeeController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] bool onlyActive = false)
     {
-        var query = _context.Employees.Where(e => !e.IsDeleted);
+        var query = _context.Employees.Include(e => e.User).Where(e => !e.IsDeleted);
         if (onlyActive)
         {
             query = query.Where(e => e.IsActive);
@@ -49,6 +49,10 @@ public class EmployeeController : ControllerBase
                 NationalId = e.NationalId,
                 Notes = e.Notes,
                 BranchId = e.BranchId,
+                SalaryType = e.SalaryType,
+                UserId = e.UserId,
+                UserName = e.User != null ? e.User.Username : null,
+                UserPersonName = e.User != null ? e.User.PersonName : null,
                 InsertDate = e.InsertDate ?? DateTime.UtcNow
             })
             .ToListAsync();
@@ -64,7 +68,9 @@ public class EmployeeController : ControllerBase
     [HttpGet("{id}")]
     public async Task<IActionResult> GetById([FromRoute] int id)
     {
-        var emp = await _context.Employees.FirstOrDefaultAsync(e => e.Id == id && !e.IsDeleted);
+        var emp = await _context.Employees
+            .Include(e => e.User)
+            .FirstOrDefaultAsync(e => e.Id == id && !e.IsDeleted);
         if (emp == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود." });
 
@@ -85,6 +91,10 @@ public class EmployeeController : ControllerBase
                 NationalId = emp.NationalId,
                 Notes = emp.Notes,
                 BranchId = emp.BranchId,
+                SalaryType = emp.SalaryType,
+                UserId = emp.UserId,
+                UserName = emp.User?.Username,
+                UserPersonName = emp.User?.PersonName,
                 InsertDate = emp.InsertDate ?? DateTime.UtcNow
             }
         });
@@ -96,6 +106,21 @@ public class EmployeeController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Name))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم الموظف مطلوب." });
 
+        if (!string.IsNullOrWhiteSpace(dto.Phone))
+        {
+            var p = dto.Phone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.NationalId))
+        {
+            var nid = dto.NationalId.Trim();
+            if (nid.Length != 14 || !nid.All(char.IsDigit))
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الرقم القومي غير صالح. يجب أن يتكون من 14 رقماً بالضبط وبدون حروف أو رموز." });
+        }
+
         var emp = new Employee
         {
             Name = dto.Name.Trim(),
@@ -105,14 +130,21 @@ public class EmployeeController : ControllerBase
             BaseSalary = dto.BaseSalary,
             CommissionRate = dto.CommissionRate,
             IsActive = dto.IsActive,
-            NationalId = dto.NationalId,
-            Notes = dto.Notes,
-            BranchId = dto.BranchId ?? 1,
+            NationalId = dto.NationalId?.Trim(),
+            Notes = dto.Notes?.Trim(),
+            BranchId = dto.BranchId ?? GetCurrentBranchId(),
+            SalaryType = dto.SalaryType,
+            UserId = dto.UserId > 0 ? dto.UserId : null,
             InsertDate = DateTime.UtcNow
         };
 
         await _context.Employees.AddAsync(emp);
         await _context.SaveChangesAsync();
+
+        if (emp.UserId.HasValue)
+        {
+            await _context.Entry(emp).Reference(e => e.User).LoadAsync();
+        }
 
         return Ok(new SingleObjectResponseModel<EmployeeDto>
         {
@@ -131,6 +163,10 @@ public class EmployeeController : ControllerBase
                 NationalId = emp.NationalId,
                 Notes = emp.Notes,
                 BranchId = emp.BranchId,
+                SalaryType = emp.SalaryType,
+                UserId = emp.UserId,
+                UserName = emp.User?.Username,
+                UserPersonName = emp.User?.PersonName,
                 InsertDate = emp.InsertDate ?? DateTime.UtcNow
             }
         });
@@ -146,6 +182,21 @@ public class EmployeeController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Name))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم الموظف مطلوب." });
 
+        if (!string.IsNullOrWhiteSpace(dto.Phone))
+        {
+            var p = dto.Phone.Trim();
+            var checkDigits = p.StartsWith("+") ? p[1..] : p;
+            if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.NationalId))
+        {
+            var nid = dto.NationalId.Trim();
+            if (nid.Length != 14 || !nid.All(char.IsDigit))
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الرقم القومي غير صالح. يجب أن يتكون من 14 رقماً بالضبط وبدون حروف أو رموز." });
+        }
+
         emp.Name = dto.Name.Trim();
         emp.Phone = dto.Phone?.Trim();
         emp.JobTitle = dto.JobTitle.Trim();
@@ -153,8 +204,10 @@ public class EmployeeController : ControllerBase
         emp.BaseSalary = dto.BaseSalary;
         emp.CommissionRate = dto.CommissionRate;
         emp.IsActive = dto.IsActive;
-        emp.NationalId = dto.NationalId;
-        emp.Notes = dto.Notes;
+        emp.NationalId = dto.NationalId?.Trim();
+        emp.Notes = dto.Notes?.Trim();
+        emp.SalaryType = dto.SalaryType;
+        emp.UserId = dto.UserId > 0 ? dto.UserId : null;
         emp.LastUpdate = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
@@ -281,6 +334,9 @@ public class EmployeeController : ControllerBase
                 JobTitle = p.Employee!.JobTitle,
                 Month = p.Month,
                 Year = p.Year,
+                SalaryType = p.SalaryType,
+                DaysWorked = p.DaysWorked,
+                DailyRate = p.DailyRate,
                 BaseSalary = p.BaseSalary,
                 BonusAmount = p.BonusAmount,
                 CommissionAmount = p.CommissionAmount,
@@ -314,25 +370,51 @@ public class EmployeeController : ControllerBase
             .Where(p => p.Month == dto.Month && p.Year == dto.Year && !p.IsDeleted)
             .ToDictionaryAsync(p => p.EmployeeId);
 
+        var startDate = new DateTime(dto.Year, dto.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        var endDate = startDate.AddMonths(1);
+
         var createdCount = 0;
         foreach (var emp in employees)
         {
             if (!existingPayrolls.ContainsKey(emp.Id))
             {
-                var net = emp.BaseSalary;
+                decimal baseSalary;
+                int daysWorked = 0;
+                decimal dailyRate = 0;
+                string notes;
+
+                if (emp.SalaryType == SalaryType.Daily)
+                {
+                    dailyRate = emp.BaseSalary;
+                    daysWorked = await _context.EmployeeAttendances
+                        .CountAsync(a => a.EmployeeId == emp.Id && !a.IsDeleted &&
+                                         a.AttendanceDate >= startDate && a.AttendanceDate < endDate &&
+                                         (a.Status == AttendanceStatus.Present || a.Status == AttendanceStatus.Late));
+                    baseSalary = daysWorked * dailyRate;
+                    notes = $"أجر يومي: {daysWorked} يوم عمل × {dailyRate:N0} ج.م";
+                }
+                else
+                {
+                    baseSalary = emp.BaseSalary;
+                    notes = $"مسير راتب شهري {dto.Month}/{dto.Year}";
+                }
+
                 var payroll = new Payroll
                 {
                     EmployeeId = emp.Id,
                     Month = dto.Month,
                     Year = dto.Year,
-                    BaseSalary = emp.BaseSalary,
+                    SalaryType = emp.SalaryType,
+                    DaysWorked = daysWorked,
+                    DailyRate = dailyRate,
+                    BaseSalary = baseSalary,
                     BonusAmount = 0,
                     CommissionAmount = 0,
                     DeductionsAmount = 0,
                     AdvancesAmount = 0,
-                    NetSalary = net,
+                    NetSalary = baseSalary,
                     IsPaid = false,
-                    Notes = $"مسير راتب شهر {dto.Month}/{dto.Year}",
+                    Notes = notes,
                     InsertDate = DateTime.UtcNow
                 };
                 await _context.Payrolls.AddAsync(payroll);
@@ -395,8 +477,10 @@ public class EmployeeController : ControllerBase
         payroll.LastUpdate = DateTime.UtcNow;
 
         // 2. Automatically record this Salary as an Expense in the Expense table!
+        var branchId = payroll.BranchId > 0 ? payroll.BranchId : GetCurrentBranchId();
         var expense = new Expense
         {
+            BranchId = branchId,
             ExpenseType = ExpenseType.Salaries,
             Amount = payroll.NetSalary,
             ExpenseDate = payDate,
@@ -408,9 +492,59 @@ public class EmployeeController : ControllerBase
             InsertDate = DateTime.UtcNow
         };
         await _context.Expenses.AddAsync(expense);
+
+        // 3. Financial account deduction & transaction
+        if (payroll.NetSalary > 0)
+        {
+            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
+                ? FinancialAccountType.BankAccount
+                : (dto.PaymentMethod == PaymentMethod.InstaPay)
+                    ? FinancialAccountType.InstaPay
+                    : FinancialAccountType.CashBox;
+
+            var account = await _context.FinancialAccounts
+                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
+                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+
+            if (account != null)
+            {
+                var balBefore = account.CurrentBalance;
+                account.CurrentBalance -= payroll.NetSalary;
+
+                var finTx = new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = account.Id,
+                    TransactionType = FinancialTransactionType.Expense,
+                    Amount = payroll.NetSalary,
+                    BalanceBefore = balBefore,
+                    BalanceAfter = account.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = $"صرف راتب شهر {payroll.Month}/{payroll.Year} - {payroll.Employee?.Name}",
+                    Notes = $"طريقة الصرف: {dto.PaymentMethod}",
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.FinancialTransactions.AddAsync(finTx);
+            }
+
+            // 4. Update active cash drawer if paid from cash
+            if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+            {
+                var activeDrawer = await _context.DailyClosings
+                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+                if (activeDrawer != null)
+                {
+                    activeDrawer.TotalCashOut += payroll.NetSalary;
+                    activeDrawer.ExpectedCash -= payroll.NetSalary;
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
+            }
+        }
+
         await _context.SaveChangesAsync();
 
-        // 3. Link ExpenseId to Payroll
+        // 5. Link ExpenseId to Payroll
         payroll.ExpenseId = expense.Id;
         await _context.SaveChangesAsync();
 
@@ -419,5 +553,11 @@ public class EmployeeController : ControllerBase
             IsDone = true,
             ReturnMessage = $"تم صرف الراتب بمبلغ {payroll.NetSalary} ج.م وتسجيله تلقائياً كمصروف في حساب الرواتب"
         });
+    }
+
+    private int GetCurrentBranchId()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 }

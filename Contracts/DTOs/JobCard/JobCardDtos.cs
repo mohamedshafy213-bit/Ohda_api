@@ -6,6 +6,8 @@ public class JobCardDto
 {
     public int Id { get; set; }
     public string JobNumber { get; set; } = string.Empty;
+    public int BookingId { get; set; }
+    public string? BookingNumber { get; set; }
     public int? ClientId { get; set; }
     public int? VehicleId { get; set; }
     public string CustomerName { get; set; } = string.Empty;
@@ -47,6 +49,7 @@ public class JobCardDto
 
 public class JobCardCreateDto
 {
+    public int BookingId { get; set; }
     public int? ClientId { get; set; }
     public int? VehicleId { get; set; }
     public string CustomerName { get; set; } = string.Empty;

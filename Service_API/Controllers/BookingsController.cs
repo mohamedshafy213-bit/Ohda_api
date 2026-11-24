@@ -588,6 +588,7 @@ public class BookingsController : ControllerBase
         var jobCard = new JobCard
         {
             JobNumber = jobNumber,
+            BookingId = booking.Id,
             ClientId = validClientId,
             CustomerName = booking.Client?.Name ?? "عميل حجز",
             CustomerPhone = booking.Client?.Phone ?? "",
@@ -672,6 +673,244 @@ public class BookingsController : ControllerBase
                 JobId = jobCard.Id,
                 JobNumber = jobCard.JobNumber,
                 BookingId = booking.Id
+            }
+        });
+    }
+
+    [HttpPost("instant-walkin")]
+    public async Task<IActionResult> CreateInstantWalkIn([FromBody] InstantWalkInRequestDto dto)
+    {
+        var branchId = GetUserBranchId();
+        var userCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
+
+        if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان للحجز الفوري."
+            });
+        }
+
+        // 1. Bay selection or fallback
+        int bayId = dto.BayId ?? 0;
+        if (bayId <= 0)
+        {
+            var defaultBay = await _context.Bays
+                .FirstOrDefaultAsync(b => b.BranchId == branchId && !b.IsDeleted && b.IsActive)
+                ?? await _context.Bays.FirstOrDefaultAsync(b => b.BranchId == branchId && !b.IsDeleted);
+            if (defaultBay == null)
+            {
+                defaultBay = new Bay
+                {
+                    Name = "منطقة الصيانة الرئيسية (1)",
+                    BranchId = branchId,
+                    IsActive = true
+                };
+                await _context.Bays.AddAsync(defaultBay);
+                await _context.SaveChangesAsync();
+            }
+            bayId = defaultBay.Id;
+        }
+
+        // 2. Resolve or Create Client
+        int clientId = dto.ClientId ?? 0;
+        if (clientId <= 0)
+        {
+            var phone = dto.CustomerPhone?.Trim() ?? "";
+            Client? existingClient = null;
+            if (!string.IsNullOrWhiteSpace(phone))
+            {
+                existingClient = await _context.Clients
+                    .FirstOrDefaultAsync(c => c.BranchId == branchId && !c.IsDeleted && c.Phone == phone);
+            }
+            if (existingClient != null)
+            {
+                clientId = existingClient.Id;
+            }
+            else
+            {
+                var newClient = new Client
+                {
+                    Name = dto.CustomerName.Trim(),
+                    Phone = !string.IsNullOrWhiteSpace(phone) ? phone : "0000000000",
+                    Type = ClientType.Individual,
+                    BranchId = branchId,
+                    InsertDate = DateTime.UtcNow,
+                    InsertUserCode = userCode
+                };
+                await _context.Clients.AddAsync(newClient);
+                await _context.SaveChangesAsync();
+                clientId = newClient.Id;
+            }
+        }
+
+        // 3. Resolve or Create Vehicle
+        int? vehicleId = dto.VehicleId > 0 ? dto.VehicleId : null;
+        if (!vehicleId.HasValue && !string.IsNullOrWhiteSpace(dto.CarPlate))
+        {
+            var plate = dto.CarPlate.Trim().ToUpper();
+            var existingVehicle = await _context.Vehicles
+                .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted && v.PlateNumber == plate);
+            if (existingVehicle != null)
+            {
+                vehicleId = existingVehicle.Id;
+            }
+            else
+            {
+                var newVehicle = new Vehicle
+                {
+                    ClientId = clientId,
+                    PlateNumber = plate,
+                    Model = dto.CarModel?.Trim() ?? "",
+                    BranchId = branchId,
+                    InsertDate = DateTime.UtcNow,
+                    InsertUserCode = userCode
+                };
+                await _context.Vehicles.AddAsync(newVehicle);
+                await _context.SaveChangesAsync();
+                vehicleId = newVehicle.Id;
+            }
+        }
+
+        // 4. Generate Booking Number: BK-YYMM-XXXX
+        var bkPrefix = $"BK-{DateTime.UtcNow:yyMM}";
+        var existingBk = await _context.Bookings
+            .IgnoreQueryFilters()
+            .Where(b => b.BookingNumber.StartsWith(bkPrefix))
+            .Select(b => b.BookingNumber)
+            .ToListAsync();
+        int maxBkSeq = 0;
+        foreach (var bn in existingBk)
+        {
+            var parts = bn.Split('-');
+            if (parts.Length >= 3 && int.TryParse(parts[2], out int num) && num > maxBkSeq) maxBkSeq = num;
+        }
+        var bookingNumber = $"{bkPrefix}-{(maxBkSeq + 1):D4}";
+
+        // 5. Create Booking (WalkIn, InProgress)
+        var nowTime = DateTime.UtcNow.TimeOfDay;
+        var booking = new Booking
+        {
+            BookingNumber = bookingNumber,
+            BranchId = branchId,
+            ClientId = clientId,
+            VehicleId = vehicleId,
+            BayId = bayId,
+            TechnicianEmployeeId = dto.TechnicianId > 0 ? dto.TechnicianId.Value : null,
+            BookingDate = DateTime.UtcNow.Date,
+            StartTime = nowTime,
+            EndTime = nowTime.Add(TimeSpan.FromMinutes(60)),
+            DurationMinutes = 60,
+            Source = BookingSource.WalkIn,
+            Status = BookingStatus.InProgress,
+            Notes = dto.Notes,
+            InsertDate = DateTime.UtcNow,
+            InsertUserCode = userCode
+        };
+
+        await _context.Bookings.AddAsync(booking);
+        await _context.SaveChangesAsync();
+
+        // 4. Add Services to Booking if any
+        decimal totalServices = 0;
+        if (dto.ServiceIds != null && dto.ServiceIds.Any())
+        {
+            var servicesDb = await _context.WorkshopServices
+                .Where(s => dto.ServiceIds.Contains(s.Id) && !s.IsDeleted)
+                .ToListAsync();
+
+            var bServices = servicesDb.Select(s => new BookingService
+            {
+                BookingId = booking.Id,
+                WorkshopServiceId = s.Id,
+                Price = s.Price,
+                InsertDate = DateTime.UtcNow
+            }).ToList();
+
+            await _context.BookingServices.AddRangeAsync(bServices);
+            totalServices = bServices.Sum(s => s.Price);
+            await _context.SaveChangesAsync();
+        }
+
+        // 5. Generate JobCard Number: JOB-YYMM-XXXX
+        var jobPrefix = $"JOB-{DateTime.UtcNow:yyMM}";
+        var existingJobs = await _context.JobCards
+            .IgnoreQueryFilters()
+            .Where(j => j.JobNumber.StartsWith(jobPrefix))
+            .Select(j => j.JobNumber)
+            .ToListAsync();
+        int maxJobSeq = 0;
+        foreach (var jn in existingJobs)
+        {
+            var parts = jn.Split('-');
+            if (parts.Length >= 3 && int.TryParse(parts[2], out int num) && num > maxJobSeq) maxJobSeq = num;
+        }
+        var jobNumber = $"{jobPrefix}-{(maxJobSeq + 1):D4}";
+
+        var jobCard = new JobCard
+        {
+            JobNumber = jobNumber,
+            BookingId = booking.Id,
+            ClientId = booking.ClientId,
+            VehicleId = booking.VehicleId,
+            CustomerName = dto.CustomerName.Trim(),
+            CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
+            CarPlate = dto.CarPlate.Trim(),
+            CarModel = dto.CarModel?.Trim() ?? "",
+            Status = JobCardStatus.Open,
+            BranchId = branchId,
+            SubTotal = totalServices,
+            Discount = 0,
+            Tax = 0,
+            TotalAmount = totalServices,
+            PaidAmount = 0,
+            RemainingBalance = totalServices,
+            Notes = dto.Notes,
+            InsertDate = DateTime.UtcNow,
+            InsertUserCode = userCode,
+            UserName = userCode
+        };
+
+        await _context.JobCards.AddAsync(jobCard);
+        await _context.SaveChangesAsync();
+
+        // Copy services to job
+        if (dto.ServiceIds != null && dto.ServiceIds.Any())
+        {
+            var servicesDb = await _context.WorkshopServices
+                .Where(s => dto.ServiceIds.Contains(s.Id) && !s.IsDeleted)
+                .ToListAsync();
+
+            var jobServices = servicesDb.Select(s => new JobCardService
+            {
+                JobCardId = jobCard.Id,
+                WorkshopServiceId = s.Id,
+                ServiceName = s.Name,
+                Category = "صيانة",
+                Price = s.Price,
+                BranchId = branchId,
+                InsertDate = DateTime.UtcNow,
+                InsertUserCode = userCode
+            }).ToList();
+
+            await _context.JobCardServices.AddRangeAsync(jobServices);
+            await _context.SaveChangesAsync();
+        }
+
+        booking.ConvertedJobCardId = jobCard.Id;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تسجيل الحضور وبدء أمر الشغل رقم {jobCard.JobNumber} بنجاح",
+            SingleObject = new
+            {
+                JobId = jobCard.Id,
+                JobNumber = jobCard.JobNumber,
+                BookingId = booking.Id,
+                BookingNumber = booking.BookingNumber
             }
         });
     }

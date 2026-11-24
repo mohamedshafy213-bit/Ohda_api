@@ -28,7 +28,9 @@ public class Program
                 {
                     options.JsonSerializerOptions.NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString;
                     options.JsonSerializerOptions.Converters.Add(new NullableIntConverter());
+                    options.JsonSerializerOptions.Converters.Add(new IntConverter());
                     options.JsonSerializerOptions.Converters.Add(new NullableDecimalConverter());
+                    options.JsonSerializerOptions.Converters.Add(new DecimalConverter());
                     options.JsonSerializerOptions.Converters.Add(new NullableLongConverter());
                     options.JsonSerializerOptions.Converters.Add(new LongConverter());
                 });
@@ -55,18 +57,40 @@ public class Program
             var app = builder.Build();
 
             // Output connection string info for debugging
-            var connStr = app.Configuration.GetConnectionString("SqlServerConnection");
-            Console.WriteLine($"[Config] Provider: {app.Configuration["DatabaseProvider"] ?? "SqlServer"}");
-            Console.WriteLine($"[Config] SQL Connection: {connStr}");
+            var provider = app.Configuration["DatabaseProvider"] ?? "SqlServer";
+            var activeConnKey = provider switch
+            {
+                "Postgres" => "PostgresConnection",
+                "Oracle" => "OracleConnection",
+                _ => "SqlServerConnection"
+            };
+            var connStr = app.Configuration.GetConnectionString(activeConnKey);
+            Console.WriteLine($"[Config] Provider: {provider}");
+            Console.WriteLine($"[Config] Active Connection: {connStr}");
 
             // Apply EF Core migrations and initial seeding
-            Console.WriteLine("[Database] Initializing database & running migrations...");
+            Console.WriteLine("[Database] Initializing database & running schema synchronizer...");
             using (var scope = app.Services.CreateScope())
             {
                 var dbContext = scope.ServiceProvider.GetRequiredService<RepositoryContext>();
+                
+                // Step 1: Ensure all physical tables and columns exist in database
                 try
                 {
-                    dbContext.Database.SetCommandTimeout(30);
+                    dbContext.Database.SetCommandTimeout(60);
+                    await DatabaseSchemaSynchronizer.EnsureSchemaAsync(dbContext);
+                }
+                catch (Exception ex)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine($"[Database Schema Warning]: {ex.Message}");
+                    Console.ResetColor();
+                }
+
+                // Step 2: Apply EF Migrations
+                try
+                {
+                    dbContext.Database.SetCommandTimeout(60);
                     await dbContext.Database.MigrateAsync();
                     Console.WriteLine("[Database] EF Migrations applied successfully.");
                 }
@@ -77,9 +101,10 @@ public class Program
                     Console.ResetColor();
                 }
 
+                // Step 3: Run data seeders
                 try
                 {
-                    await DatabaseSeeder.SeedAsync(dbContext);
+                    await DatabaseSeeder.SeedAsync(dbContext, app.Configuration);
                     Console.WriteLine("[Database] Initial data seeding completed.");
                 }
                 catch (Exception ex)
@@ -102,6 +127,7 @@ public class Program
             app.UseResponseCompression();
 
             app.UseCors();
+            app.UseStaticFiles();
             app.UseAuthentication();
             app.UseAuthorization();
 

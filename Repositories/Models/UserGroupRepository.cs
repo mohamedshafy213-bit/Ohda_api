@@ -40,9 +40,15 @@ public class UserGroupRepository
             // SuperAdmin filtering by a specific branch
             query = query.Where(g => g.BranchId == branchId.Value);
         }
+        else
+        {
+            // SuperAdmin overview across all branches: only show Admin / Manager groups (e.g. مدير الفرع / Admin / Manager)
+            query = query.Where(g => g.Name.Contains("مدير") || g.Name.Contains("Admin") || g.Name.Contains("Manager"));
+        }
 
         return await query
-            .OrderBy(g => g.Id)
+            .OrderBy(g => g.BranchId)
+            .ThenBy(g => g.Id)
             .Select(g => new UserGroupDto
             {
                 Id = g.Id,

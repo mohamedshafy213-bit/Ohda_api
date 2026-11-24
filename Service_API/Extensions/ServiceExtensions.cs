@@ -107,8 +107,12 @@ public static class ServiceExtensions
                 AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
                 services.AddDbContext<RepositoryContext, PostgresContext>((serviceProvider, options) =>
                 {
-                    options.UseNpgsql(Configuration.GetConnectionString("PostgresConnection"), b => b.MigrationsAssembly("Entities"))
-                           .UseSnakeCaseNamingConvention();
+                    options.UseNpgsql(Configuration.GetConnectionString("PostgresConnection"), b => 
+                    {
+                        b.MigrationsAssembly("Entities");
+                        b.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
+                    })
+                    .UseSnakeCaseNamingConvention();
                 });
                 break;
             case "SqlServer":
@@ -122,6 +126,7 @@ public static class ServiceExtensions
                     {
                         b.MigrationsAssembly("Entities");
                         b.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(3), errorNumbersToAdd: null);
+                        b.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
                     });
                 });
                 break;
@@ -136,6 +141,7 @@ public static class ServiceExtensions
         services.AddScoped<ITenantService>(sp => sp.GetRequiredService<CurrentBranchService>());
         services.AddScoped<IRepositoryWrapper, RepositoryWrapper>();
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
+        services.AddScoped<Contracts.Interfaces.Services.IInventoryAllocationService, Service_API.Services.InventoryAllocationService>();
 
         // Background worker channel & hosted service
         services.AddSingleton<Service_API.Services.IBackgroundTaskQueue, Service_API.Services.BackgroundTaskQueue>();

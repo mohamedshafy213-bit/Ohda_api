@@ -60,6 +60,8 @@ public class RepositoryContext : DbContext
     public virtual DbSet<ClientPayment> ClientPayments { get; set; } = null!;
     public virtual DbSet<ProductReturn> ProductReturns { get; set; } = null!;
     public virtual DbSet<ProductReturnItem> ProductReturnItems { get; set; } = null!;
+    public virtual DbSet<ProductBatch> ProductBatches { get; set; } = null!;
+    public virtual DbSet<ProductPackage> ProductPackages { get; set; } = null!;
     public virtual DbSet<LookupType> LookupTypes { get; set; } = null!;
     public virtual DbSet<LookupValue> LookupValues { get; set; } = null!;
     public virtual DbSet<Vehicle> Vehicles { get; set; } = null!;
@@ -75,6 +77,8 @@ public class RepositoryContext : DbContext
     public virtual DbSet<Booking> Bookings { get; set; } = null!;
     public virtual DbSet<BookingService> BookingServices { get; set; } = null!;
     public virtual DbSet<OutboxEvent> OutboxEvents { get; set; } = null!;
+    public virtual DbSet<PosInvoice> PosInvoices { get; set; } = null!;
+    public virtual DbSet<PosInvoiceItem> PosInvoiceItems { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;
@@ -84,9 +88,9 @@ public class RepositoryContext : DbContext
 
     public bool IsDesignOrSeeding { get; set; }
 
-    public int? CurrentBranchId => _currentTenant?.BranchId;
+    public int? CurrentBranchId => _currentTenant?.BranchId ?? (HasSupportAccess ? 1 : (int?)null);
 
-    public int BranchFilterId => CurrentBranchId ?? 0;
+    public int BranchFilterId => CurrentBranchId ?? (HasSupportAccess ? 1 : 0);
 
     public bool HasSupportAccess => _currentTenant?.IsSuperAdmin ?? false;
 

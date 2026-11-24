@@ -94,3 +94,26 @@ public class CrmSummaryKpisDto
     public int DueRemindersCount { get; set; }
     public int OpenFollowUpsCount { get; set; }
 }
+
+public class StockByCategoryReportDto
+{
+    public int TotalProducts { get; set; }
+    public decimal TotalQuantity { get; set; }
+    public decimal TotalCostValue { get; set; }
+    public decimal TotalSellingValue { get; set; }
+    public decimal GrossMarginPercentage => TotalSellingValue > 0 
+        ? Math.Round(((TotalSellingValue - TotalCostValue) / TotalSellingValue) * 100, 1) 
+        : 0;
+
+    public List<StockByCategoryItemDto> Items { get; set; } = new();
+}
+
+public class StockByCategoryItemDto
+{
+    public int CategoryId { get; set; }
+    public string CategoryName { get; set; } = string.Empty;
+    public int ProductsCount { get; set; }
+    public decimal TotalQuantity { get; set; }
+    public decimal TotalCostValue { get; set; }
+    public decimal TotalSellingValue { get; set; }
+}
