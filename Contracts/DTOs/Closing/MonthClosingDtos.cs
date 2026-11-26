@@ -25,8 +25,10 @@ public class MonthClosingSummaryDto
     public decimal TotalSupplierPayables { get; set; }
 
     public decimal TotalExpenses { get; set; }
+    public decimal TotalDamageLoss { get; set; }
+    public decimal ExpiryLoss { get; set; }
     public decimal NetProfit { get; set; }
-    public decimal NetResult => TotalCollected - TotalExpenses - TotalPurchases;
+    public decimal NetResult => TotalCollected - TotalExpenses - TotalDamageLoss - TotalPurchases;
 
     public decimal EstimatedPartsCost { get; set; }
     public decimal EstimatedGrossProfit { get; set; }

@@ -30,6 +30,8 @@ public class ProductDto : BaseDto
     public bool IsMeasurable { get; set; } = false;
     public bool TrackSerialNumbers { get; set; } = false;
     public bool HasExpiryDate { get; set; } = false;
+    public int? ExpiryAlertDays { get; set; }
+    public int MissingSerialsCount { get; set; } = 0;
     public string? DefaultShelfLocation { get; set; }
     public List<ProductPackageDto> Packages { get; set; } = new();
     public List<ProductBatchDto> Batches { get; set; } = new();
@@ -61,6 +63,8 @@ public class ProductCreateDto : BaseCreateDto
     public bool IsMeasurable { get; set; } = false;
     public bool TrackSerialNumbers { get; set; } = false;
     public bool HasExpiryDate { get; set; } = false;
+    public int? ExpiryAlertDays { get; set; }
+    public int MissingSerialsCount { get; set; } = 0;
     public string? DefaultShelfLocation { get; set; }
     public List<ProductPackageCreateDto>? Packages { get; set; }
 }
@@ -90,6 +94,8 @@ public class ProductUpdateDto : BaseUpdateDto
     public bool IsMeasurable { get; set; } = false;
     public bool TrackSerialNumbers { get; set; } = false;
     public bool HasExpiryDate { get; set; } = false;
+    public int? ExpiryAlertDays { get; set; }
+    public int MissingSerialsCount { get; set; } = 0;
     public string? DefaultShelfLocation { get; set; }
 }
 
@@ -112,9 +118,10 @@ public class StockMovementDto
     public string MovementTypeName => MovementType switch
     {
         StockMovementType.PurchaseIn => "شراء وتوريد",
-        StockMovementType.JobUsed => "استهلاك صيانة",
-        StockMovementType.ManualAdjustment => "تعديل جرد يدوي",
-        StockMovementType.Return => "مرتجع",
+        StockMovementType.SaleOut => "صرف مبيعات",
+        StockMovementType.SupplierReturnOut => "مرتجع لمورد",
+        StockMovementType.CustomerReturnIn => "مرتجع من عميل",
+        StockMovementType.DamageOut => "تالف / هالك",
         _ => MovementType.ToString()
     };
     public decimal Quantity { get; set; }
@@ -132,8 +139,8 @@ public class StockMovementDto
 public class StockMovementCreateDto
 {
     public int ProductId { get; set; }
-    public StockMovementType MovementType { get; set; } = StockMovementType.ManualAdjustment;
-    public decimal Quantity { get; set; } // Positive for in, negative or positive handled
+    public StockMovementType MovementType { get; set; } = StockMovementType.PurchaseIn;
+    public decimal Quantity { get; set; }
     public decimal? CostPrice { get; set; }
     public decimal? SellingPrice { get; set; }
     public string? Reference { get; set; }

@@ -31,6 +31,7 @@ public class OutboxService : IOutboxService
             var evt = new OutboxEvent
             {
                 EventType = eventType,
+                Payload = json,
                 PayloadJson = json,
                 Status = "Pending",
                 BranchId = branchId > 0 ? branchId : 1,

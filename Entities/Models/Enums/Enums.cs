@@ -21,15 +21,11 @@ public enum InventoryType
 
 public enum StockMovementType
 {
-    PurchaseIn = 1,       // شراء / توريد جديد
-    JobUsed = 2,          // استهلاك في أمر شغل / صيانة سيارة
-    SaleOut = 2,          // خروج مبيعات
-    ManualAdjustment = 3, // تعديل رصيد يدوي / تسوية جرد
-    Return = 4,           // مرتجع عام
-    SupplierReturn = 5,   // مرتجع لمورد (صادر)
-    SupplierReturnOut = 5,
-    ClientReturn = 6,     // مرتجع من عميل (وارد)
-    CustomerReturnIn = 6
+    PurchaseIn = 1,        // شراء وتوريد بضاعة
+    SaleOut = 2,           // صرف مبيعات (أمر شغل أو نقطة بيع)
+    SupplierReturnOut = 5, // مرتجع لمورد (صادر)
+    CustomerReturnIn = 6,  // مرتجع من عميل (وارد)
+    DamageOut = 7          // تكهين / تالف (صادر)
 }
 
 public enum TransactionType
@@ -75,7 +71,8 @@ public enum ProductItemStatus
     InStock = 1,
     Exited = 2,
     Damaged = 3,
-    InMaintenance = 4
+    InMaintenance = 4,
+    ReturnedToSupplier = 5
 }
 
 public enum JobCardStatus
@@ -148,6 +145,30 @@ public enum RefundMethod
 {
     AccountBalance = 1, // تسوية رصيد بالحساب
     CashRefund = 2      // استرداد نقدي من الخزينة
+}
+
+public enum DamageReason
+{
+    Expired = 1,              // منتهي الصلاحية
+    BrokenInStorage = 2,      // كسر أو تلف أثناء التخزين
+    BrokenInHandling = 3,     // كسر أثناء النقل أو التداول
+    DefectiveFromSupplier = 4,// عيب صناعة من المورد
+    DefectiveAfterSale = 5,   // تالف بعد البيع / مرتجع هالك
+    LostOrMissing = 6,        // فاقد أو مفقود (يتطلب موافقة مدير)
+    Other = 7                 // أسباب أخرى
+}
+
+public enum DamageDocumentStatus
+{
+    Draft = 1,      // مسودة
+    Posted = 2,     // معتمد ومرحل
+    Cancelled = 3   // ملغي (تم عكس القيد)
+}
+
+public enum ReturnLineType
+{
+    Product = 1,    // صنف / قطعة غيار
+    Service = 2     // خدمة / مصنعية
 }
 
 public enum CashDrawerStatus

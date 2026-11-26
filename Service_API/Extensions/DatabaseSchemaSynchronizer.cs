@@ -73,7 +73,10 @@ public static class DatabaseSchemaSynchronizer
                     ALTER TABLE lookup_values ALTER COLUMN label DROP NOT NULL;
                     ALTER TABLE lookup_values ALTER COLUMN label SET DEFAULT '';
                 END IF;
-            END $$;", "Ensure lookup nullability constraints");
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'product_return_items' AND column_name = 'product_id') THEN
+                    ALTER TABLE product_return_items ALTER COLUMN product_id DROP NOT NULL;
+                END IF;
+            END $$;", "Ensure lookup and return nullability constraints");
 
         // 2. Ensure all tables exist (one by one)
         var tables = new Dictionary<string, string>
@@ -925,6 +928,60 @@ public static class DatabaseSchemaSynchronizer
                     is_deleted boolean DEFAULT false,
                     delete_user_code text,
                     delete_date timestamp without time zone
+                );",
+
+            ["damage_documents"] = @"
+                CREATE TABLE IF NOT EXISTS damage_documents (
+                    id serial PRIMARY KEY,
+                    branch_id integer,
+                    document_number varchar(100) NOT NULL DEFAULT '',
+                    damage_date timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    product_id integer NOT NULL,
+                    batch_id integer NOT NULL,
+                    quantity numeric(18,2) NOT NULL DEFAULT 0,
+                    unit_cost numeric(18,2) NOT NULL DEFAULT 0,
+                    total_cost_value numeric(18,2) NOT NULL DEFAULT 0,
+                    reason integer NOT NULL DEFAULT 2,
+                    notes text,
+                    attachment_url text,
+                    serial_numbers_json text,
+                    status integer NOT NULL DEFAULT 2,
+                    requires_approval boolean NOT NULL DEFAULT false,
+                    is_approved boolean NOT NULL DEFAULT true,
+                    approved_by_user_name varchar(100),
+                    approved_at timestamp without time zone,
+                    is_auto_write_off boolean NOT NULL DEFAULT false,
+                    created_by_user_name varchar(100),
+                    cancelled_by_user_name varchar(100),
+                    cancelled_at timestamp without time zone,
+                    cancellation_reason text,
+                    insert_user_code text,
+                    insert_date timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+                    update_user_code text,
+                    last_update timestamp without time zone,
+                    is_deleted boolean DEFAULT false,
+                    delete_user_code text,
+                    delete_date timestamp without time zone
+                );",
+
+            ["fixed_expense_templates"] = @"
+                CREATE TABLE IF NOT EXISTS fixed_expense_templates (
+                    id serial PRIMARY KEY,
+                    branch_id integer,
+                    name varchar(150) NOT NULL DEFAULT '',
+                    expense_type integer NOT NULL DEFAULT 8,
+                    default_amount numeric(18,2) NOT NULL DEFAULT 0,
+                    default_payment_method integer NOT NULL DEFAULT 1,
+                    payee_name varchar(150),
+                    notes text,
+                    is_active boolean NOT NULL DEFAULT true,
+                    insert_user_code text,
+                    insert_date timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+                    update_user_code text,
+                    last_update timestamp without time zone,
+                    is_deleted boolean DEFAULT false,
+                    delete_user_code text,
+                    delete_date timestamp without time zone
                 );"
         };
 
@@ -1004,6 +1061,7 @@ public static class DatabaseSchemaSynchronizer
             "ALTER TABLE IF EXISTS clients ADD COLUMN IF NOT EXISTS preferred_contact_method varchar(50) DEFAULT 'phone';",
             "ALTER TABLE IF EXISTS clients ADD COLUMN IF NOT EXISTS accepts_messages boolean DEFAULT true;",
             "ALTER TABLE IF EXISTS clients ADD COLUMN IF NOT EXISTS current_balance numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS clients ADD COLUMN IF NOT EXISTS opening_balance numeric(18,2) DEFAULT 0;",
 
             // vehicles
             "ALTER TABLE IF EXISTS vehicles ADD COLUMN IF NOT EXISTS plate_number varchar(50);",
@@ -1042,6 +1100,11 @@ public static class DatabaseSchemaSynchronizer
             "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS status integer DEFAULT 1;",
             "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS source integer DEFAULT 1;",
             "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS notes text;",
+            "ALTER TABLE IF EXISTS bookings ALTER COLUMN vehicle_id DROP NOT NULL;",
+            "ALTER TABLE IF EXISTS bookings ALTER COLUMN start_time DROP NOT NULL;",
+            "ALTER TABLE IF EXISTS bookings ALTER COLUMN end_time DROP NOT NULL;",
+            "ALTER TABLE IF EXISTS bookings ALTER COLUMN booking_number TYPE varchar(100);",
+            "ALTER TABLE IF EXISTS vehicles ALTER COLUMN client_id DROP NOT NULL;",
 
             // outbox_events
             "ALTER TABLE IF EXISTS outbox_events ADD COLUMN IF NOT EXISTS payload_json text;",
@@ -1070,6 +1133,25 @@ public static class DatabaseSchemaSynchronizer
             "ALTER TABLE IF EXISTS holiday_dates ADD COLUMN IF NOT EXISTS name varchar(200) DEFAULT '';",
             "ALTER TABLE IF EXISTS holiday_dates ADD COLUMN IF NOT EXISTS is_recurring boolean DEFAULT false;",
             "ALTER TABLE IF EXISTS holiday_dates ADD COLUMN IF NOT EXISTS notes varchar(500);",
+
+            // daily_closings multi-channel columns
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS opening_cash numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS opening_visa numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS opening_instapay numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_visa_in numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_visa_out numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS expected_visa numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS actual_visa numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS difference_visa numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_instapay_in numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_instapay_out numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS expected_instapay numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS actual_instapay numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS difference_instapay numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_day_income numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_day_outflow numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS total_day_net numeric(18,2) DEFAULT 0;",
+            "ALTER TABLE IF EXISTS daily_closings ADD COLUMN IF NOT EXISTS report_json text;",
 
             // follow_up_tasks
             "ALTER TABLE IF EXISTS follow_up_tasks ADD COLUMN IF NOT EXISTS client_id integer;",
@@ -1238,7 +1320,7 @@ public static class DatabaseSchemaSynchronizer
                 END IF;
             END $$;", "Backfill legacy columns");
 
-        // Clean legacy / compass pages safely
+            // Clean legacy / compass pages + retired todays-board page safely
         await ExecuteSqlSafeAsync(context, @"
             UPDATE pages 
             SET is_deleted = true 
@@ -1251,8 +1333,31 @@ public static class DatabaseSchemaSynchronizer
                OR path ILIKE '%acceptance%' 
                OR path ILIKE '%untracked%' 
                OR path ILIKE '%package%' 
-               OR path ILIKE '%orders%';
-        ", "Clean legacy pages");
+               OR path ILIKE '%orders%'
+               OR path ILIKE '%todays-board%';
+            ALTER TABLE IF EXISTS vehicles ALTER COLUMN brand DROP NOT NULL;
+            ALTER TABLE IF EXISTS vehicles ALTER COLUMN model DROP NOT NULL;
+            ALTER TABLE IF EXISTS vehicles ALTER COLUMN color DROP NOT NULL;
+            ALTER TABLE IF EXISTS vehicles ALTER COLUMN fuel_type DROP NOT NULL;
+            UPDATE vehicles SET brand = COALESCE(NULLIF(brand, ''), 'غير محدد') WHERE brand IS NULL;
+            ALTER TABLE IF EXISTS client_tags ALTER COLUMN tag_name DROP NOT NULL;
+            ALTER TABLE IF EXISTS client_tags ALTER COLUMN tag_name SET DEFAULT '';
+            UPDATE client_tags SET tag_name = '' WHERE tag_name IS NULL;
+            ALTER TABLE IF EXISTS outbox_events ALTER COLUMN payload DROP NOT NULL;
+            ALTER TABLE IF EXISTS outbox_events ALTER COLUMN payload SET DEFAULT '';
+            UPDATE outbox_events SET payload = COALESCE(payload_json, '') WHERE payload IS NULL;
+
+            -- Reconcile client balances so paid jobcards result in clean zero balance
+            UPDATE clients c
+            SET current_balance = COALESCE(c.opening_balance, 0) + COALESCE((
+                SELECT SUM(j.remaining_balance) FROM job_cards j WHERE j.client_id = c.id AND NOT j.is_deleted
+            ), 0) + COALESCE((
+                SELECT SUM(p.net_amount - p.paid_amount) FROM pos_invoices p WHERE p.client_id = c.id AND NOT p.is_deleted AND p.net_amount > p.paid_amount
+            ), 0) - COALESCE((
+                SELECT SUM(cp.amount) FROM client_payments cp WHERE cp.client_id = c.id AND NOT cp.is_deleted AND (cp.job_card_id IS NULL OR cp.job_card_id = 0)
+            ), 0)
+            WHERE c.is_deleted = false AND (c.current_balance < 0 OR c.current_balance IS NULL);
+        ", "Clean legacy pages & normalize vehicles columns & reconcile client balances");
 
         // 4. Reset sequences for all tables
         await SyncPostgresSequencesAsync(context);
@@ -1335,6 +1440,19 @@ public static class DatabaseSchemaSynchronizer
 
                 var schema = entityType.GetSchema();
                 var storeObject = Microsoft.EntityFrameworkCore.Metadata.StoreObjectIdentifier.Table(tableName, schema);
+                var pkCol = entityType.FindPrimaryKey()?.Properties.FirstOrDefault()?.GetColumnName(storeObject);
+
+                if (string.Equals(pkCol, "id", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (context.Database.IsNpgsql())
+                    {
+                        await ExecuteSqlSafeAsync(context, $"CREATE TABLE IF NOT EXISTS \"{tableName}\" (\"id\" serial PRIMARY KEY);", $"Ensure table {tableName}");
+                    }
+                    else if (context.Database.IsSqlServer())
+                    {
+                        await ExecuteSqlSafeAsync(context, $"IF OBJECT_ID('{tableName}', 'U') IS NULL CREATE TABLE [{tableName}] ([id] int IDENTITY(1,1) PRIMARY KEY);", $"Ensure table {tableName}");
+                    }
+                }
 
                 foreach (var property in entityType.GetProperties())
                 {
@@ -1342,37 +1460,124 @@ public static class DatabaseSchemaSynchronizer
                     if (string.IsNullOrEmpty(columnName) || columnName.Equals("id", StringComparison.OrdinalIgnoreCase))
                         continue;
 
+                    bool isNullableClr = !property.ClrType.IsValueType || Nullable.GetUnderlyingType(property.ClrType) != null;
                     var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
 
                     if (context.Database.IsNpgsql())
                     {
                         string sqlType = "text";
-                        if (clrType == typeof(int)) sqlType = "integer";
-                        else if (clrType == typeof(long)) sqlType = "bigint";
-                        else if (clrType == typeof(decimal)) sqlType = "numeric(18,2)";
-                        else if (clrType == typeof(double) || clrType == typeof(float)) sqlType = "double precision";
-                        else if (clrType == typeof(bool)) sqlType = "boolean DEFAULT false";
-                        else if (clrType == typeof(DateTime)) sqlType = "timestamp without time zone";
-                        else if (clrType == typeof(TimeSpan)) sqlType = "interval";
-                        else if (clrType.IsEnum) sqlType = "integer DEFAULT 0";
+                        string? pgDefault = isNullableClr ? null : "''";
+                        if (clrType == typeof(int)) { sqlType = "integer"; pgDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(long)) { sqlType = "bigint"; pgDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(decimal)) { sqlType = "numeric(18,2)"; pgDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(double) || clrType == typeof(float)) { sqlType = "double precision"; pgDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(bool)) { sqlType = "boolean"; pgDefault = isNullableClr ? null : "false"; }
+                        else if (clrType == typeof(DateTime)) { sqlType = "timestamp without time zone"; pgDefault = isNullableClr ? null : "CURRENT_TIMESTAMP"; }
+                        else if (clrType == typeof(TimeSpan)) { sqlType = "interval"; pgDefault = isNullableClr ? null : "'00:00:00'::interval"; }
+                        else if (clrType.IsEnum) { sqlType = "integer"; pgDefault = isNullableClr ? null : "0"; }
 
-                        var sql = $"ALTER TABLE IF EXISTS \"{tableName}\" ADD COLUMN IF NOT EXISTS \"{columnName}\" {sqlType};";
+                        string defaultClause = pgDefault != null ? $" DEFAULT {pgDefault}" : "";
+                        var sql = $"ALTER TABLE IF EXISTS \"{tableName}\" ADD COLUMN IF NOT EXISTS \"{columnName}\" {sqlType}{defaultClause};";
                         await ExecuteSqlSafeAsync(context, sql, $"{tableName}.{columnName}");
                     }
                     else if (context.Database.IsSqlServer())
                     {
                         string sqlType = "nvarchar(max)";
-                        if (clrType == typeof(int)) sqlType = "int";
-                        else if (clrType == typeof(long)) sqlType = "bigint";
-                        else if (clrType == typeof(decimal)) sqlType = "decimal(18,2)";
-                        else if (clrType == typeof(double) || clrType == typeof(float)) sqlType = "float";
-                        else if (clrType == typeof(bool)) sqlType = "bit DEFAULT 0";
-                        else if (clrType == typeof(DateTime)) sqlType = "datetime2";
-                        else if (clrType == typeof(TimeSpan)) sqlType = "time";
-                        else if (clrType.IsEnum) sqlType = "int DEFAULT 0";
+                        string? ssDefault = isNullableClr ? null : "''";
+                        if (clrType == typeof(int)) { sqlType = "int"; ssDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(long)) { sqlType = "bigint"; ssDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(decimal)) { sqlType = "decimal(18,2)"; ssDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(double) || clrType == typeof(float)) { sqlType = "float"; ssDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(bool)) { sqlType = "bit"; ssDefault = isNullableClr ? null : "0"; }
+                        else if (clrType == typeof(DateTime)) { sqlType = "datetime2"; ssDefault = isNullableClr ? null : "GETUTCDATE()"; }
+                        else if (clrType == typeof(TimeSpan)) { sqlType = "time"; ssDefault = isNullableClr ? null : "'00:00:00'"; }
+                        else if (clrType.IsEnum) { sqlType = "int"; ssDefault = isNullableClr ? null : "0"; }
 
-                        var sql = $"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('{tableName}') AND name = '{columnName}') ALTER TABLE [{tableName}] ADD [{columnName}] {sqlType} NULL;";
+                        string defaultClause = ssDefault != null ? $" DEFAULT {ssDefault}" : "";
+                        var sql = $"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('{tableName}') AND name = '{columnName}') ALTER TABLE [{tableName}] ADD [{columnName}] {sqlType} NULL{defaultClause};";
                         await ExecuteSqlSafeAsync(context, sql, $"{tableName}.{columnName}");
+                    }
+                }
+            }
+
+            // Backfill smart branch defaults first, then any remaining NULL non-nullable columns
+            if (context.Database.IsNpgsql())
+            {
+                await ExecuteSqlSafeAsync(context, @"
+                    UPDATE branches SET
+                        expiry_alert_days = COALESCE(expiry_alert_days, 30),
+                        auto_post_expired_damage = COALESCE(auto_post_expired_damage, false),
+                        damage_approval_threshold = COALESCE(damage_approval_threshold, 500),
+                        margin_min_percent = COALESCE(margin_min_percent, 5),
+                        margin_max_percent = COALESCE(margin_max_percent, 150),
+                        cost_diff_warn_percent = COALESCE(cost_diff_warn_percent, 30),
+                        return_window_days = COALESCE(return_window_days, 14),
+                        return_approval_threshold = COALESCE(return_approval_threshold, 1000),
+                        show_logo = COALESCE(show_logo, true),
+                        show_qr = COALESCE(show_qr, true),
+                        show_car_details = COALESCE(show_car_details, true),
+                        show_mechanic = COALESCE(show_mechanic, true),
+                        show_notes = COALESCE(show_notes, true),
+                        default_paper_size = COALESCE(default_paper_size, 'A4'),
+                        primary_color = COALESCE(primary_color, '#7C3AED'),
+                        numbering_prefix = COALESCE(numbering_prefix, 'INV-'),
+                        invoice_language = COALESCE(invoice_language, 'ar'),
+                        invoice_title = COALESCE(invoice_title, 'فاتورة صيانة وقطع غيار'),
+                        signature_lines = COALESCE(signature_lines, 'توقيع العميل | توقيع المدير'),
+                        warranty_terms_text = COALESCE(warranty_terms_text, 'الضمان سارٍ لمدة 30 يوماً ضد عيوب التركيب.'),
+                        thank_you_message = COALESCE(thank_you_message, 'شكراً لزيارتكم')
+                    WHERE expiry_alert_days IS NULL OR cost_diff_warn_percent IS NULL OR margin_min_percent IS NULL OR return_window_days IS NULL;", "Branches Defaults Backfill");
+            }
+
+            foreach (var entityType in entityTypes)
+            {
+                var tableName = entityType.GetTableName();
+                if (string.IsNullOrEmpty(tableName)) continue;
+                var schema = entityType.GetSchema();
+                var storeObject = Microsoft.EntityFrameworkCore.Metadata.StoreObjectIdentifier.Table(tableName, schema);
+                var pkCol = entityType.FindPrimaryKey()?.Properties.FirstOrDefault()?.GetColumnName(storeObject);
+
+                if (string.Equals(pkCol, "id", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (context.Database.IsNpgsql())
+                    {
+                        await ExecuteSqlSafeAsync(context, $"CREATE TABLE IF NOT EXISTS \"{tableName}\" (\"id\" serial PRIMARY KEY);", $"Ensure table {tableName}");
+                    }
+                    else if (context.Database.IsSqlServer())
+                    {
+                        await ExecuteSqlSafeAsync(context, $"IF OBJECT_ID('{tableName}', 'U') IS NULL CREATE TABLE [{tableName}] ([id] int IDENTITY(1,1) PRIMARY KEY);", $"Ensure table {tableName}");
+                    }
+                }
+
+                foreach (var property in entityType.GetProperties())
+                {
+                    var columnName = property.GetColumnName(storeObject);
+                    if (string.IsNullOrEmpty(columnName) || columnName.Equals("id", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    bool isNullable = property.ClrType.IsValueType
+                        ? Nullable.GetUnderlyingType(property.ClrType) != null
+                        : property.IsNullable;
+                    if (isNullable) continue;
+
+                    var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+                    string? fillVal = clrType == typeof(int) || clrType == typeof(long) || clrType == typeof(decimal) || clrType == typeof(double) || clrType == typeof(float) || clrType.IsEnum
+                        ? "0"
+                        : clrType == typeof(bool)
+                            ? (context.Database.IsNpgsql() ? "false" : "0")
+                            : clrType == typeof(DateTime)
+                                ? (context.Database.IsNpgsql() ? "CURRENT_TIMESTAMP" : "GETUTCDATE()")
+                                : clrType == typeof(string) ? "''" : null;
+
+                    if (fillVal == null) continue;
+
+                    if (context.Database.IsNpgsql())
+                    {
+                        await ExecuteSqlSafeAsync(context, $"UPDATE \"{tableName}\" SET \"{columnName}\" = {fillVal} WHERE \"{columnName}\" IS NULL;", $"Backfill {tableName}.{columnName}");
+                    }
+                    else if (context.Database.IsSqlServer())
+                    {
+                        await ExecuteSqlSafeAsync(context, $"UPDATE [{tableName}] SET [{columnName}] = {fillVal} WHERE [{columnName}] IS NULL;", $"Backfill {tableName}.{columnName}");
                     }
                 }
             }

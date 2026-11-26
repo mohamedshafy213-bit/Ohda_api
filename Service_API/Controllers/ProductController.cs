@@ -142,6 +142,12 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
             var productMap = productsDb.ToDictionary(p => p.Id);
 
             var quantities = await _repositoryWrapper.Inventories.GetQuantitiesByProductIdsAsync(productIds);
+            var serialCounts = await _context.ProductItems.AsNoTracking()
+                .Where(pi => productIds.Contains(pi.ProductId) && !pi.IsDeleted && pi.Status == ProductItemStatus.InStock)
+                .GroupBy(pi => pi.ProductId)
+                .Select(g => new { g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.Key, x => x.Count);
+
             foreach (var dto in dtos)
             {
                 if (productMap.TryGetValue(dto.Id, out var prod))
@@ -149,6 +155,15 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                     dto.Unit = prod.Unit ?? "قطعة";
                     dto.CurrentQuantity = prod.CurrentQuantity;
                     dto.MinQuantity = prod.MinQuantity;
+                    dto.TrackSerialNumbers = prod.TrackSerialNumbers;
+                    dto.HasExpiryDate = prod.HasExpiryDate;
+                    dto.ExpiryAlertDays = prod.ExpiryAlertDays;
+                    dto.DefaultShelfLocation = prod.DefaultShelfLocation;
+                    if (prod.TrackSerialNumbers && prod.CurrentQuantity > 0)
+                    {
+                        int inStockSer = serialCounts.TryGetValue(dto.Id, out int sc) ? sc : 0;
+                        dto.MissingSerialsCount = Math.Max(0, (int)prod.CurrentQuantity - inStockSer);
+                    }
                 }
                 int qty = quantities.TryGetValue(dto.Id, out int q) ? q : 0;
                 dto.Amount = qty;
@@ -178,10 +193,13 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
             });
         }
 
-        // Auto-generate SKU if omitted
+        // Auto-generate sequential SKU (P-000123) per branch if omitted (no date in SKU)
+        var branchIdClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int seqBranchId = int.TryParse(branchIdClaim, out var bSeq) && bSeq > 0 ? bSeq : 1;
         if (string.IsNullOrWhiteSpace(createDto.SKU))
         {
-            createDto.SKU = $"PRD-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            int countInBranch = await _context.Products.IgnoreQueryFilters().CountAsync(p => p.BranchId == seqBranchId);
+            createDto.SKU = $"P-{(countInBranch + 1):D6}";
         }
 
         // Auto-generate Barcode if omitted
@@ -370,44 +388,6 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         if (response.IsDone)
         {
             int productId = Convert.ToInt32(id);
-            var inventory = await _repositoryWrapper.Inventories.GetByProductIdAsync(productId);
-            int updatedAmount = updateDto.Amount > 0 ? updateDto.Amount : updateDto.Quantity;
-            if (inventory != null)
-            {
-                int difference = updatedAmount - inventory.Quantity;
-                if (difference != 0)
-                {
-                    await _repositoryWrapper.Inventories.Update(inventory.Id.ToString(), new Contracts.DTOs.Inventory.InventoryUpdateDto
-                    {
-                        Id = inventory.Id,
-                        ProductId = inventory.ProductId,
-                        Quantity = updatedAmount,
-                        MinStock = inventory.MinStock,
-                        MaxStock = inventory.MaxStock
-                    });
-
-                    if (difference > 0)
-                    {
-                        for (int u = 1; u <= difference; u++)
-                        {
-                            string guidSuffix = Guid.NewGuid().ToString().Substring(0, 8).ToUpper();
-                            string serialNumber = $"SN-{updateDto.SKU}-{inventory.Quantity + u}-{guidSuffix}";
-                            string qrCode = $"QR-{serialNumber}";
-
-                            await _repositoryWrapper.ProductItems.Create(new Contracts.DTOs.ProductItem.ProductItemCreateDto
-                            {
-                                ProductId = productId,
-                                SerialNumber = serialNumber,
-                                QRCode = qrCode,
-                                Status = ProductItemStatus.InStock
-                            });
-                        }
-                    }
-
-                    await _repositoryWrapper.SaveAsync();
-                }
-            }
-
             var prod = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId);
             if (prod != null)
             {
@@ -415,7 +395,10 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                 if (updateDto.CostPrice.HasValue) prod.PurchasePrice = updateDto.CostPrice.Value;
                 if (updateDto.SellingPrice.HasValue) prod.UnitPrice = updateDto.SellingPrice.Value;
                 if (updateDto.MinQuantity > 0) prod.MinQuantity = updateDto.MinQuantity;
-                prod.CurrentQuantity = updatedAmount;
+                prod.TrackSerialNumbers = updateDto.TrackSerialNumbers;
+                prod.HasExpiryDate = updateDto.HasExpiryDate;
+                if (updateDto.DefaultShelfLocation != null) prod.DefaultShelfLocation = updateDto.DefaultShelfLocation;
+                // Strict rule: NEVER overwrite CurrentQuantity or Inventory.Quantity on product edit!
                 await _context.SaveChangesAsync();
             }
 
@@ -458,84 +441,13 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
     }
 
     [HttpPost("stock-movement")]
-    public async Task<IActionResult> RecordStockMovement([FromBody] StockMovementCreateDto dto)
+    public Task<IActionResult> RecordStockMovement([FromBody] StockMovementCreateDto dto)
     {
-        if (dto.ProductId <= 0 || dto.Quantity == 0)
-            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات حركة المخزون غير صالحة." });
-
-        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == dto.ProductId && !p.IsDeleted);
-        if (product == null)
-            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المنتج غير موجود." });
-
-        var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == dto.ProductId && !i.IsDeleted);
-
-        decimal qtyBefore = product.CurrentQuantity;
-        decimal changeQty = dto.Quantity;
-        if (dto.MovementType == StockMovementType.JobUsed && changeQty > 0)
+        return Task.FromResult<IActionResult>(BadRequest(new SingleObjectResponseModel
         {
-            changeQty = -changeQty;
-        }
-        decimal qtyAfter = qtyBefore + changeQty;
-
-        if (qtyAfter < 0)
-        {
-            return BadRequest(new SingleObjectResponseModel
-            {
-                IsDone = false,
-                ReturnMessage = $"الرصيد المتاح ({qtyBefore}) لا يكفي لصرف الكمية المطلوبة ({Math.Abs(changeQty)})."
-            });
-        }
-
-        product.CurrentQuantity = qtyAfter;
-        if (inventory != null)
-        {
-            inventory.Quantity = (int)qtyAfter;
-            inventory.LastUpdate = DateTime.UtcNow;
-        }
-
-        var userName = User.Identity?.Name ?? "Admin";
-        long? userId = null;
-        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
-
-        var movement = new StockMovement
-        {
-            ProductId = dto.ProductId,
-            BranchId = product.BranchId,
-            MovementType = dto.MovementType,
-            Quantity = changeQty,
-            QuantityBefore = qtyBefore,
-            QuantityAfter = qtyAfter,
-            CostPrice = dto.CostPrice ?? product.PurchasePrice,
-            UnitPrice = dto.SellingPrice ?? product.UnitPrice,
-            Reference = dto.Reference,
-            Notes = dto.Notes,
-            MovementDate = DateTime.UtcNow,
-            UserId = userId,
-            UserName = userName
-        };
-
-        await _context.StockMovements.AddAsync(movement);
-        await _context.SaveChangesAsync();
-
-        _repositoryWrapper.Products.InvalidateCache();
-        _repositoryWrapper.Inventories.InvalidateCache();
-
-        return Ok(new SingleObjectResponseModel<object>
-        {
-            IsDone = true,
-            ReturnMessage = "تم تسجيل حركة المخزون وتحديث الرصيد بنجاح.",
-            SingleObject = new
-            {
-                movement.Id,
-                movement.ProductId,
-                movement.Quantity,
-                movement.QuantityBefore,
-                movement.QuantityAfter,
-                movement.MovementType,
-                CurrentQuantity = product.CurrentQuantity
-            }
-        });
+            IsDone = false,
+            ReturnMessage = "تم إلغاء تسوية الجرد اليدوية نهائياً. يتغير رصيد المخزون حصراً عبر المستندات المعتمدة: فاتورة شراء، فاتورة بيع/أمر شغل، مرتجع عميل، مرتجع مورد، أو سند تالف."
+        }));
     }
 
     [HttpGet("{id}/movements")]

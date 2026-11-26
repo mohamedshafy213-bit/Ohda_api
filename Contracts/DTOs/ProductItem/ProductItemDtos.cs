@@ -15,7 +15,24 @@ public class ProductItemDto : BaseDto
     public string QRCode { get; set; } = string.Empty;
 
     public ProductItemStatus Status { get; set; }
-    public string StatusName => Status.ToString();
+    public string StatusName => Status switch
+    {
+        ProductItemStatus.InStock => "بالمخزن (متاح)",
+        ProductItemStatus.Exited => "تم البيع / الصرف",
+        ProductItemStatus.Damaged => "تالف",
+        ProductItemStatus.InMaintenance => "بالصيانة",
+        ProductItemStatus.ReturnedToSupplier => "مرتجع لمورد",
+        _ => Status.ToString()
+    };
+
+    public int? BatchId { get; set; }
+    public string? BatchCode { get; set; }
+    public DateTime? PurchaseDate { get; set; }
+    public string? SupplierName { get; set; }
+    public string? SaleInvoiceNumber { get; set; }
+    public string? CustomerName { get; set; }
+    public DateTime? SaleDate { get; set; }
+    public DateTime? WarrantyEndDate { get; set; }
 
     public int? BinId { get; set; }
     public string? BinName { get; set; }

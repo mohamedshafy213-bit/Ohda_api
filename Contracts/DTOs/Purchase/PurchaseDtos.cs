@@ -6,12 +6,18 @@ namespace Contracts.DTOs.Purchase;
 public class PurchaseDto : BaseDto
 {
     public string InvoiceNumber { get; set; } = string.Empty;
+    public string? SupplierInvoiceNumber { get; set; }
     public DateTime PurchaseDate { get; set; }
+    public DateTime? ReceivedDate { get; set; }
+    public DateTime? DueDate { get; set; }
+    public bool IsDraft { get; set; }
+    public DateTime? PostedDate { get; set; }
 
     public int SupplierId { get; set; }
     public string SupplierName { get; set; } = string.Empty;
 
     public decimal SubTotal { get; set; }
+    public decimal DiscountAmount { get; set; }
     public decimal Tax { get; set; }
     public decimal TotalAmount { get; set; }
     public decimal PaidAmount { get; set; }
@@ -51,10 +57,15 @@ public class PurchaseItemDto : BaseDto
 public class PurchaseCreateDto
 {
     public string? InvoiceNumber { get; set; }
+    public string? SupplierInvoiceNumber { get; set; }
     public DateTime PurchaseDate { get; set; } = DateTime.UtcNow;
+    public DateTime? ReceivedDate { get; set; }
+    public DateTime? DueDate { get; set; }
+    public bool IsDraft { get; set; } = false;
 
     public int SupplierId { get; set; }
 
+    public decimal DiscountAmount { get; set; } = 0;
     public decimal PaidAmount { get; set; }
     public PurchasePaymentType PaymentType { get; set; } = PurchasePaymentType.PaidNow;
     public int? FinancialAccountId { get; set; }
@@ -74,6 +85,8 @@ public class PurchaseItemCreateDto
     public int? NewProductCategoryId { get; set; }
     public string? NewProductBaseUnit { get; set; }
     public string? NewProductBarcode { get; set; }
+    public bool NewProductTrackSerials { get; set; } = false;
+    public bool NewProductHasExpiry { get; set; } = false;
 
     // Packaging / Units
     public int? ProductPackageId { get; set; }
@@ -86,8 +99,10 @@ public class PurchaseItemCreateDto
     public decimal? NewSellingPrice { get; set; }
     public bool UpdateSellingPrice { get; set; } = false;
 
-    // Batches & Locations
+    // Batches, Locations & Serials
     public DateTime? ExpiryDate { get; set; }
     public string? ShelfLocation { get; set; }
     public string? Notes { get; set; }
+    public List<string> SerialNumbers { get; set; } = new();
+    public bool CompleteSerialsLater { get; set; } = false;
 }

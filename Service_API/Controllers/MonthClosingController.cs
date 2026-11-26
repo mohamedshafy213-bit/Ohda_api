@@ -124,10 +124,18 @@ public class MonthClosingController : ControllerBase
             CurrentBalance = a.CurrentBalance
         }).ToList();
 
-        // 4. Stock Inventory Asset Value
-        var stockValue = await _context.Products
-            .Where(p => !p.IsDeleted)
-            .SumAsync(p => p.CurrentQuantity * (p.PurchasePrice ?? 0));
+        // 4. Stock Inventory Asset Value (strictly excludes expired batches and damaged stock)
+        var cairoToday = DateTime.UtcNow.AddHours(2).Date;
+        var stockValue = await _context.ProductBatches
+            .Where(b => !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
+            .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
+
+        // 4.b Damage Losses for the month
+        var monthDamages = await _context.DamageDocuments
+            .Where(d => !d.IsDeleted && d.Status == DamageDocumentStatus.Posted && d.DamageDate.Month == m && d.DamageDate.Year == y)
+            .ToListAsync();
+        decimal totalDamageLoss = monthDamages.Sum(d => d.TotalCostValue);
+        decimal expiryLoss = monthDamages.Where(d => d.Reason == DamageReason.Expired).Sum(d => d.TotalCostValue);
 
         // 5. Payroll Summary
         var payrollTotal = await _context.Payrolls
@@ -187,9 +195,9 @@ public class MonthClosingController : ControllerBase
         decimal totalCashIn = transactions.Where(t => t.TransactionType == FinancialTransactionType.Income).Sum(t => t.Amount);
         decimal totalCashOut = transactions.Where(t => t.TransactionType == FinancialTransactionType.Expense).Sum(t => t.Amount);
 
-        // Profit Calculations
-        decimal netProfit = totalCollected - totalExpenses;
-        decimal estimatedGrossProfit = totalInvoiced - estimatedPartsCost;
+        // Profit Calculations (includes COGS, Expenses, Salaries, Damage Loss)
+        decimal netProfit = totalCollected - (estimatedPartsCost + totalExpenses + totalDamageLoss);
+        decimal estimatedGrossProfit = totalInvoiced - estimatedPartsCost - totalDamageLoss;
 
         var result = new MonthClosingSummaryDto
         {
@@ -209,6 +217,8 @@ public class MonthClosingController : ControllerBase
             TotalClientReceivables = totalClientReceivables,
             TotalSupplierPayables = totalSupplierPayables,
             TotalExpenses = totalExpenses,
+            TotalDamageLoss = totalDamageLoss,
+            ExpiryLoss = expiryLoss,
             NetProfit = netProfit,
             EstimatedPartsCost = estimatedPartsCost,
             EstimatedGrossProfit = estimatedGrossProfit,
@@ -253,15 +263,21 @@ public class MonthClosingController : ControllerBase
             .Where(e => !e.IsDeleted && e.ExpenseDate.Month == dto.Month && e.ExpenseDate.Year == dto.Year)
             .ToListAsync();
 
-        var stockValue = await _context.Products
-            .Where(p => !p.IsDeleted)
-            .SumAsync(p => p.CurrentQuantity * (p.PurchasePrice ?? 0));
+        var cairoToday = DateTime.UtcNow.AddHours(2).Date;
+        var stockValue = await _context.ProductBatches
+            .Where(b => !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
+            .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
+
+        decimal estimatedPartsCost = jobs.SelectMany(j => j.Products).Sum(p => p.Quantity * p.CostPrice);
+        decimal totalDamageLoss = await _context.DamageDocuments
+            .Where(d => !d.IsDeleted && d.Status == DamageDocumentStatus.Posted && d.DamageDate.Month == dto.Month && d.DamageDate.Year == dto.Year)
+            .SumAsync(d => d.TotalCostValue);
 
         decimal totalInvoiced = jobs.Sum(j => j.TotalAmount);
         decimal totalCollected = jobs.Sum(j => j.PaidAmount);
         decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance);
         decimal totalExpenses = expenses.Sum(e => e.Amount);
-        decimal netProfit = totalCollected - totalExpenses;
+        decimal netProfit = totalCollected - (estimatedPartsCost + totalExpenses + totalDamageLoss);
         int unpaidJobsCount = jobs.Count(j => j.RemainingBalance > 0);
 
         // 6. Purchases & Returns

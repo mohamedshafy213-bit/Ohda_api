@@ -9,6 +9,8 @@ public class FinancialAccount : TenantBaseTable
     public FinancialAccountType AccountType { get; set; } = FinancialAccountType.CashBox;
     public string? AccountNumber { get; set; }
     public decimal CurrentBalance { get; set; } = 0;
+    public decimal OpeningBalance { get; set; } = 0;
+    public bool IsOpeningBalanceLocked { get; set; } = false;
     public bool IsActive { get; set; } = true;
     public string? Notes { get; set; }
 

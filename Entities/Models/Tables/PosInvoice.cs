@@ -25,7 +25,9 @@ public class PosInvoice : TenantBaseTable
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
 
     public decimal TotalCostOfGoodsSold { get; set; } = 0;
+    public decimal ReturnedAmount { get; set; } = 0;
     public bool IsReturned { get; set; } = false;
+    public string DocumentToken { get; set; } = Guid.NewGuid().ToString("N");
     public string? Notes { get; set; }
     public string? CreatedByUserName { get; set; }
 

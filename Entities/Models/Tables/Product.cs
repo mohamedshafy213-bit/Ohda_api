@@ -29,6 +29,7 @@ public class Product : TenantBaseTable
     public bool IsMeasurable { get; set; } = false;
     public bool TrackSerialNumbers { get; set; } = false;
     public bool HasExpiryDate { get; set; } = false;
+    public int? ExpiryAlertDays { get; set; }
     public string? DefaultShelfLocation { get; set; }
 
     public virtual ICollection<ProductBatch> Batches { get; set; } = new List<ProductBatch>();

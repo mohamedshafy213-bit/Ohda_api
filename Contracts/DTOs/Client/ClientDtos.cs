@@ -51,7 +51,7 @@ public class ClientDto : BaseDto
 public class VehicleDto
 {
     public int Id { get; set; }
-    public int ClientId { get; set; }
+    public int? ClientId { get; set; }
     public string ClientName { get; set; } = string.Empty;
     public string PlateNumber { get; set; } = string.Empty;
 
@@ -174,7 +174,7 @@ public class ClientQuickSearchResultDto
 
 public class ClientPaymentCreateDto
 {
-    public int ClientId { get; set; }
+    public int? ClientId { get; set; }
     public decimal Amount { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
     public int? FinancialAccountId { get; set; }

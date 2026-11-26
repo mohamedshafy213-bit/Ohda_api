@@ -19,6 +19,12 @@ public class Expense : TenantBaseTable
     public string? ReceiptAttachmentPath { get; set; }
     public bool IsRecurring { get; set; } = false;
 
+    // Optional linkage to recurring fixed expense template & billing period
+    public int? FixedExpenseTemplateId { get; set; }
+    public FixedExpenseTemplate? FixedExpenseTemplate { get; set; }
+    public int? BillingMonth { get; set; }
+    public int? BillingYear { get; set; }
+
     // Optional linkage to product purchase
     public int? ProductId { get; set; }
     public Product? Product { get; set; }

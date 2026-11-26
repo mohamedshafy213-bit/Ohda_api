@@ -44,6 +44,10 @@ public class Program
             builder.Services.ConfigureDataBase(builder.Configuration);
             builder.Services.ConfigureRepositoryWrapper();
             builder.Services.ConfigureJwtBearer(builder.Configuration);
+            builder.Services.AddSingleton<Contracts.Interfaces.Services.ISystemClock, Service_API.Services.EgyptSystemClock>();
+            builder.Services.AddSingleton<Service_API.Services.PdfRenderService>();
+            builder.Services.AddScoped<Service_API.Services.ExpiryWriteOffService>();
+            builder.Services.AddHostedService<Service_API.Services.ExpiryBackgroundWorker>();
             builder.Services.AddScoped<Service_API.Services.IOutboxService, Service_API.Services.OutboxService>();
 
             builder.Services.AddResponseCompression(options =>

@@ -28,6 +28,8 @@ public class Client : TenantBaseTable
     public bool AcceptsMessages { get; set; } = true;
 
     public decimal CurrentBalance { get; set; } = 0; // > 0: مدين (عليه للمركز)، < 0: دائن (له رصيد)
+    public decimal OpeningBalance { get; set; } = 0;
+    public bool IsOpeningBalanceLocked { get; set; } = false;
 
     public ICollection<Vehicle> Vehicles { get; set; } = new List<Vehicle>();
     public ICollection<ClientTag> Tags { get; set; } = new List<ClientTag>();

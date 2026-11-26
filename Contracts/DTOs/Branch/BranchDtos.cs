@@ -74,6 +74,35 @@ public class BranchSettingsDto
     public string? Currency { get; set; }
     public string? TimeZone { get; set; }
     public string? IndustryTemplate { get; set; }
+
+    // Structured Document & Invoice Settings
+    public string? Address { get; set; }
+    public string? TaxNumber { get; set; }
+    public string? CommercialRegister { get; set; }
+    public string? InvoiceTitle { get; set; }
+    public string? DefaultPaperSize { get; set; }
+    public bool? ShowLogo { get; set; }
+    public bool? ShowQR { get; set; }
+    public bool? ShowCarDetails { get; set; }
+    public bool? ShowMechanic { get; set; }
+    public bool? ShowNotes { get; set; }
+    public string? FooterText { get; set; }
+    public string? WarrantyTermsText { get; set; }
+    public string? ThankYouMessage { get; set; }
+    public string? PrimaryColor { get; set; }
+    public string? NumberingPrefix { get; set; }
+    public string? InvoiceLanguage { get; set; }
+    public string? SignatureLines { get; set; }
+
+    // Operational Thresholds
+    public int? ExpiryAlertDays { get; set; }
+    public bool? AutoPostExpiredDamage { get; set; }
+    public decimal? DamageApprovalThreshold { get; set; }
+    public decimal? MarginMinPercent { get; set; }
+    public decimal? MarginMaxPercent { get; set; }
+    public decimal? CostDiffWarnPercent { get; set; }
+    public int? ReturnWindowDays { get; set; }
+    public decimal? ReturnApprovalThreshold { get; set; }
 }
 
 public class BranchCreatedResultDto

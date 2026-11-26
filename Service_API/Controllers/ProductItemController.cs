@@ -30,28 +30,72 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
     [HttpGet("product/{productId}")]
     public async Task<IActionResult> GetByProductId([FromRoute] int productId)
     {
-        await AutoBackfillProductSerialsAsync(productId);
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int branchId = (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            ? _context.CurrentBranchId.Value
+            : (int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1);
 
-        var items = await _repositoryWrapper.ProductItems.GetByProductIdAsync(productId);
-        var dtos = items.Select(pi => new ProductItemDto
+        var rawItems = await _context.ProductItems
+            .AsNoTracking()
+            .Include(pi => pi.Product).ThenInclude(p => p!.Category)
+            .Include(pi => pi.Batch)
+            .Include(pi => pi.Bin)
+            .Where(pi => pi.ProductId == productId && pi.BranchId == branchId && !pi.IsDeleted)
+            .OrderByDescending(pi => pi.Id)
+            .ToListAsync();
+
+        var purchaseItemIds = rawItems.Where(r => r.PurchaseItemId.HasValue).Select(r => r.PurchaseItemId!.Value).Distinct().ToList();
+        var purchaseMap = await _context.PurchaseItems.AsNoTracking()
+            .Include(pi => pi.Purchase).ThenInclude(p => p!.Supplier)
+            .Where(pi => purchaseItemIds.Contains(pi.Id))
+            .ToDictionaryAsync(pi => pi.Id);
+
+        var jobProdIds = rawItems.Where(r => r.JobCardProductId.HasValue).Select(r => r.JobCardProductId!.Value).Distinct().ToList();
+        var jobProdMap = await _context.JobCardProducts.AsNoTracking()
+            .Include(jp => jp.JobCard)
+            .Where(jp => jobProdIds.Contains(jp.Id))
+            .ToDictionaryAsync(jp => jp.Id);
+
+        var posItemIds = rawItems.Where(r => r.PosInvoiceItemId.HasValue).Select(r => r.PosInvoiceItemId!.Value).Distinct().ToList();
+        var posItemMap = await _context.PosInvoiceItems.AsNoTracking()
+            .Include(pi => pi.PosInvoice).ThenInclude(inv => inv!.Client)
+            .Where(pi => posItemIds.Contains(pi.Id))
+            .ToDictionaryAsync(pi => pi.Id);
+
+        var dtos = rawItems.Select(pi =>
         {
-            Id = pi.Id,
-            ProductId = pi.ProductId,
-            ProductName = pi.Product?.Name ?? string.Empty,
-            ProductBarcode = pi.Product?.Barcode ?? string.Empty,
-            ProductSKU = pi.Product?.SKU ?? string.Empty,
-            CategoryName = pi.Product?.Category?.Name,
-            SerialNumber = pi.SerialNumber,
-            QRCode = pi.QRCode,
-            Status = pi.Status,
-            BinId = pi.BinId,
-            BinName = pi.Bin?.Name,
-            BinCode = pi.Bin?.Code,
-            RecipientName = pi.RecipientName,
-            Place = pi.Place,
-            ExitDate = pi.ExitDate,
-            ProductExitRequestId = pi.ProductExitRequestId,
-            Notes = pi.Notes
+            PurchaseItem? pItem = pi.PurchaseItemId.HasValue && purchaseMap.TryGetValue(pi.PurchaseItemId.Value, out var tmpP) ? tmpP : null;
+            JobCardProduct? jProd = pi.JobCardProductId.HasValue && jobProdMap.TryGetValue(pi.JobCardProductId.Value, out var tmpJ) ? tmpJ : null;
+            PosInvoiceItem? posIt = pi.PosInvoiceItemId.HasValue && posItemMap.TryGetValue(pi.PosInvoiceItemId.Value, out var tmpPos) ? tmpPos : null;
+
+            return new ProductItemDto
+            {
+                Id = pi.Id,
+                ProductId = pi.ProductId,
+                ProductName = pi.Product?.Name ?? string.Empty,
+                ProductBarcode = pi.Product?.Barcode ?? string.Empty,
+                ProductSKU = pi.Product?.SKU ?? string.Empty,
+                CategoryName = pi.Product?.Category?.Name,
+                SerialNumber = pi.SerialNumber,
+                QRCode = pi.QRCode,
+                Status = pi.Status,
+                BatchId = pi.BatchId,
+                BatchCode = pi.Batch?.BatchCode,
+                PurchaseDate = pItem?.Purchase?.PurchaseDate ?? pi.Batch?.ReceivedDate ?? pi.InsertDate,
+                SupplierName = pItem?.Purchase?.Supplier?.CompanyName,
+                SaleInvoiceNumber = jProd?.JobCard?.JobNumber ?? posIt?.PosInvoice?.InvoiceNumber,
+                CustomerName = jProd?.JobCard?.CustomerName ?? posIt?.PosInvoice?.Client?.Name ?? pi.RecipientName,
+                SaleDate = pi.SaleDate ?? pi.ExitDate,
+                WarrantyEndDate = pi.WarrantyEndDate,
+                BinId = pi.BinId,
+                BinName = pi.Bin?.Name,
+                BinCode = pi.Bin?.Code,
+                RecipientName = pi.RecipientName,
+                Place = pi.Place,
+                ExitDate = pi.ExitDate,
+                ProductExitRequestId = pi.ProductExitRequestId,
+                Notes = pi.Notes
+            };
         }).ToList();
 
         return Ok(new ListOfObjectsResponseModel<ProductItemDto>
@@ -301,12 +345,21 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
             });
         }
 
+        // Assign to oldest batch with remaining unserialized units if available
+        var candidateBatches = await _context.ProductBatches
+            .Where(b => b.BranchId == branchId && b.ProductId == request.ProductId && !b.IsDeleted && b.QuantityRemaining > 0)
+            .OrderBy(b => b.ReceivedDate)
+            .ThenBy(b => b.Id)
+            .ToListAsync();
+        int? defaultBatchId = candidateBatches.FirstOrDefault()?.Id;
+
         foreach (var sn in serialsToAdd)
         {
             await _context.ProductItems.AddAsync(new ProductItem
             {
                 ProductId = request.ProductId,
                 BranchId = branchId,
+                BatchId = defaultBatchId,
                 SerialNumber = sn,
                 QRCode = sn,
                 Status = ProductItemStatus.InStock,
@@ -315,34 +368,10 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
             });
         }
 
-        // Update Inventory quantity
-        var inventory = await _context.Inventories.IgnoreQueryFilters()
-            .FirstOrDefaultAsync(i => i.ProductId == request.ProductId && i.BranchId == branchId && !i.IsDeleted);
-
-        if (inventory == null)
-        {
-            inventory = new Inventory
-            {
-                ProductId = request.ProductId,
-                BranchId = branchId,
-                Quantity = serialsToAdd.Count,
-                MinStock = 5,
-                MaxStock = 100,
-                InsertDate = DateTime.UtcNow,
-                InsertUserCode = userCode
-            };
-            await _context.Inventories.AddAsync(inventory);
-        }
-        else
-        {
-            inventory.Quantity += serialsToAdd.Count;
-            inventory.LastUpdate = DateTime.UtcNow;
-            inventory.UpdateUserCode = userCode;
-        }
-
+        // Note: Adding serials links physical units to an already-stocked product;
+        // Inventory quantity is strictly controlled by Purchase/Sale/Return/Damage documents.
         await _context.SaveChangesAsync();
         _repositoryWrapper.ProductItems.InvalidateCache();
-        _repositoryWrapper.Inventories.InvalidateCache();
         _repositoryWrapper.Products.InvalidateCache();
 
         string msg = $"تمت إضافة {serialsToAdd.Count} أجهزة (أرقام مسلسلة) للصنف '{product.Name}' بنجاح.";
@@ -453,29 +482,15 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
         item.LastUpdate = DateTime.UtcNow;
         item.UpdateUserCode = userCode;
 
-        // If the item was in-stock, decrement the inventory quantity accordingly
-        if (item.Status == ProductItemStatus.InStock)
-        {
-            var inventory = await _context.Inventories.IgnoreQueryFilters()
-                .FirstOrDefaultAsync(i => i.ProductId == item.ProductId && i.BranchId == branchId && !i.IsDeleted);
-
-            if (inventory != null && inventory.Quantity > 0)
-            {
-                inventory.Quantity = Math.Max(0, inventory.Quantity - 1);
-                inventory.LastUpdate = DateTime.UtcNow;
-                inventory.UpdateUserCode = userCode;
-            }
-        }
-
+        // Inventory quantity is strictly controlled by documents (Purchase, Sale, Return, Damage).
         await _context.SaveChangesAsync();
         _repositoryWrapper.ProductItems.InvalidateCache();
-        _repositoryWrapper.Inventories.InvalidateCache();
         _repositoryWrapper.Products.InvalidateCache();
 
         return Ok(new SingleObjectResponseModel
         {
             IsDone = true,
-            ReturnMessage = $"تم حذف الجهاز ذو الرقم المسلسل '{item.SerialNumber}' بنجاح وتحديث رصيد المخزن."
+            ReturnMessage = $"تم حذف الرقم المسلسل '{item.SerialNumber}' بنجاح."
         });
     }
 

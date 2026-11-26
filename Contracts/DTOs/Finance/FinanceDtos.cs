@@ -17,7 +17,17 @@ public class FinancialAccountDto
     };
     public string? AccountNumber { get; set; }
     public decimal CurrentBalance { get; set; }
+    public decimal OpeningBalance { get; set; }
+    public bool IsOpeningBalanceLocked { get; set; }
     public bool IsActive { get; set; }
+    public string? Notes { get; set; }
+}
+
+public class SetOpeningBalanceDto
+{
+    public string EntityType { get; set; } = string.Empty; // client | supplier | account
+    public int EntityId { get; set; }
+    public decimal Amount { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -82,6 +92,23 @@ public class DailyClosingCalculationDto
     public decimal TotalCashIn { get; set; }
     public decimal TotalCashOut { get; set; }
     public decimal ExpectedCash { get; set; }
+
+    public decimal OpeningCash { get; set; }
+    public decimal OpeningVisa { get; set; }
+    public decimal OpeningInstaPay { get; set; }
+
+    public decimal TotalVisaIn { get; set; }
+    public decimal TotalVisaOut { get; set; }
+    public decimal ExpectedVisa { get; set; }
+
+    public decimal TotalInstaPayIn { get; set; }
+    public decimal TotalInstaPayOut { get; set; }
+    public decimal ExpectedInstaPay { get; set; }
+
+    public decimal TotalDayIncome { get; set; }
+    public decimal TotalDayOutflow { get; set; }
+    public decimal TotalDayNet { get; set; }
+    public decimal TotalExpectedAll { get; set; }
 }
 
 public class DailyClosingSubmitDto
@@ -89,6 +116,8 @@ public class DailyClosingSubmitDto
     public DateTime ClosingDate { get; set; } = DateTime.UtcNow.Date;
     public int AccountId { get; set; }
     public decimal ActualCash { get; set; }
+    public decimal ActualVisa { get; set; } = 0;
+    public decimal ActualInstaPay { get; set; } = 0;
     public string? Notes { get; set; }
 }
 
@@ -107,6 +136,28 @@ public class DailyClosingDto
     public decimal ExpectedCash { get; set; }
     public decimal ActualCash { get; set; }
     public decimal Difference { get; set; }
+
+    public decimal OpeningCash { get; set; }
+    public decimal OpeningVisa { get; set; }
+    public decimal OpeningInstaPay { get; set; }
+
+    public decimal TotalVisaIn { get; set; }
+    public decimal TotalVisaOut { get; set; }
+    public decimal ExpectedVisa { get; set; }
+    public decimal ActualVisa { get; set; }
+    public decimal DifferenceVisa { get; set; }
+
+    public decimal TotalInstaPayIn { get; set; }
+    public decimal TotalInstaPayOut { get; set; }
+    public decimal ExpectedInstaPay { get; set; }
+    public decimal ActualInstaPay { get; set; }
+    public decimal DifferenceInstaPay { get; set; }
+
+    public decimal TotalDayIncome { get; set; }
+    public decimal TotalDayOutflow { get; set; }
+    public decimal TotalDayNet { get; set; }
+    public string? ReportJson { get; set; }
+
     public DateTime? ClosedAt { get; set; }
     public string? Notes { get; set; }
     public string? ClosingNotes { get; set; }
@@ -130,6 +181,29 @@ public class CashDrawerSessionDto
     public decimal ExpectedCash { get; set; }
     public decimal ActualCash { get; set; }
     public decimal Difference { get; set; }
+
+    public decimal OpeningCash { get; set; }
+    public decimal OpeningVisa { get; set; }
+    public decimal OpeningInstaPay { get; set; }
+
+    public decimal TotalVisaIn { get; set; }
+    public decimal TotalVisaOut { get; set; }
+    public decimal ExpectedVisa { get; set; }
+    public decimal ActualVisa { get; set; }
+    public decimal DifferenceVisa { get; set; }
+
+    public decimal TotalInstaPayIn { get; set; }
+    public decimal TotalInstaPayOut { get; set; }
+    public decimal ExpectedInstaPay { get; set; }
+    public decimal ActualInstaPay { get; set; }
+    public decimal DifferenceInstaPay { get; set; }
+
+    public decimal TotalDayIncome { get; set; }
+    public decimal TotalDayOutflow { get; set; }
+    public decimal TotalDayNet { get; set; }
+    public decimal TotalExpectedAll { get; set; }
+    public string? ReportJson { get; set; }
+
     public DateTime? ClosedAt { get; set; }
     public string? ClosedByUserName { get; set; }
     public string? Notes { get; set; }
@@ -140,6 +214,9 @@ public class OpenCashDrawerDto
 {
     public int? AccountId { get; set; }
     public decimal OpeningBalance { get; set; } = 0;
+    public decimal OpeningCash { get; set; } = 0;
+    public decimal OpeningVisa { get; set; } = 0;
+    public decimal OpeningInstaPay { get; set; } = 0;
     public string? Notes { get; set; }
 }
 
@@ -147,5 +224,7 @@ public class CloseCashDrawerDto
 {
     public int? SessionId { get; set; }
     public decimal ActualCash { get; set; }
+    public decimal ActualVisa { get; set; } = 0;
+    public decimal ActualInstaPay { get; set; } = 0;
     public string? Notes { get; set; }
 }

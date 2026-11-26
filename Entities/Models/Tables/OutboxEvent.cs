@@ -16,6 +16,9 @@ public class OutboxEvent : TenantBaseTable
     [Column("payload_json")]
     public string PayloadJson { get; set; } = string.Empty;
 
+    [Column("payload")]
+    public string? Payload { get; set; } = string.Empty;
+
     [Required]
     [MaxLength(50)]
     [Column("status")]

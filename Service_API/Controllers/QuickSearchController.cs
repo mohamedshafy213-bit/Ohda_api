@@ -42,15 +42,74 @@ public class QuickSearchController : ControllerBase
         }
 
         var branchId = GetUserBranchId();
-        var term = q.Trim().ToLower();
+        var term = q.Trim();
+        var termLower = term.ToLower();
+        var normTerm = Service_API.Helpers.ArabicNormalizer.Normalize(term);
         var results = new List<QuickSearchResultItem>();
 
-        // 1. Clients & Cars
-        var clients = await _context.Clients
-            .Where(c => c.BranchId == branchId && !c.IsDeleted &&
-                (c.Name.ToLower().Contains(term) ||
-                 c.Phone.Contains(term) ||
-                 (c.CarPlate != null && c.CarPlate.ToLower().Contains(term))))
+        // 0. Exact QR Token Lookup (Strict branch isolation - finds nothing if from another branch)
+        var qrJob = await _context.JobCards.AsNoTracking()
+            .FirstOrDefaultAsync(j => j.BranchId == branchId && !j.IsDeleted && j.DocumentToken == term);
+        if (qrJob != null)
+        {
+            results.Add(new QuickSearchResultItem
+            {
+                Category = "مسح رمز QR فاتورة",
+                Title = $"أمر شغل #{qrJob.JobNumber}",
+                Subtitle = $"{qrJob.CustomerName} • إجمالي: {qrJob.TotalAmount:N2} ج.م (اضغط لفتح المرتجع أو الفاتورة)",
+                Type = "job",
+                Route = $"/ohda/returns?token={Uri.EscapeDataString(qrJob.DocumentToken)}",
+                ReferenceId = qrJob.Id.ToString()
+            });
+        }
+
+        var qrPos = await _context.PosInvoices.AsNoTracking().Include(p => p.Client)
+            .FirstOrDefaultAsync(p => p.BranchId == branchId && !p.IsDeleted && p.DocumentToken == term);
+        if (qrPos != null)
+        {
+            results.Add(new QuickSearchResultItem
+            {
+                Category = "مسح رمز QR إيصال POS",
+                Title = $"إيصال #{qrPos.InvoiceNumber}",
+                Subtitle = $"{qrPos.Client?.Name ?? "عميل نقدي"} • صافي: {qrPos.NetAmount:N2} ج.م",
+                Type = "pos",
+                Route = $"/ohda/returns?token={Uri.EscapeDataString(qrPos.DocumentToken)}",
+                ReferenceId = qrPos.Id.ToString()
+            });
+        }
+
+        // 0.b Exact / Partial Serial Number Search
+        var serialMatches = await _context.ProductItems.AsNoTracking()
+            .Include(pi => pi.Product)
+            .Where(pi => pi.BranchId == branchId && !pi.IsDeleted && pi.SerialNumber.ToLower().Contains(termLower))
+            .Take(5)
+            .ToListAsync();
+
+        foreach (var sn in serialMatches)
+        {
+            string route = sn.Status == Entities.Models.Enums.ProductItemStatus.Exited
+                ? $"/ohda/returns?serial={Uri.EscapeDataString(sn.SerialNumber)}"
+                : "/ohda/products";
+            string statusText = sn.Status == Entities.Models.Enums.ProductItemStatus.Exited ? "مباع — اضغط لفتح فاتورة البيع/المرتجع" : "متاح بالمخزن";
+            results.Add(new QuickSearchResultItem
+            {
+                Category = "أرقام تسلسلية (Serials)",
+                Title = $"سيريال: {sn.SerialNumber} — {sn.Product?.Name ?? ""}",
+                Subtitle = statusText,
+                Type = "product",
+                Route = route,
+                ReferenceId = sn.ProductId.ToString()
+            });
+        }
+
+        // 1. Clients & Cars (Arabic-normalized)
+        var allClients = await _context.Clients.AsNoTracking()
+            .Where(c => c.BranchId == branchId && !c.IsDeleted)
+            .ToListAsync();
+        var clients = allClients
+            .Where(c => Service_API.Helpers.ArabicNormalizer.Normalize(c.Name).Contains(normTerm) ||
+                        c.Phone.Contains(term) ||
+                        (c.CarPlate != null && Service_API.Helpers.ArabicNormalizer.Normalize(c.CarPlate).Contains(normTerm)))
             .Take(5)
             .Select(c => new QuickSearchResultItem
             {
@@ -60,16 +119,15 @@ public class QuickSearchController : ControllerBase
                 Type = "client",
                 Route = "/ohda/clients",
                 ReferenceId = c.Id.ToString()
-            })
-            .ToListAsync();
+            });
         results.AddRange(clients);
 
         // 2. Job Cards
         var jobs = await _context.JobCards
             .Where(j => j.BranchId == branchId && !j.IsDeleted &&
-                (j.JobNumber.ToLower().Contains(term) ||
-                 j.CustomerName.ToLower().Contains(term) ||
-                 j.CarPlate.ToLower().Contains(term)))
+                (j.JobNumber.ToLower().Contains(termLower) ||
+                 j.CustomerName.ToLower().Contains(termLower) ||
+                 j.CarPlate.ToLower().Contains(termLower)))
             .Take(5)
             .Select(j => new QuickSearchResultItem
             {
@@ -83,13 +141,14 @@ public class QuickSearchController : ControllerBase
             .ToListAsync();
         results.AddRange(jobs);
 
-        // 3. Products
-        var products = await _context.Products
-            .Include(p => p.Category)
-            .Where(p => p.BranchId == branchId && !p.IsDeleted &&
-                (p.Name.ToLower().Contains(term) ||
-                 p.SKU.ToLower().Contains(term) ||
-                 (p.Barcode != null && p.Barcode.ToLower().Contains(term))))
+        // 3. Products (Arabic-normalized)
+        var allProducts = await _context.Products.AsNoTracking()
+            .Where(p => p.BranchId == branchId && !p.IsDeleted)
+            .ToListAsync();
+        var products = allProducts
+            .Where(p => Service_API.Helpers.ArabicNormalizer.Normalize(p.Name).Contains(normTerm) ||
+                        p.SKU.ToLower().Contains(termLower) ||
+                        (p.Barcode != null && p.Barcode.ToLower().Contains(termLower)))
             .Take(5)
             .Select(p => new QuickSearchResultItem
             {
@@ -99,16 +158,15 @@ public class QuickSearchController : ControllerBase
                 Type = "product",
                 Route = "/ohda/products",
                 ReferenceId = p.Id.ToString()
-            })
-            .ToListAsync();
+            });
         results.AddRange(products);
 
         // 4. POS Invoices
         var posInvoices = await _context.PosInvoices
             .Include(p => p.Client)
             .Where(p => p.BranchId == branchId && !p.IsDeleted &&
-                (p.InvoiceNumber.ToLower().Contains(term) ||
-                 (p.Client != null && p.Client.Name.ToLower().Contains(term))))
+                (p.InvoiceNumber.ToLower().Contains(termLower) ||
+                 (p.Client != null && p.Client.Name.ToLower().Contains(termLower))))
             .Take(4)
             .Select(p => new QuickSearchResultItem
             {
@@ -126,8 +184,8 @@ public class QuickSearchController : ControllerBase
         var bookings = await _context.Bookings
             .Include(b => b.Client)
             .Where(b => b.BranchId == branchId && !b.IsDeleted &&
-                (b.BookingNumber.ToLower().Contains(term) ||
-                 (b.Client != null && b.Client.Name.ToLower().Contains(term))))
+                (b.BookingNumber.ToLower().Contains(termLower) ||
+                 (b.Client != null && b.Client.Name.ToLower().Contains(termLower))))
             .Take(4)
             .Select(b => new QuickSearchResultItem
             {
@@ -135,7 +193,7 @@ public class QuickSearchController : ControllerBase
                 Title = b.BookingNumber,
                 Subtitle = $"{b.Client!.Name} • {b.BookingDate:yyyy-MM-dd} {b.StartTime}",
                 Type = "booking",
-                Route = "/ohda/todays-board",
+                Route = "/ohda/bookings-calendar",
                 ReferenceId = b.Id.ToString()
             })
             .ToListAsync();

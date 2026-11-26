@@ -38,6 +38,10 @@ public class ExpenseDto
     public string? ReceiptAttachmentPath { get; set; }
     public bool IsRecurring { get; set; }
 
+    public int? FixedExpenseTemplateId { get; set; }
+    public int? BillingMonth { get; set; }
+    public int? BillingYear { get; set; }
+
     public int? ProductId { get; set; }
     public string? ProductName { get; set; }
     public decimal? PurchasedQuantity { get; set; }
@@ -99,4 +103,69 @@ public class MonthlyExpenseSummaryDto
     public decimal SalariesTotal { get; set; }
     public decimal MaintenanceTotal { get; set; }
     public decimal OtherTotal { get; set; }
+}
+
+public class FixedExpenseTemplateDto
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public ExpenseType ExpenseType { get; set; } = ExpenseType.Other;
+    public string ExpenseTypeText => ExpenseType switch
+    {
+        ExpenseType.Water => "مياه",
+        ExpenseType.Electricity => "كهرباء",
+        ExpenseType.Rent => "إيجار",
+        ExpenseType.Internet => "إنترنت وهاتف",
+        ExpenseType.Maintenance => "صيانة دورية",
+        _ => "مصروف ثابت"
+    };
+    public decimal DefaultAmount { get; set; }
+    public PaymentMethod DefaultPaymentMethod { get; set; } = PaymentMethod.Cash;
+    public string? PayeeName { get; set; }
+    public string? Notes { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public class FixedExpenseTemplateCreateDto
+{
+    public string Name { get; set; } = string.Empty;
+    public ExpenseType ExpenseType { get; set; } = ExpenseType.Other;
+    public decimal DefaultAmount { get; set; }
+    public PaymentMethod DefaultPaymentMethod { get; set; } = PaymentMethod.Cash;
+    public string? PayeeName { get; set; }
+    public string? Notes { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public class FixedExpenseMonthlyStatusDto
+{
+    public int TemplateId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public ExpenseType ExpenseType { get; set; }
+    public string ExpenseTypeText { get; set; } = string.Empty;
+    public decimal DefaultAmount { get; set; }
+    public string? PayeeName { get; set; }
+    public int Month { get; set; }
+    public int Year { get; set; }
+    public bool IsRecorded { get; set; }
+    public int? ExpenseId { get; set; }
+    public decimal ActualAmount { get; set; }
+    public PaymentMethod PaymentMethod { get; set; }
+    public DateTime? ExpenseDate { get; set; }
+    public string? InvoiceNumber { get; set; }
+    public string? ReceiptAttachmentPath { get; set; }
+    public string? Notes { get; set; }
+}
+
+public class RecordMonthlyFixedExpenseDto
+{
+    public int TemplateId { get; set; }
+    public int Month { get; set; }
+    public int Year { get; set; }
+    public decimal Amount { get; set; }
+    public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public DateTime? ExpenseDate { get; set; }
+    public string? InvoiceNumber { get; set; }
+    public string? ReceiptAttachmentPath { get; set; }
+    public string? Notes { get; set; }
 }

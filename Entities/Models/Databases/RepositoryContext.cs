@@ -46,6 +46,7 @@ public class RepositoryContext : DbContext
     public virtual DbSet<JobCardProduct> JobCardProducts { get; set; } = null!;
     public virtual DbSet<JobCardPayment> JobCardPayments { get; set; } = null!;
     public virtual DbSet<Expense> Expenses { get; set; } = null!;
+    public virtual DbSet<FixedExpenseTemplate> FixedExpenseTemplates { get; set; } = null!;
     public virtual DbSet<Employee> Employees { get; set; } = null!;
     public virtual DbSet<EmployeeAttendance> EmployeeAttendances { get; set; } = null!;
     public virtual DbSet<Payroll> Payrolls { get; set; } = null!;
@@ -79,6 +80,7 @@ public class RepositoryContext : DbContext
     public virtual DbSet<OutboxEvent> OutboxEvents { get; set; } = null!;
     public virtual DbSet<PosInvoice> PosInvoices { get; set; } = null!;
     public virtual DbSet<PosInvoiceItem> PosInvoiceItems { get; set; } = null!;
+    public virtual DbSet<DamageDocument> DamageDocuments { get; set; } = null!;
 
     protected readonly IConfiguration _configuration;
     protected readonly IHttpContextAccessor? _httpContextAccessor;
@@ -167,6 +169,30 @@ public class RepositoryContext : DbContext
                 .WithMany()
                 .HasForeignKey(pi => pi.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<PurchaseItem>(entity =>
+        {
+            entity.HasOne(pi => pi.Batch)
+                .WithOne(b => b.PurchaseItem)
+                .HasForeignKey<PurchaseItem>(pi => pi.BatchId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<ProductBatch>(entity =>
+        {
+            entity.HasOne(b => b.Product)
+                .WithMany(p => p.Batches)
+                .HasForeignKey(b => b.ProductId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ProductPackage>(entity =>
+        {
+            entity.HasOne(pk => pk.Product)
+                .WithMany(p => p.Packages)
+                .HasForeignKey(pk => pk.ProductId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 

@@ -33,7 +33,9 @@ public class JobCardDto
     public decimal TotalAmount { get; set; }
     public decimal PaidAmount { get; set; }
     public decimal RemainingBalance { get; set; }
+    public decimal ReturnedAmount { get; set; }
     public PaymentMethod? PaymentMethod { get; set; }
+    public string DocumentToken { get; set; } = string.Empty;
 
     public bool IsStockDeducted { get; set; }
     public DateTime? ClosedDate { get; set; }
@@ -95,6 +97,8 @@ public class JobCardServiceItemDto
     public string ServiceName { get; set; } = string.Empty;
     public string? Category { get; set; }
     public decimal Price { get; set; }
+    public int? TechnicianId { get; set; }
+    public decimal? CommissionAmount { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -104,6 +108,7 @@ public class JobCardProductItemDto
     public string? ProductName { get; set; }
     public decimal Quantity { get; set; } = 1;
     public decimal UnitPrice { get; set; }
+    public List<string>? SerialNumbers { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -114,6 +119,8 @@ public class JobCardServiceDto
     public string ServiceName { get; set; } = string.Empty;
     public string Category { get; set; } = "ميكانيكا";
     public decimal Price { get; set; }
+    public int? TechnicianId { get; set; }
+    public decimal CommissionAmount { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -128,6 +135,7 @@ public class JobCardProductDto
     public decimal UnitPrice { get; set; }
     public decimal CostPrice { get; set; }
     public decimal TotalPrice { get; set; }
+    public List<string> SerialNumbers { get; set; } = new();
     public string? Notes { get; set; }
 }
 

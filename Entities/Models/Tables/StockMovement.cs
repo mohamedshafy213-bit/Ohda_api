@@ -14,7 +14,7 @@ public class StockMovement : TenantBaseTable
     public int? DocumentId { get; set; }
     public string? DocumentType { get; set; }
 
-    public StockMovementType MovementType { get; set; } = StockMovementType.ManualAdjustment;
+    public StockMovementType MovementType { get; set; } = StockMovementType.PurchaseIn;
     public decimal Quantity { get; set; }
     public decimal QuantityBefore { get; set; }
     public decimal QuantityAfter { get; set; }

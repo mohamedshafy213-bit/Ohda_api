@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 
 namespace Service_API.Controllers;
 
@@ -31,12 +32,42 @@ public class PurchasesController : ControllerBase
 
     private int GetUserBranchId()
     {
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
+    [HttpGet("check-duplicate")]
+    public async Task<IActionResult> CheckDuplicateInvoice([FromQuery] int supplierId, [FromQuery] string supplierInvoiceNumber)
+    {
+        if (supplierId <= 0 || string.IsNullOrWhiteSpace(supplierInvoiceNumber))
+            return Ok(new SingleObjectResponseModel<object> { IsDone = true, SingleObject = new { IsDuplicate = false } });
+
+        var branchId = GetUserBranchId();
+        var norm = supplierInvoiceNumber.Trim().ToLower();
+        var existing = await _context.Purchases
+            .AsNoTracking()
+            .Where(p => p.BranchId == branchId && p.SupplierId == supplierId && !p.IsDeleted &&
+                        ((p.SupplierInvoiceNumber != null && p.SupplierInvoiceNumber.ToLower() == norm) ||
+                         p.InvoiceNumber.ToLower() == norm))
+            .Select(p => new { p.Id, p.InvoiceNumber, p.PurchaseDate, p.TotalAmount })
+            .FirstOrDefaultAsync();
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            SingleObject = new
+            {
+                IsDuplicate = existing != null,
+                ExistingInvoiceNumber = existing?.InvoiceNumber,
+                ExistingDate = existing?.PurchaseDate
+            }
+        });
+    }
+
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int? supplierId = null, [FromQuery] string? search = null)
+    public async Task<IActionResult> GetAll([FromQuery] int? supplierId = null, [FromQuery] string? search = null, [FromQuery] bool? draftsOnly = null)
     {
         var branchId = GetUserBranchId();
         var query = _context.Purchases
@@ -44,56 +75,30 @@ public class PurchasesController : ControllerBase
             .Include(p => p.FinancialAccount)
             .Include(p => p.Items)
                 .ThenInclude(i => i.Product)
+            .Include(p => p.Items)
+                .ThenInclude(i => i.Batch)
             .Where(p => p.BranchId == branchId && !p.IsDeleted);
 
         if (supplierId.HasValue && supplierId.Value > 0)
-        {
             query = query.Where(p => p.SupplierId == supplierId.Value);
-        }
+
+        if (draftsOnly.HasValue)
+            query = query.Where(p => p.IsDraft == draftsOnly.Value);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim().ToLower();
             query = query.Where(p => p.InvoiceNumber.ToLower().Contains(s) ||
+                                     (p.SupplierInvoiceNumber != null && p.SupplierInvoiceNumber.ToLower().Contains(s)) ||
                                      p.Supplier!.CompanyName.ToLower().Contains(s));
         }
 
-        var purchases = await query
+        var rawPurchases = await query
             .OrderByDescending(p => p.PurchaseDate)
-            .Select(p => new PurchaseDto
-            {
-                Id = p.Id,
-                InvoiceNumber = p.InvoiceNumber,
-                PurchaseDate = p.PurchaseDate,
-                SupplierId = p.SupplierId,
-                SupplierName = p.Supplier != null ? p.Supplier.CompanyName : "—",
-                SubTotal = p.SubTotal,
-                Tax = p.Tax,
-                TotalAmount = p.TotalAmount,
-                PaidAmount = p.PaidAmount,
-                RemainingBalance = p.RemainingBalance,
-                PaymentType = p.PaymentType,
-                FinancialAccountId = p.FinancialAccountId,
-                FinancialAccountName = p.FinancialAccount != null ? p.FinancialAccount.Name : null,
-                InvoiceImageUrl = p.InvoiceImageUrl,
-                Notes = p.Notes,
-                CreatedByUserName = p.CreatedByUserName,
-                ItemsCount = p.Items.Count,
-                Items = p.Items.Select(i => new PurchaseItemDto
-                {
-                    Id = i.Id,
-                    PurchaseId = i.PurchaseId,
-                    ProductId = i.ProductId,
-                    ProductName = i.Product != null ? i.Product.Name : "—",
-                    ProductSku = i.Product != null ? i.Product.SKU : "—",
-                    Unit = i.Product != null ? i.Product.Unit : "قطعة",
-                    Quantity = i.Quantity,
-                    UnitCost = i.UnitCost,
-                    TotalCost = i.TotalCost,
-                    Notes = i.Notes
-                }).ToList()
-            })
+            .ThenByDescending(p => p.Id)
             .ToListAsync();
+
+        var purchases = rawPurchases.Select(p => MapToDto(p)).ToList();
 
         return Ok(new ListOfObjectsResponseModel<PurchaseDto>
         {
@@ -114,6 +119,8 @@ public class PurchasesController : ControllerBase
             .Include(x => x.FinancialAccount)
             .Include(x => x.Items)
                 .ThenInclude(i => i.Product)
+            .Include(x => x.Items)
+                .ThenInclude(i => i.Batch)
             .FirstOrDefaultAsync(x => x.Id == id && x.BranchId == branchId && !x.IsDeleted);
 
         if (p == null)
@@ -126,46 +133,12 @@ public class PurchasesController : ControllerBase
             });
         }
 
-        var dto = new PurchaseDto
-        {
-            Id = p.Id,
-            InvoiceNumber = p.InvoiceNumber,
-            PurchaseDate = p.PurchaseDate,
-            SupplierId = p.SupplierId,
-            SupplierName = p.Supplier?.CompanyName ?? "—",
-            SubTotal = p.SubTotal,
-            Tax = p.Tax,
-            TotalAmount = p.TotalAmount,
-            PaidAmount = p.PaidAmount,
-            RemainingBalance = p.RemainingBalance,
-            PaymentType = p.PaymentType,
-            FinancialAccountId = p.FinancialAccountId,
-            FinancialAccountName = p.FinancialAccount?.Name,
-            InvoiceImageUrl = p.InvoiceImageUrl,
-            Notes = p.Notes,
-            CreatedByUserName = p.CreatedByUserName,
-            ItemsCount = p.Items.Count,
-            Items = p.Items.Select(i => new PurchaseItemDto
-            {
-                Id = i.Id,
-                PurchaseId = i.PurchaseId,
-                ProductId = i.ProductId,
-                ProductName = i.Product?.Name ?? "—",
-                ProductSku = i.Product?.SKU ?? "—",
-                Unit = i.Product?.Unit ?? "قطعة",
-                Quantity = i.Quantity,
-                UnitCost = i.UnitCost,
-                TotalCost = i.TotalCost,
-                Notes = i.Notes
-            }).ToList()
-        };
-
         return Ok(new SingleObjectResponseModel<PurchaseDto>
         {
             ErrorCode = ErrorCatalog.noError,
             IsDone = true,
             ReturnMessage = "Purchase retrieved successfully",
-            SingleObject = dto
+            SingleObject = MapToDto(p)
         });
     }
 
@@ -181,77 +154,222 @@ public class PurchasesController : ControllerBase
         var branchId = GetUserBranchId();
         var currentUserName = User.Identity?.Name ?? "Admin";
 
-        // Begin Single DB Transaction
-        await using var transaction = await _context.Database.BeginTransactionAsync();
-        try
+        var supplier = await _context.Suppliers.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && (s.BranchId == branchId || s.BranchId == 0 || s.BranchId == 1) && !s.IsDeleted);
+        if (supplier == null)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد المحدد غير موجود." });
+
+        decimal subTotal = dto.Items.Sum(i => i.Quantity * i.UnitCost);
+        decimal discount = Math.Max(0, dto.DiscountAmount);
+        decimal totalAmount = Math.Max(0, subTotal - discount);
+        decimal paidAmount = Math.Clamp(dto.PaidAmount, 0, totalAmount);
+
+        if (dto.PaymentType == PurchasePaymentType.PaidNow)
+            paidAmount = totalAmount;
+        else if (dto.PaymentType == PurchasePaymentType.OnCredit)
+            paidAmount = 0;
+
+        decimal remainingBalance = totalAmount - paidAmount;
+
+        var invoiceNumber = !string.IsNullOrWhiteSpace(dto.InvoiceNumber)
+            ? dto.InvoiceNumber.Trim()
+            : $"PUR-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+
+        var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc ? dto.PurchaseDate : DateTime.SpecifyKind(dto.PurchaseDate, DateTimeKind.Utc);
+        var receivedDate = (dto.ReceivedDate ?? dto.PurchaseDate);
+        receivedDate = receivedDate.Kind == DateTimeKind.Utc ? receivedDate : DateTime.SpecifyKind(receivedDate, DateTimeKind.Utc);
+
+        // If Save As Draft: save without touching inventory, batches, or financials
+        if (dto.IsDraft)
         {
-            var supplier = await _context.Suppliers.IgnoreQueryFilters()
-                .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && (s.BranchId == branchId || s.BranchId == 0 || s.BranchId == 1) && !s.IsDeleted);
-            if (supplier == null)
-                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد المحدد غير موجود." });
-
-            var totalAmount = dto.Items.Sum(i => i.Quantity * i.UnitCost);
-            var paidAmount = Math.Clamp(dto.PaidAmount, 0, totalAmount);
-
-            if (dto.PaymentType == PurchasePaymentType.PaidNow)
-            {
-                paidAmount = totalAmount;
-            }
-            else if (dto.PaymentType == PurchasePaymentType.OnCredit)
-            {
-                paidAmount = 0;
-            }
-
-            var remainingBalance = totalAmount - paidAmount;
-
-            var invoiceNumber = !string.IsNullOrWhiteSpace(dto.InvoiceNumber)
-                ? dto.InvoiceNumber.Trim()
-                : $"PUR-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
-
-            var purchase = new Purchase
+            var draft = new Purchase
             {
                 BranchId = branchId,
                 InvoiceNumber = invoiceNumber,
-                PurchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc ? dto.PurchaseDate : DateTime.SpecifyKind(dto.PurchaseDate, DateTimeKind.Utc),
+                SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim(),
+                PurchaseDate = purchaseDate,
+                ReceivedDate = receivedDate,
+                DueDate = dto.DueDate.HasValue ? DateTime.SpecifyKind(dto.DueDate.Value, DateTimeKind.Utc) : null,
                 SupplierId = dto.SupplierId,
-                SubTotal = totalAmount,
+                SubTotal = subTotal,
+                DiscountAmount = discount,
                 Tax = 0,
                 TotalAmount = totalAmount,
                 PaidAmount = paidAmount,
                 RemainingBalance = remainingBalance,
                 PaymentType = dto.PaymentType,
-                FinancialAccountId = paidAmount > 0 ? dto.FinancialAccountId : null,
+                FinancialAccountId = dto.FinancialAccountId,
                 InvoiceImageUrl = dto.InvoiceImageUrl,
                 Notes = dto.Notes,
+                IsDraft = true,
+                DraftPayloadJson = JsonSerializer.Serialize(dto),
                 CreatedByUserName = currentUserName,
                 InsertDate = DateTime.UtcNow
             };
 
-            await _context.Purchases.AddAsync(purchase);
+            await _context.Purchases.AddAsync(draft);
             await _context.SaveChangesAsync();
 
-            // 1. Process Line Items: Support inline new product, packaging conversion, and batch creation
+            return Ok(new SingleObjectResponseModel<object>
+            {
+                IsDone = true,
+                ReturnMessage = $"تم حفظ فاتورة الشراء #{invoiceNumber} كمسودة بنجاح (لم يتم ترحيلها للمخزون بعد).",
+                SingleObject = new { draft.Id, draft.InvoiceNumber, IsDraft = true, TotalAmount = totalAmount }
+            });
+        }
+
+        // Full atomic posting
+        return await ExecutePostPurchaseAsync(null, dto, branchId, supplier, invoiceNumber, purchaseDate, receivedDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
+    }
+
+    [HttpPost("{id}/post")]
+    public async Task<IActionResult> PostDraft([FromRoute] int id, [FromBody] PurchaseCreateDto? overrideDto = null)
+    {
+        var branchId = GetUserBranchId();
+        var currentUserName = User.Identity?.Name ?? "Admin";
+
+        var draft = await _context.Purchases.FirstOrDefaultAsync(p => p.Id == id && p.BranchId == branchId && !p.IsDeleted);
+        if (draft == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "فاتورة الشراء غير موجودة." });
+
+        if (!draft.IsDraft)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "هذه الفاتورة مرحّلة ومعتمدة بالفعل ولا يمكن تعديلها." });
+
+        var dto = overrideDto;
+        if (dto == null && !string.IsNullOrWhiteSpace(draft.DraftPayloadJson))
+            dto = JsonSerializer.Deserialize<PurchaseCreateDto>(draft.DraftPayloadJson);
+
+        if (dto == null || dto.Items == null || !dto.Items.Any())
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات المسودة غير مكتملة." });
+
+        var supplier = await _context.Suppliers.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && !s.IsDeleted);
+        if (supplier == null)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد غير موجود." });
+
+        decimal subTotal = dto.Items.Sum(i => i.Quantity * i.UnitCost);
+        decimal discount = Math.Max(0, dto.DiscountAmount);
+        decimal totalAmount = Math.Max(0, subTotal - discount);
+        decimal paidAmount = dto.PaymentType == PurchasePaymentType.PaidNow ? totalAmount : (dto.PaymentType == PurchasePaymentType.OnCredit ? 0 : Math.Clamp(dto.PaidAmount, 0, totalAmount));
+        decimal remainingBalance = totalAmount - paidAmount;
+
+        var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc ? dto.PurchaseDate : DateTime.SpecifyKind(dto.PurchaseDate, DateTimeKind.Utc);
+        var receivedDate = dto.ReceivedDate ?? dto.PurchaseDate;
+        receivedDate = receivedDate.Kind == DateTimeKind.Utc ? receivedDate : DateTime.SpecifyKind(receivedDate, DateTimeKind.Utc);
+
+        return await ExecutePostPurchaseAsync(draft, dto, branchId, supplier, draft.InvoiceNumber, purchaseDate, receivedDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
+    }
+
+    [HttpDelete("{id}")]
+    public async Task<IActionResult> DeleteDraft([FromRoute] int id)
+    {
+        var branchId = GetUserBranchId();
+        var purchase = await _context.Purchases.FirstOrDefaultAsync(p => p.Id == id && p.BranchId == branchId && !p.IsDeleted);
+        if (purchase == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفاتورة غير موجودة." });
+
+        if (!purchase.IsDraft)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفواتير المرحلة والمعتمدة غير قابلة للحذف أو التعديل. يمكنك عمل مرتجع للمورد بدلاً من ذلك." });
+
+        purchase.IsDeleted = true;
+        purchase.DeleteDate = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حذف المسودة بنجاح." });
+    }
+
+    private async Task<IActionResult> ExecutePostPurchaseAsync(
+        Purchase? existingDraft,
+        PurchaseCreateDto dto,
+        int branchId,
+        Supplier supplier,
+        string invoiceNumber,
+        DateTime purchaseDate,
+        DateTime receivedDate,
+        decimal subTotal,
+        decimal discount,
+        decimal totalAmount,
+        decimal paidAmount,
+        decimal remainingBalance,
+        string currentUserName)
+    {
+        bool canCompleteSerialsLater = User.IsInRole("SuperAdmin") || User.IsInRole("Admin") || User.IsInRole("Manager") || User.IsInRole("Storekeeper");
+
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            Purchase purchase;
+            if (existingDraft != null)
+            {
+                purchase = existingDraft;
+                purchase.SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim();
+                purchase.PurchaseDate = purchaseDate;
+                purchase.ReceivedDate = receivedDate;
+                purchase.DueDate = dto.DueDate.HasValue ? DateTime.SpecifyKind(dto.DueDate.Value, DateTimeKind.Utc) : null;
+                purchase.SupplierId = dto.SupplierId;
+                purchase.SubTotal = subTotal;
+                purchase.DiscountAmount = discount;
+                purchase.TotalAmount = totalAmount;
+                purchase.PaidAmount = paidAmount;
+                purchase.RemainingBalance = remainingBalance;
+                purchase.PaymentType = dto.PaymentType;
+                purchase.FinancialAccountId = paidAmount > 0 ? dto.FinancialAccountId : null;
+                purchase.InvoiceImageUrl = dto.InvoiceImageUrl;
+                purchase.Notes = dto.Notes;
+                purchase.IsDraft = false;
+                purchase.PostedDate = DateTime.UtcNow;
+                purchase.DraftPayloadJson = null;
+                purchase.LastUpdate = DateTime.UtcNow;
+            }
+            else
+            {
+                purchase = new Purchase
+                {
+                    BranchId = branchId,
+                    InvoiceNumber = invoiceNumber,
+                    SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim(),
+                    PurchaseDate = purchaseDate,
+                    ReceivedDate = receivedDate,
+                    DueDate = dto.DueDate.HasValue ? DateTime.SpecifyKind(dto.DueDate.Value, DateTimeKind.Utc) : null,
+                    SupplierId = dto.SupplierId,
+                    SubTotal = subTotal,
+                    DiscountAmount = discount,
+                    Tax = 0,
+                    TotalAmount = totalAmount,
+                    PaidAmount = paidAmount,
+                    RemainingBalance = remainingBalance,
+                    PaymentType = dto.PaymentType,
+                    FinancialAccountId = paidAmount > 0 ? dto.FinancialAccountId : null,
+                    InvoiceImageUrl = dto.InvoiceImageUrl,
+                    Notes = dto.Notes,
+                    IsDraft = false,
+                    PostedDate = DateTime.UtcNow,
+                    CreatedByUserName = currentUserName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.Purchases.AddAsync(purchase);
+            }
+            await _context.SaveChangesAsync();
+
+            var createdBatchesInfo = new List<object>();
+
             foreach (var item in dto.Items)
             {
                 Product? product = null;
 
-                // Case A: Existing product
                 if (item.ProductId.HasValue && item.ProductId.Value > 0)
                 {
                     product = await _context.Products.IgnoreQueryFilters()
                         .FirstOrDefaultAsync(p => p.Id == item.ProductId.Value && (p.BranchId == branchId || p.BranchId == 0 || p.BranchId == 1) && !p.IsDeleted);
                 }
-                // Case B: Inline new product
                 else if (!string.IsNullOrWhiteSpace(item.NewProductName))
                 {
                     if (!item.NewProductCategoryId.HasValue || item.NewProductCategoryId.Value <= 0)
                         throw new Exception($"يرجى اختيار تصنيف للصنف الجديد '{item.NewProductName}'.");
 
-                    var d = DateTime.UtcNow;
-                    var sku = $"PRD-{d:yyMM}-{Random.Shared.Next(1000, 9999)}";
-                    var barcode = !string.IsNullOrWhiteSpace(item.NewProductBarcode)
-                        ? item.NewProductBarcode.Trim()
-                        : $"BC{d:yyMMddHHmmss}{Random.Shared.Next(10, 99)}";
+                    int branchProductCount = await _context.Products.IgnoreQueryFilters().CountAsync(p => p.BranchId == branchId);
+                    var sku = $"P-{(branchProductCount + 1):D6}";
+                    var barcode = !string.IsNullOrWhiteSpace(item.NewProductBarcode) ? item.NewProductBarcode.Trim() : sku;
 
                     product = new Product
                     {
@@ -261,9 +379,11 @@ public class PurchasesController : ControllerBase
                         Unit = !string.IsNullOrWhiteSpace(item.NewProductBaseUnit) ? item.NewProductBaseUnit.Trim() : "قطعة",
                         SKU = sku,
                         Barcode = barcode,
-                        UnitPrice = item.NewSellingPrice ?? (item.UnitCost * 1.3m),
-                        PurchasePrice = item.UnitCost,
+                        UnitPrice = (item.NewSellingPrice.HasValue && item.NewSellingPrice.Value > 0) ? item.NewSellingPrice.Value : null,
+                        PurchasePrice = item.UnitCost / (item.PackageMultiplier > 0 ? item.PackageMultiplier : 1),
                         CurrentQuantity = 0,
+                        TrackSerialNumbers = item.NewProductTrackSerials,
+                        HasExpiryDate = item.NewProductHasExpiry,
                         BranchId = branchId,
                         InsertDate = DateTime.UtcNow,
                         DefaultShelfLocation = item.ShelfLocation?.Trim()
@@ -272,7 +392,6 @@ public class PurchasesController : ControllerBase
                     await _context.Products.AddAsync(product);
                     await _context.SaveChangesAsync();
 
-                    // Inventory zero definition
                     await _context.Inventories.AddAsync(new Inventory
                     {
                         ProductId = product.Id,
@@ -284,7 +403,6 @@ public class PurchasesController : ControllerBase
                     });
                     await _context.SaveChangesAsync();
 
-                    // If packaging provided for new product
                     if (item.PackageMultiplier > 1 && !string.IsNullOrWhiteSpace(item.PurchaseUnitName))
                     {
                         await _context.ProductPackages.AddAsync(new ProductPackage
@@ -302,15 +420,53 @@ public class PurchasesController : ControllerBase
                 if (product == null)
                     throw new Exception("بيانات الصنف غير صالحة أو غير محددة.");
 
-                // Unit and packaging conversion
+                if (product.HasExpiryDate && !item.ExpiryDate.HasValue)
+                    throw new Exception($"الصنف '{product.Name}' يتطلب إدخال تاريخ انتهاء الصلاحية.");
+
                 decimal multiplier = item.PackageMultiplier > 0 ? item.PackageMultiplier : 1;
                 decimal baseQuantity = item.Quantity * multiplier;
                 decimal itemTotal = item.Quantity * item.UnitCost;
                 decimal costPerBaseUnit = baseQuantity > 0 ? (itemTotal / baseQuantity) : item.UnitCost;
 
-                // Generate Batch Code: {SKU}-{yyyyMMdd}-{seq}
-                var dateStr = DateTime.UtcNow.ToString("yyyyMMdd");
-                var seq = await _context.ProductBatches.CountAsync(b => b.ProductId == product.Id && b.InsertDate.HasValue && b.InsertDate.Value.Date == DateTime.UtcNow.Date) + 1;
+                // Serial numbers validation & preparation
+                List<string> cleanedSerials = (item.SerialNumbers ?? new List<string>())
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Select(s => s.Trim())
+                    .ToList();
+
+                if (product.TrackSerialNumbers)
+                {
+                    if (baseQuantity % 1 != 0)
+                        throw new Exception($"الصنف '{product.Name}' يتطلب أرقاماً تسلسلية ولا يقبل كميات كسرية ({baseQuantity}).");
+
+                    int expectedCount = (int)baseQuantity;
+                    var distinctSerials = cleanedSerials.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (distinctSerials.Count != cleanedSerials.Count)
+                        throw new Exception($"توجد أرقام تسلسلية مكررة ضمن بند الصنف '{product.Name}'.");
+
+                    if (distinctSerials.Count != expectedCount)
+                    {
+                        if (!item.CompleteSerialsLater || !canCompleteSerialsLater)
+                            throw new Exception($"الصنف '{product.Name}' يتطلب إدخال {expectedCount} رقم تسلسلي (تم إدخال {distinctSerials.Count} فقط).");
+                        if (distinctSerials.Count > expectedCount)
+                            throw new Exception($"عدد السيريالات المدخلة ({distinctSerials.Count}) يتجاوز الكمية المشتراة ({expectedCount}).");
+                    }
+
+                    if (distinctSerials.Any())
+                    {
+                        var dupInDb = await _context.ProductItems.IgnoreQueryFilters()
+                            .Where(pi => pi.BranchId == branchId && !pi.IsDeleted && distinctSerials.Contains(pi.SerialNumber))
+                            .Select(pi => pi.SerialNumber)
+                            .ToListAsync();
+                        if (dupInDb.Any())
+                            throw new Exception($"السيريالات التالية مسجلة بالفعل في المخزن: {string.Join(", ", dupInDb.Take(5))}");
+                    }
+                    cleanedSerials = distinctSerials;
+                }
+
+                // Batch Code: {SKU}-{yyyyMMdd}-{seq}
+                var dateStr = receivedDate.ToString("yyyyMMdd");
+                var seq = await _context.ProductBatches.CountAsync(b => b.ProductId == product.Id && b.ReceivedDate.Date == receivedDate.Date) + 1;
                 string batchCode = $"{product.SKU}-{dateStr}-{seq:D2}";
                 string shelf = !string.IsNullOrWhiteSpace(item.ShelfLocation) ? item.ShelfLocation.Trim() : (product.DefaultShelfLocation ?? "الرف الرئيسي");
 
@@ -319,8 +475,8 @@ public class PurchasesController : ControllerBase
                     BranchId = branchId,
                     ProductId = product.Id,
                     BatchCode = batchCode,
-                    ReceivedDate = purchase.PurchaseDate,
-                    ExpiryDate = item.ExpiryDate,
+                    ReceivedDate = receivedDate,
+                    ExpiryDate = item.ExpiryDate.HasValue ? DateTime.SpecifyKind(item.ExpiryDate.Value, DateTimeKind.Utc) : null,
                     CostPerBaseUnit = costPerBaseUnit,
                     QuantityReceived = baseQuantity,
                     QuantityRemaining = baseQuantity,
@@ -347,21 +503,39 @@ public class PurchasesController : ControllerBase
                     InsertDate = DateTime.UtcNow
                 };
                 await _context.PurchaseItems.AddAsync(purchaseItem);
+                await _context.SaveChangesAsync();
 
-                // Stock update on product entity
+                // Persist serial units linked to this Batch and PurchaseItem
+                if (product.TrackSerialNumbers && cleanedSerials.Any())
+                {
+                    foreach (var sn in cleanedSerials)
+                    {
+                        await _context.ProductItems.AddAsync(new ProductItem
+                        {
+                            BranchId = branchId,
+                            ProductId = product.Id,
+                            BatchId = batch.Id,
+                            PurchaseItemId = purchaseItem.Id,
+                            SerialNumber = sn,
+                            QRCode = sn,
+                            Status = ProductItemStatus.InStock,
+                            Notes = $"توريد فاتورة شراء #{purchase.InvoiceNumber}",
+                            InsertDate = DateTime.UtcNow,
+                            InsertUserCode = currentUserName
+                        });
+                    }
+                }
+
+                // Update product quantity and pricing
                 var qtyBefore = product.CurrentQuantity;
                 product.CurrentQuantity += baseQuantity;
                 product.CostPrice = costPerBaseUnit;
                 if (!string.IsNullOrWhiteSpace(shelf))
-                {
                     product.DefaultShelfLocation = shelf;
-                }
-                if (item.UpdateSellingPrice && item.NewSellingPrice.HasValue && item.NewSellingPrice.Value > 0)
-                {
-                    product.SellingPrice = item.NewSellingPrice.Value;
-                }
 
-                // Update inventory table
+                if (item.UpdateSellingPrice && item.NewSellingPrice.HasValue && item.NewSellingPrice.Value > 0)
+                    product.SellingPrice = item.NewSellingPrice.Value;
+
                 var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == branchId && !i.IsDeleted);
                 if (inventory != null)
                 {
@@ -369,8 +543,7 @@ public class PurchasesController : ControllerBase
                     inventory.LastUpdate = DateTime.UtcNow;
                 }
 
-                // Record Stock Movement with batch reference
-                var stockMovement = new StockMovement
+                await _context.StockMovements.AddAsync(new StockMovement
                 {
                     BranchId = branchId,
                     ProductId = product.Id,
@@ -388,36 +561,29 @@ public class PurchasesController : ControllerBase
                     MovementDate = DateTime.UtcNow,
                     UserName = currentUserName,
                     InsertDate = DateTime.UtcNow
-                };
-                await _context.StockMovements.AddAsync(stockMovement);
+                });
+
+                createdBatchesInfo.Add(new { ProductId = product.Id, ProductName = product.Name, BatchId = batch.Id, BatchCode = batch.BatchCode, Quantity = baseQuantity });
             }
 
-            // 2. Financial linking:
-            // If remaining > 0, increase supplier balance (we owe them)
             if (remainingBalance > 0)
-            {
                 supplier.CurrentBalance += remainingBalance;
-            }
 
-            // If paidAmount > 0, handle financial account deduction & transaction & expense record
             if (paidAmount > 0)
             {
                 FinancialAccount? account = null;
                 if (dto.FinancialAccountId.HasValue && dto.FinancialAccountId.Value > 0)
-                {
                     account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FinancialAccountId.Value && a.BranchId == branchId);
-                }
+
                 if (account == null)
-                {
                     account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
-                }
 
                 if (account != null)
                 {
                     var balanceBefore = account.CurrentBalance;
                     account.CurrentBalance -= paidAmount;
 
-                    var finTx = new FinancialTransaction
+                    await _context.FinancialTransactions.AddAsync(new FinancialTransaction
                     {
                         BranchId = branchId,
                         AccountId = account.Id,
@@ -431,34 +597,30 @@ public class PurchasesController : ControllerBase
                         Notes = $"شراء أصناف من المورد: {supplier.CompanyName}",
                         UserName = currentUserName,
                         InsertDate = DateTime.UtcNow
-                    };
-                    await _context.FinancialTransactions.AddAsync(finTx);
+                    });
                 }
 
-                // 2.b Record this as an operational expense so it reflects in Expenses, Cash Drawer, and Dashboard
                 var payMethod = (account != null && account.AccountType == FinancialAccountType.BankAccount)
                     ? PaymentMethod.BankTransfer
                     : (account != null && account.AccountType == FinancialAccountType.InstaPay)
                         ? PaymentMethod.InstaPay
                         : PaymentMethod.Cash;
 
-                var expense = new Expense
+                await _context.Expenses.AddAsync(new Expense
                 {
                     BranchId = branchId,
                     ExpenseType = ExpenseType.SupplierPurchase,
                     Amount = paidAmount,
                     ExpenseDate = purchase.PurchaseDate,
                     PaymentMethod = payMethod,
-                    SupplierId = dto.SupplierId,
+                    SupplierId = supplier.Id,
                     SupplierName = supplier.CompanyName,
                     InvoiceNumber = purchase.InvoiceNumber,
-                    Notes = $"سداد فاتورة مشتريات #{purchase.InvoiceNumber} - المورد: {supplier.CompanyName}",
+                    Notes = $"فاتورة شراء بضاعة ومخزون #{purchase.InvoiceNumber} - المورد: {supplier.CompanyName}",
                     UserName = currentUserName,
                     InsertDate = DateTime.UtcNow
-                };
-                await _context.Expenses.AddAsync(expense);
+                });
 
-                // 2.c Update Active Cash Drawer if payment was Cash
                 if (payMethod == PaymentMethod.Cash)
                 {
                     var activeDrawer = await _context.DailyClosings
@@ -475,7 +637,6 @@ public class PurchasesController : ControllerBase
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            // Invalidate Product & Inventory cache so new products immediately appear in POS and catalog
             try
             {
                 _repositoryWrapper.Products.InvalidateCache();
@@ -487,8 +648,27 @@ public class PurchasesController : ControllerBase
             {
                 ErrorCode = ErrorCatalog.noError,
                 IsDone = true,
-                ReturnMessage = "تم تسجيل فاتورة الشراء وزيادة أرصدة المخزون بنجاح.",
-                SingleObject = new { purchase.Id, purchase.InvoiceNumber, TotalAmount = totalAmount, RemainingBalance = remainingBalance }
+                ReturnMessage = "تم اعتماد فاتورة الشراء وتوريد البضاعة للمخزون وتحديث الخزينة بنجاح.",
+                SingleObject = new
+                {
+                    purchase.Id,
+                    purchase.InvoiceNumber,
+                    TotalAmount = totalAmount,
+                    RemainingBalance = remainingBalance,
+                    IsDraft = false,
+                    Batches = createdBatchesInfo
+                }
+            });
+        }
+        catch (DbUpdateException dbEx)
+        {
+            await transaction.RollbackAsync();
+            var innerMsg = dbEx.InnerException?.InnerException?.Message ?? dbEx.InnerException?.Message ?? dbEx.Message;
+            return BadRequest(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.DataBaseFauiler,
+                IsDone = false,
+                ReturnMessage = $"حدث خطأ في قاعدة البيانات أثناء حفظ فاتورة الشراء: {innerMsg}"
             });
         }
         catch (Exception ex)
@@ -522,9 +702,7 @@ public class PurchasesController : ControllerBase
         var filePath = Path.Combine(uploadsFolder, uniqueFileName);
 
         using (var stream = new FileStream(filePath, FileMode.Create))
-        {
             await file.CopyToAsync(stream);
-        }
 
         var relativeUrl = $"/uploads/invoices/{uniqueFileName}";
         return Ok(new SingleObjectResponseModel<object>
@@ -534,5 +712,79 @@ public class PurchasesController : ControllerBase
             ReturnMessage = "تم رفع صورة الفاتورة بنجاح.",
             SingleObject = new { FileUrl = relativeUrl }
         });
+    }
+
+    private static PurchaseDto MapToDto(Purchase p)
+    {
+        var dto = new PurchaseDto
+        {
+            Id = p.Id,
+            InvoiceNumber = p.InvoiceNumber,
+            SupplierInvoiceNumber = p.SupplierInvoiceNumber,
+            PurchaseDate = p.PurchaseDate,
+            ReceivedDate = p.ReceivedDate,
+            DueDate = p.DueDate,
+            IsDraft = p.IsDraft,
+            PostedDate = p.PostedDate,
+            SupplierId = p.SupplierId,
+            SupplierName = p.Supplier?.CompanyName ?? "—",
+            SubTotal = p.SubTotal,
+            DiscountAmount = p.DiscountAmount,
+            Tax = p.Tax,
+            TotalAmount = p.TotalAmount,
+            PaidAmount = p.PaidAmount,
+            RemainingBalance = p.RemainingBalance,
+            PaymentType = p.PaymentType,
+            FinancialAccountId = p.FinancialAccountId,
+            FinancialAccountName = p.FinancialAccount?.Name,
+            InvoiceImageUrl = p.InvoiceImageUrl,
+            Notes = p.Notes,
+            CreatedByUserName = p.CreatedByUserName,
+            ItemsCount = p.Items.Count,
+            Items = p.Items.Select(i => new PurchaseItemDto
+            {
+                Id = i.Id,
+                PurchaseId = i.PurchaseId,
+                ProductId = i.ProductId,
+                ProductName = i.Product?.Name ?? "—",
+                ProductSku = i.Product?.SKU ?? "—",
+                Unit = i.Product?.Unit ?? "قطعة",
+                Quantity = i.Quantity,
+                BaseQuantity = i.BaseQuantity,
+                UnitCost = i.UnitCost,
+                CostPerBaseUnit = i.CostPerBaseUnit,
+                PurchaseUnit = i.PurchaseUnit,
+                TotalCost = i.TotalCost,
+                BatchId = i.BatchId,
+                BatchCode = i.Batch?.BatchCode,
+                Notes = i.Notes
+            }).ToList()
+        };
+
+        if (p.IsDraft && !dto.Items.Any() && !string.IsNullOrWhiteSpace(p.DraftPayloadJson))
+        {
+            try
+            {
+                var draftPayload = JsonSerializer.Deserialize<PurchaseCreateDto>(p.DraftPayloadJson);
+                if (draftPayload?.Items != null)
+                {
+                    dto.ItemsCount = draftPayload.Items.Count;
+                    dto.Items = draftPayload.Items.Select(di => new PurchaseItemDto
+                    {
+                        ProductId = di.ProductId ?? 0,
+                        ProductName = di.NewProductName ?? $"صنف #{di.ProductId}",
+                        Unit = di.NewProductBaseUnit ?? "قطعة",
+                        Quantity = di.Quantity,
+                        BaseQuantity = di.Quantity * (di.PackageMultiplier > 0 ? di.PackageMultiplier : 1),
+                        UnitCost = di.UnitCost,
+                        PurchaseUnit = di.PurchaseUnitName,
+                        TotalCost = di.Quantity * di.UnitCost
+                    }).ToList();
+                }
+            }
+            catch { }
+        }
+
+        return dto;
     }
 }

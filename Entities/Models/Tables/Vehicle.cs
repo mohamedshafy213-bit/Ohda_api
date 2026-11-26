@@ -4,7 +4,7 @@ namespace Entities.Models.Tables;
 
 public class Vehicle : TenantBaseTable
 {
-    public int ClientId { get; set; }
+    public int? ClientId { get; set; }
     public Client? Client { get; set; }
 
     public string PlateNumber { get; set; } = string.Empty;

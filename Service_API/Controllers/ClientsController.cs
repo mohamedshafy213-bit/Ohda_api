@@ -233,6 +233,34 @@ public class ClientsController : ControllerBase
         });
     }
 
+    public static async Task<decimal> RecalculateClientBalanceInternalAsync(RepositoryContext context, int clientId, int branchId)
+    {
+        var client = await context.Clients.FirstOrDefaultAsync(c => c.Id == clientId && c.BranchId == branchId && !c.IsDeleted);
+        if (client == null) return 0m;
+
+        // 1. Unpaid JobCards
+        var unpaidJobCards = await context.JobCards
+            .Where(j => j.ClientId == clientId && j.BranchId == branchId && !j.IsDeleted)
+            .SumAsync(j => (decimal?)j.RemainingBalance) ?? 0m;
+
+        // 2. Unpaid POS Invoices (on credit)
+        var unpaidPos = await context.PosInvoices
+            .Where(p => p.ClientId == clientId && p.BranchId == branchId && !p.IsDeleted && p.NetAmount > p.PaidAmount)
+            .SumAsync(p => (decimal?)(p.NetAmount - p.PaidAmount)) ?? 0m;
+
+        // 3. Standalone Client Payments not assigned to a JobCard
+        var unassignedPayments = await context.ClientPayments
+            .Where(cp => cp.ClientId == clientId && cp.BranchId == branchId && !cp.IsDeleted && (cp.JobCardId == null || cp.JobCardId == 0))
+            .SumAsync(cp => (decimal?)cp.Amount) ?? 0m;
+
+        decimal trueBalance = client.OpeningBalance + unpaidJobCards + unpaidPos - unassignedPayments;
+
+        client.CurrentBalance = trueBalance;
+        client.LastUpdate = DateTime.UtcNow;
+        await context.SaveChangesAsync();
+        return trueBalance;
+    }
+
     [HttpGet("{id}")]
     public async Task<IActionResult> GetById(int id)
     {
@@ -251,6 +279,8 @@ public class ClientsController : ControllerBase
 
         if (client == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل غير موجود." });
+
+        var reconciledBalance = await RecalculateClientBalanceInternalAsync(_context, client.Id, branchId);
 
         var stat = await _context.JobCards
             .Where(j => j.ClientId == id && !j.IsDeleted)
@@ -281,7 +311,7 @@ public class ClientsController : ControllerBase
             SourceName = client.SourceLookup?.LabelAr,
             PreferredContactMethod = client.PreferredContactMethod,
             AcceptsMessages = client.AcceptsMessages,
-            CurrentBalance = client.CurrentBalance,
+            CurrentBalance = reconciledBalance,
             TotalSpent = stat?.TotalSpent ?? 0,
             VisitsCount = stat?.VisitsCount ?? 0,
             LastVisitDate = stat?.LastVisitDate,
@@ -359,93 +389,124 @@ public class ClientsController : ControllerBase
         var branchId = GetUserBranchId();
         var normalizedPhone = NormalizePhoneNumber(dto.Phone);
 
-        var existingClient = await _context.Clients
-            .FirstOrDefaultAsync(c => c.Phone == normalizedPhone && c.BranchId == branchId && !c.IsDeleted);
+        try
+        {
+            var existingClient = await _context.Clients
+                .FirstOrDefaultAsync(c => c.Phone == normalizedPhone && c.BranchId == branchId && !c.IsDeleted);
 
-        if (existingClient != null)
+            if (existingClient != null)
+            {
+                return BadRequest(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = $"يوجد عميل مسجل بالفعل بهذا الهاتف ({existingClient.Name})."
+                });
+            }
+
+            var client = new Client
+            {
+                BranchId = branchId,
+                Name = dto.Name.Trim(),
+                Phone = normalizedPhone,
+                SecondPhone = !string.IsNullOrWhiteSpace(dto.SecondPhone) ? NormalizePhoneNumber(dto.SecondPhone) : null,
+                Email = dto.Email?.Trim(),
+                NationalId = dto.NationalId?.Trim(),
+                Address = dto.Address?.Trim(),
+                Notes = dto.Notes?.Trim(),
+                Type = dto.Type,
+                CreditLimit = dto.CreditLimit,
+                SourceLookupId = dto.SourceLookupId > 0 ? dto.SourceLookupId : null,
+                PreferredContactMethod = dto.PreferredContactMethod ?? "phone",
+                AcceptsMessages = dto.AcceptsMessages,
+                CurrentBalance = dto.InitialBalance,
+                OpeningBalance = dto.InitialBalance,
+                InsertDate = DateTime.UtcNow
+            };
+
+            await _context.Clients.AddAsync(client);
+            await _context.SaveChangesAsync();
+
+            // 1. Tags
+            if (dto.TagIds != null && dto.TagIds.Count > 0)
+            {
+                var validTagIds = dto.TagIds.Where(t => t > 0).ToList();
+                if (validTagIds.Any())
+                {
+                    var lookupLabels = await _context.LookupValues
+                        .Where(lv => validTagIds.Contains(lv.Id))
+                        .ToDictionaryAsync(lv => lv.Id, lv => lv.LabelAr ?? lv.Value ?? "وسم");
+
+                    foreach (var tId in validTagIds)
+                    {
+                        var tagName = lookupLabels.TryGetValue(tId, out var lbl) ? lbl : "وسم";
+                        await _context.ClientTags.AddAsync(new ClientTag
+                        {
+                            BranchId = branchId,
+                            ClientId = client.Id,
+                            TagName = tagName,
+                            TagLookupValueId = tId,
+                            InsertDate = DateTime.UtcNow
+                        });
+                    }
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            // 2. Initial Vehicle (if provided)
+            if (dto.InitialVehicle != null && !string.IsNullOrWhiteSpace(dto.InitialVehicle.PlateNumber))
+            {
+                var vehicle = new Vehicle
+                {
+                    BranchId = branchId,
+                    ClientId = client.Id,
+                    PlateNumber = dto.InitialVehicle.PlateNumber.Trim(),
+                    Brand = string.IsNullOrWhiteSpace(dto.InitialVehicle.Brand) ? "غير محدد" : dto.InitialVehicle.Brand.Trim(),
+                    BrandLookupId = dto.InitialVehicle.BrandLookupId > 0 ? dto.InitialVehicle.BrandLookupId : null,
+                    Model = dto.InitialVehicle.Model?.Trim() ?? "",
+                    Year = dto.InitialVehicle.Year,
+                    Color = dto.InitialVehicle.Color?.Trim(),
+                    ColorLookupId = dto.InitialVehicle.ColorLookupId > 0 ? dto.InitialVehicle.ColorLookupId : null,
+                    VIN = dto.InitialVehicle.VIN?.Trim(),
+                    CurrentMileage = dto.InitialVehicle.CurrentMileage,
+                    FuelType = dto.InitialVehicle.FuelType?.Trim(),
+                    FuelTypeLookupId = dto.InitialVehicle.FuelTypeLookupId > 0 ? dto.InitialVehicle.FuelTypeLookupId : null,
+                    Notes = dto.InitialVehicle.Notes?.Trim(),
+                    IsActive = true,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.Vehicles.AddAsync(vehicle);
+
+                // Also keep legacy fields synchronized
+                client.CarPlate = vehicle.PlateNumber;
+                client.CarModel = $"{vehicle.Brand} {vehicle.Model}".Trim();
+                await _context.SaveChangesAsync();
+            }
+
+            return Ok(new SingleObjectResponseModel<object>
+            {
+                ErrorCode = ErrorCatalog.noError,
+                IsDone = true,
+                ReturnMessage = "تمت إضافة ملف العميل ومركبته بنجاح.",
+                SingleObject = new { client.Id, client.Name }
+            });
+        }
+        catch (DbUpdateException dbEx)
+        {
+            var innerMsg = dbEx.InnerException?.InnerException?.Message ?? dbEx.InnerException?.Message ?? dbEx.Message;
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"تعذر إضافة العميل في قاعدة البيانات: {innerMsg}"
+            });
+        }
+        catch (Exception ex)
         {
             return BadRequest(new SingleObjectResponseModel
             {
                 IsDone = false,
-                ReturnMessage = $"يوجد عميل مسجل بالفعل بهذا الهاتف ({existingClient.Name})."
+                ReturnMessage = $"حدث خطأ أثناء إضافة العميل: {ex.Message}"
             });
         }
-
-        var client = new Client
-        {
-            BranchId = branchId,
-            Name = dto.Name.Trim(),
-            Phone = normalizedPhone,
-            SecondPhone = !string.IsNullOrWhiteSpace(dto.SecondPhone) ? NormalizePhoneNumber(dto.SecondPhone) : null,
-            Email = dto.Email?.Trim(),
-            NationalId = dto.NationalId?.Trim(),
-            Address = dto.Address?.Trim(),
-            Notes = dto.Notes?.Trim(),
-            Type = dto.Type,
-            CreditLimit = dto.CreditLimit,
-            SourceLookupId = dto.SourceLookupId,
-            PreferredContactMethod = dto.PreferredContactMethod ?? "phone",
-            AcceptsMessages = dto.AcceptsMessages,
-            CurrentBalance = dto.InitialBalance,
-            InsertDate = DateTime.UtcNow
-        };
-
-        await _context.Clients.AddAsync(client);
-        await _context.SaveChangesAsync();
-
-        // 1. Tags
-        if (dto.TagIds != null && dto.TagIds.Count > 0)
-        {
-            foreach (var tId in dto.TagIds)
-            {
-                await _context.ClientTags.AddAsync(new ClientTag
-                {
-                    BranchId = branchId,
-                    ClientId = client.Id,
-                    TagLookupValueId = tId,
-                    InsertDate = DateTime.UtcNow
-                });
-            }
-            await _context.SaveChangesAsync();
-        }
-
-        // 2. Initial Vehicle (if provided)
-        if (dto.InitialVehicle != null && !string.IsNullOrWhiteSpace(dto.InitialVehicle.PlateNumber))
-        {
-            var vehicle = new Vehicle
-            {
-                BranchId = branchId,
-                ClientId = client.Id,
-                PlateNumber = dto.InitialVehicle.PlateNumber.Trim(),
-                Brand = dto.InitialVehicle.Brand?.Trim(),
-                BrandLookupId = dto.InitialVehicle.BrandLookupId,
-                Model = dto.InitialVehicle.Model?.Trim(),
-                Year = dto.InitialVehicle.Year,
-                Color = dto.InitialVehicle.Color?.Trim(),
-                ColorLookupId = dto.InitialVehicle.ColorLookupId,
-                VIN = dto.InitialVehicle.VIN?.Trim(),
-                CurrentMileage = dto.InitialVehicle.CurrentMileage,
-                FuelType = dto.InitialVehicle.FuelType?.Trim(),
-                FuelTypeLookupId = dto.InitialVehicle.FuelTypeLookupId,
-                Notes = dto.InitialVehicle.Notes?.Trim(),
-                IsActive = true,
-                InsertDate = DateTime.UtcNow
-            };
-            await _context.Vehicles.AddAsync(vehicle);
-
-            // Also keep legacy fields synchronized
-            client.CarPlate = vehicle.PlateNumber;
-            client.CarModel = $"{vehicle.Brand} {vehicle.Model}".Trim();
-            await _context.SaveChangesAsync();
-        }
-
-        return Ok(new SingleObjectResponseModel<object>
-        {
-            ErrorCode = ErrorCatalog.noError,
-            IsDone = true,
-            ReturnMessage = "تمت إضافة ملف العميل ومركبته بنجاح.",
-            SingleObject = new { client.Id, client.Name }
-        });
     }
 
     [HttpPut("{id}")]
@@ -498,12 +559,18 @@ public class ClientsController : ControllerBase
         if (dto.TagIds != null)
         {
             _context.ClientTags.RemoveRange(client.Tags);
+            var lookupLabels = await _context.LookupValues
+                .Where(lv => dto.TagIds.Contains(lv.Id))
+                .ToDictionaryAsync(lv => lv.Id, lv => lv.LabelAr ?? lv.Value ?? "وسم");
+
             foreach (var tId in dto.TagIds)
             {
+                var tagName = lookupLabels.TryGetValue(tId, out var lbl) ? lbl : "وسم";
                 await _context.ClientTags.AddAsync(new ClientTag
                 {
                     BranchId = branchId,
                     ClientId = client.Id,
+                    TagName = tagName,
                     TagLookupValueId = tId,
                     InsertDate = DateTime.UtcNow
                 });
@@ -618,9 +685,9 @@ public class ClientsController : ControllerBase
             BranchId = branchId,
             ClientId = id,
             PlateNumber = dto.PlateNumber.Trim(),
-            Brand = dto.Brand?.Trim(),
+            Brand = string.IsNullOrWhiteSpace(dto.Brand) ? "غير محدد" : dto.Brand.Trim(),
             BrandLookupId = dto.BrandLookupId,
-            Model = dto.Model?.Trim(),
+            Model = dto.Model?.Trim() ?? "",
             Year = dto.Year,
             Color = dto.Color?.Trim(),
             ColorLookupId = dto.ColorLookupId,
@@ -812,10 +879,18 @@ public class ClientsController : ControllerBase
             if (client == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل غير موجود." });
 
-            // 1. Decrease client balance
-            client.CurrentBalance -= dto.Amount;
+            if (dto.JobCardId.HasValue && dto.JobCardId.Value > 0)
+            {
+                var jc = await _context.JobCards.FirstOrDefaultAsync(j => j.Id == dto.JobCardId.Value && !j.IsDeleted);
+                if (jc != null)
+                {
+                    jc.PaidAmount += dto.Amount;
+                    jc.RemainingBalance = Math.Max(0, jc.TotalAmount - jc.PaidAmount);
+                    if (jc.RemainingBalance == 0) jc.Status = JobCardStatus.Paid;
+                }
+            }
 
-            // 2. Create ClientPayment record
+            // 1. Create ClientPayment record
             var payment = new ClientPayment
             {
                 BranchId = branchId,
@@ -867,6 +942,7 @@ public class ClientsController : ControllerBase
             }
 
             await _context.SaveChangesAsync();
+            await RecalculateClientBalanceInternalAsync(_context, client.Id, branchId);
             await transaction.CommitAsync();
 
             return Ok(new SingleObjectResponseModel<object>

@@ -36,6 +36,136 @@ public class PosController : ControllerBase
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
+    [HttpGet("products")]
+    public async Task<IActionResult> GetPosCatalog([FromQuery] string? q = null)
+    {
+        var branchId = GetCurrentBranchId();
+        var cairoNow = DateTime.UtcNow.AddHours(2).Date;
+
+        var productsQuery = _context.Products
+            .AsNoTracking()
+            .Include(p => p.Category)
+            .Include(p => p.Packages.Where(pk => !pk.IsDeleted))
+            .Include(p => p.Batches.Where(b => !b.IsDeleted && b.QuantityRemaining > 0))
+            .Where(p => p.BranchId == branchId && !p.IsDeleted);
+
+        var rawProducts = await productsQuery
+            .OrderByDescending(p => p.CurrentQuantity > 0)
+            .ThenBy(p => p.Name)
+            .ToListAsync();
+
+        var serialCounts = await _context.ProductItems
+            .AsNoTracking()
+            .Where(pi => pi.BranchId == branchId && !pi.IsDeleted && pi.Status == ProductItemStatus.InStock)
+            .GroupBy(pi => pi.ProductId)
+            .Select(g => new { ProductId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.ProductId, x => x.Count);
+
+        var items = rawProducts.Select(p =>
+        {
+            var nonExpiredBatches = p.Batches
+                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoNow)
+                .ToList();
+
+            decimal sellableQty = nonExpiredBatches.Any()
+                ? nonExpiredBatches.Sum(b => b.QuantityRemaining)
+                : (p.Batches.Any() ? 0 : p.CurrentQuantity);
+
+            if (p.TrackSerialNumbers)
+            {
+                int inStockSerials = serialCounts.TryGetValue(p.Id, out int sc) ? sc : 0;
+                sellableQty = Math.Min(sellableQty, inStockSerials);
+            }
+
+            var earliestExpiry = nonExpiredBatches
+                .Where(b => b.ExpiryDate.HasValue)
+                .OrderBy(b => b.ExpiryDate)
+                .Select(b => b.ExpiryDate)
+                .FirstOrDefault();
+
+            int? daysToExp = earliestExpiry.HasValue
+                ? (int)(earliestExpiry.Value.Date - cairoNow).TotalDays
+                : null;
+
+            int inStockSer = serialCounts.TryGetValue(p.Id, out int c) ? c : 0;
+            int missingSerials = p.TrackSerialNumbers ? Math.Max(0, (int)p.CurrentQuantity - inStockSer) : 0;
+
+            return new PosProductCatalogItemDto
+            {
+                Id = p.Id,
+                Name = p.Name,
+                NormalizedName = Service_API.Helpers.ArabicNormalizer.Normalize(p.Name),
+                SKU = p.SKU,
+                Barcode = p.Barcode,
+                CategoryId = p.CategoryId,
+                CategoryName = p.Category?.Name ?? "بدون تصنيف",
+                Unit = p.Unit ?? "قطعة",
+                CurrentQuantity = p.CurrentQuantity,
+                SellableQuantity = sellableQty,
+                MinQuantity = p.MinQuantity,
+                UnitPrice = p.UnitPrice ?? 0m,
+                CostPrice = p.PurchasePrice ?? 0m,
+                IsUnpriced = !p.UnitPrice.HasValue || p.UnitPrice.Value <= 0,
+                TrackSerialNumbers = p.TrackSerialNumbers,
+                HasExpiryDate = p.HasExpiryDate,
+                EarliestExpiryDate = earliestExpiry,
+                DaysToExpiry = daysToExp,
+                DefaultShelfLocation = nonExpiredBatches.OrderBy(b => b.ReceivedDate).FirstOrDefault()?.ShelfLocation ?? p.DefaultShelfLocation,
+                MissingSerialsCount = missingSerials,
+                Packages = p.Packages.Select(pk => new PosPackageOptionDto
+                {
+                    Id = pk.Id,
+                    Name = pk.Name,
+                    Multiplier = pk.Multiplier,
+                    Barcode = pk.Barcode,
+                    SalePrice = pk.SalePrice
+                }).ToList()
+            };
+        }).ToList();
+
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var normQ = Service_API.Helpers.ArabicNormalizer.Normalize(q);
+            items = items.Where(x =>
+                x.NormalizedName.Contains(normQ) ||
+                x.SKU.ToLowerInvariant().Contains(normQ) ||
+                x.Barcode.ToLowerInvariant().Contains(normQ) ||
+                x.Packages.Any(pk => !string.IsNullOrWhiteSpace(pk.Barcode) && pk.Barcode.ToLowerInvariant().Contains(normQ))
+            ).ToList();
+        }
+
+        return Ok(new ListOfObjectsResponseModel<PosProductCatalogItemDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب كتالوج نقطة البيع بنجاح",
+            Objects = items,
+            TotalCount = items.Count
+        });
+    }
+
+    [HttpPatch("products/{id}/price")]
+    [Authorize(Roles = "Admin,Manager,Supervisor,SuperAdmin")]
+    public async Task<IActionResult> QuickUpdateProductPrice([FromRoute] int id, [FromBody] QuickPriceUpdateDto dto)
+    {
+        if (dto.SellingPrice <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "سعر البيع يجب أن يكون أكبر من صفر." });
+
+        var branchId = GetCurrentBranchId();
+        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == id && p.BranchId == branchId && !p.IsDeleted);
+        if (product == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الصنف غير موجود." });
+
+        product.UnitPrice = dto.SellingPrice;
+        product.LastUpdate = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم تسعير الصنف '{product.Name}' بسعر {dto.SellingPrice:0.##} ج.م بنجاح."
+        });
+    }
+
     [HttpGet("invoices")]
     public async Task<IActionResult> GetInvoices([FromQuery] string? search = null, [FromQuery] DateTime? date = null)
     {
@@ -115,18 +245,20 @@ public class PosController : ControllerBase
         var branchId = GetCurrentBranchId();
         var userName = User.Identity?.Name ?? "الكاشير";
 
-        // Requirement G.2: Cash Drawer must be open
-        var activeDrawer = await _context.DailyClosings
-            .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
-
-        if (activeDrawer == null)
+        try
         {
-            return BadRequest(new SingleObjectResponseModel
+            // Requirement G.2: Cash Drawer must be open
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+
+            if (activeDrawer == null)
             {
-                IsDone = false,
-                ReturnMessage = "لا يمكن إتمام عملية البيع: درج النقدية مغلق. يرجى فتح درج النقدية وبدء وردية العمل أولاً من شاشة المالية."
-            });
-        }
+                return BadRequest(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = "لا يمكن إتمام عملية البيع: درج النقدية مغلق. يرجى فتح درج النقدية وبدء وردية العمل أولاً من شاشة المالية."
+                });
+            }
 
         // Requirement G.5: Sells products only, never services
         foreach (var it in dto.Items)
@@ -147,6 +279,14 @@ public class PosController : ControllerBase
                 {
                     IsDone = false,
                     ReturnMessage = $"الصنف #{it.ProductId} غير موجود أو تم حذفه."
+                });
+            }
+            if (!product.UnitPrice.HasValue || product.UnitPrice.Value <= 0)
+            {
+                return BadRequest(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = $"الصنف '{product.Name}' مسجل بدون سعر بيع. يرجى تسعيره أولاً من شاشة الأصناف أو نقطة البيع قبل بيعه."
                 });
             }
         }
@@ -175,7 +315,8 @@ public class PosController : ControllerBase
             Quantity = it.Quantity,
             PackageId = it.PackageId,
             PackageMultiplier = it.PackageMultiplier > 0 ? it.PackageMultiplier : 1m,
-            UnitName = it.UnitName
+            UnitName = it.UnitName,
+            SerialNumbers = it.SerialNumbers
         }).ToList();
 
         // Step 1: Pre-allocate stock via Centralized Engine
@@ -271,6 +412,19 @@ public class PosController : ControllerBase
                 InsertDate = DateTime.UtcNow
             };
             await _context.PosInvoiceItems.AddAsync(lineItem);
+            await _context.SaveChangesAsync();
+
+            if (it.SerialNumbers != null && it.SerialNumbers.Any())
+            {
+                var soldSerials = await _context.ProductItems
+                    .Where(pi => pi.BranchId == branchId && pi.ProductId == it.ProductId && it.SerialNumbers.Contains(pi.SerialNumber))
+                    .ToListAsync();
+                foreach (var pi in soldSerials)
+                {
+                    pi.PosInvoiceItemId = lineItem.Id;
+                    pi.ClientId = client?.Id;
+                }
+            }
         }
 
         // Financial & Cash Drawer updates
@@ -326,6 +480,24 @@ public class PosController : ControllerBase
             SingleObject = MapToDto(loadedInvoice!)
         });
     }
+    catch (DbUpdateException dbEx)
+    {
+        var innerMsg = dbEx.InnerException?.InnerException?.Message ?? dbEx.InnerException?.Message ?? dbEx.Message;
+        return BadRequest(new SingleObjectResponseModel
+        {
+            IsDone = false,
+            ReturnMessage = $"تعذر إتمام عملية البيع بقاعدة البيانات: {innerMsg}"
+        });
+    }
+    catch (Exception ex)
+    {
+        return BadRequest(new SingleObjectResponseModel
+        {
+            IsDone = false,
+            ReturnMessage = $"حدث خطأ أثناء حفظ فاتورة البيع: {ex.Message}"
+        });
+    }
+}
 
     [HttpPost("refund")]
     public async Task<IActionResult> RefundSale([FromBody] PosRefundDto dto)
@@ -338,7 +510,9 @@ public class PosController : ControllerBase
         var branchId = GetCurrentBranchId();
         var userName = User.Identity?.Name ?? "الكاشير";
 
-        var invoice = await _context.PosInvoices
+        try
+        {
+            var invoice = await _context.PosInvoices
             .Include(i => i.Client)
             .Include(i => i.Items)
             .FirstOrDefaultAsync(i => i.Id == dto.PosInvoiceId && i.BranchId == branchId && !i.IsDeleted);
@@ -439,6 +613,24 @@ public class PosController : ControllerBase
             ReturnMessage = $"تم إتمام استرجاع البضاعة واسترداد مبلغ {totalRefundAmount:N2} ج.م بنجاح."
         });
     }
+    catch (DbUpdateException dbEx)
+    {
+        var innerMsg = dbEx.InnerException?.InnerException?.Message ?? dbEx.InnerException?.Message ?? dbEx.Message;
+        return BadRequest(new SingleObjectResponseModel
+        {
+            IsDone = false,
+            ReturnMessage = $"تعذر إتمام عملية الاسترجاع بقاعدة البيانات: {innerMsg}"
+        });
+    }
+    catch (Exception ex)
+    {
+        return BadRequest(new SingleObjectResponseModel
+        {
+            IsDone = false,
+            ReturnMessage = $"حدث خطأ أثناء استرجاع البضاعة: {ex.Message}"
+        });
+    }
+}
 
     private static PosInvoiceDto MapToDto(PosInvoice i)
     {
@@ -460,7 +652,9 @@ public class PosController : ControllerBase
             PaidAmount = i.PaidAmount,
             PaymentMethod = i.PaymentMethod,
             TotalCostOfGoodsSold = i.TotalCostOfGoodsSold,
+            ReturnedAmount = i.ReturnedAmount,
             IsReturned = i.IsReturned,
+            DocumentToken = i.DocumentToken,
             Notes = i.Notes,
             CreatedByUserName = i.CreatedByUserName,
             Items = i.Items.Where(it => !it.IsDeleted).Select(it => new PosInvoiceItemDto

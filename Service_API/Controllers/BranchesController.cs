@@ -398,6 +398,35 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         if (dto.ContactEmail != null) branch.ContactEmail = dto.ContactEmail;
         if (dto.LogoUrl != null) branch.LogoUrl = dto.LogoUrl;
 
+        // Structured Document & Invoice Settings
+        if (dto.Address != null) branch.Address = dto.Address;
+        if (dto.TaxNumber != null) branch.TaxNumber = dto.TaxNumber;
+        if (dto.CommercialRegister != null) branch.CommercialRegister = dto.CommercialRegister;
+        if (dto.InvoiceTitle != null) branch.InvoiceTitle = dto.InvoiceTitle;
+        if (dto.DefaultPaperSize != null) branch.DefaultPaperSize = dto.DefaultPaperSize;
+        if (dto.ShowLogo.HasValue) branch.ShowLogo = dto.ShowLogo.Value;
+        if (dto.ShowQR.HasValue) branch.ShowQR = dto.ShowQR.Value;
+        if (dto.ShowCarDetails.HasValue) branch.ShowCarDetails = dto.ShowCarDetails.Value;
+        if (dto.ShowMechanic.HasValue) branch.ShowMechanic = dto.ShowMechanic.Value;
+        if (dto.ShowNotes.HasValue) branch.ShowNotes = dto.ShowNotes.Value;
+        if (dto.FooterText != null) branch.FooterText = dto.FooterText;
+        if (dto.WarrantyTermsText != null) branch.WarrantyTermsText = dto.WarrantyTermsText;
+        if (dto.ThankYouMessage != null) branch.ThankYouMessage = dto.ThankYouMessage;
+        if (dto.PrimaryColor != null) branch.PrimaryColor = dto.PrimaryColor;
+        if (dto.NumberingPrefix != null) branch.NumberingPrefix = dto.NumberingPrefix;
+        if (dto.InvoiceLanguage != null) branch.InvoiceLanguage = dto.InvoiceLanguage;
+        if (dto.SignatureLines != null) branch.SignatureLines = dto.SignatureLines;
+
+        // Operational Thresholds
+        if (dto.ExpiryAlertDays.HasValue && dto.ExpiryAlertDays.Value > 0) branch.ExpiryAlertDays = dto.ExpiryAlertDays.Value;
+        if (dto.AutoPostExpiredDamage.HasValue) branch.AutoPostExpiredDamage = dto.AutoPostExpiredDamage.Value;
+        if (dto.DamageApprovalThreshold.HasValue) branch.DamageApprovalThreshold = dto.DamageApprovalThreshold.Value;
+        if (dto.MarginMinPercent.HasValue) branch.MarginMinPercent = dto.MarginMinPercent.Value;
+        if (dto.MarginMaxPercent.HasValue) branch.MarginMaxPercent = dto.MarginMaxPercent.Value;
+        if (dto.CostDiffWarnPercent.HasValue) branch.CostDiffWarnPercent = dto.CostDiffWarnPercent.Value;
+        if (dto.ReturnWindowDays.HasValue) branch.ReturnWindowDays = dto.ReturnWindowDays.Value;
+        if (dto.ReturnApprovalThreshold.HasValue) branch.ReturnApprovalThreshold = dto.ReturnApprovalThreshold.Value;
+
         if (!string.IsNullOrWhiteSpace(dto.Currency))
         {
             var curr = dto.Currency.Trim();

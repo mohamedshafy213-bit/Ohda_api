@@ -7,6 +7,7 @@ public class SalePostingItemRequest
     public int? PackageId { get; set; }
     public decimal PackageMultiplier { get; set; } = 1;
     public string? UnitName { get; set; }
+    public List<string>? SerialNumbers { get; set; }
 }
 
 public class AllocatedBatchItem

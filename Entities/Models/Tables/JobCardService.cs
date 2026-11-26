@@ -13,5 +13,8 @@ public class JobCardService : TenantBaseTable
     public string ServiceName { get; set; } = string.Empty;
     public string Category { get; set; } = "ميكانيكا";
     public decimal Price { get; set; }
+    public decimal ReturnedAmount { get; set; } = 0;
+    public int? TechnicianId { get; set; }
+    public decimal CommissionAmount { get; set; } = 0;
     public string? Notes { get; set; }
 }

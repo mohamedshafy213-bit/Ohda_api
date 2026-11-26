@@ -10,10 +10,12 @@ namespace Service_API.Services;
 public class InventoryAllocationService : IInventoryAllocationService
 {
     private readonly RepositoryContext _context;
+    private readonly ISystemClock _clock;
 
-    public InventoryAllocationService(RepositoryContext context)
+    public InventoryAllocationService(RepositoryContext context, ISystemClock? clock = null)
     {
         _context = context;
+        _clock = clock ?? new EgyptSystemClock();
     }
 
     public async Task<SalePostingResult> AllocateAndDeductSaleAsync(
@@ -37,7 +39,7 @@ public class InventoryAllocationService : IInventoryAllocationService
             TotalBaseQuantity = g.Sum(i => i.Quantity * (i.PackageMultiplier > 0 ? i.PackageMultiplier : 1m))
         }).ToList();
 
-        // Step 1: Pre-check availability for ALL products across their batches
+        // Step 1: Pre-check availability for ALL products across their batches & serials
         foreach (var req in productTotals)
         {
             var product = await _context.Products
@@ -53,24 +55,97 @@ public class InventoryAllocationService : IInventoryAllocationService
                 };
             }
 
-            var totalAvailableInBatches = await _context.ProductBatches
+            if (product.TrackSerialNumbers)
+            {
+                if (req.TotalBaseQuantity % 1 != 0)
+                    return new SalePostingResult { Success = false, ErrorMessage = $"الصنف '{product.Name}' مسجل بأرقام تسلسلية ولا يقبل كسوراً في الكمية." };
+
+                int neededSerials = (int)req.TotalBaseQuantity;
+                int availableSerials = await _context.ProductItems
+                    .CountAsync(pi => pi.BranchId == branchId && pi.ProductId == product.Id && !pi.IsDeleted && pi.Status == ProductItemStatus.InStock);
+
+                if (availableSerials < neededSerials)
+                {
+                    return new SalePostingResult
+                    {
+                        Success = false,
+                        ErrorMessage = $"الصنف '{product.Name}' به وحدات لم تُسجّل أرقامها التسلسلية بعد. المتاح بسيريال بالمخزن: {availableSerials} والمطلوب: {neededSerials}."
+                    };
+                }
+
+                var providedSerials = items
+                    .Where(i => i.ProductId == req.ProductId && i.SerialNumbers != null)
+                    .SelectMany(i => i.SerialNumbers!)
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Select(s => s.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (providedSerials.Count != neededSerials)
+                {
+                    return new SalePostingResult
+                    {
+                        Success = false,
+                        ErrorMessage = $"الصنف '{product.Name}' يتطلب مسح أو اختيار {neededSerials} رقم تسلسلي بالضبط قبل إتمام البيع."
+                    };
+                }
+
+                var matchedSerialItems = await _context.ProductItems
+                    .Include(pi => pi.Batch)
+                    .Where(pi => pi.BranchId == branchId && pi.ProductId == product.Id && !pi.IsDeleted &&
+                                 pi.Status == ProductItemStatus.InStock && providedSerials.Contains(pi.SerialNumber))
+                    .ToListAsync();
+
+                if (matchedSerialItems.Count != neededSerials)
+                {
+                    return new SalePostingResult
+                    {
+                        Success = false,
+                        ErrorMessage = $"بعض الأرقام التسلسلية المختارة للصنف '{product.Name}' غير متوفرة في المخزن أو تم صرفها."
+                    };
+                }
+
+                foreach (var pi in matchedSerialItems)
+                {
+                    if (pi.Batch != null && pi.Batch.ExpiryDate.HasValue && pi.Batch.ExpiryDate.Value.Date <= _clock.CairoToday)
+                    {
+                        return new SalePostingResult
+                        {
+                            Success = false,
+                            ErrorMessage = $"السيريال '{pi.SerialNumber}' تابع لدفعة منتهية الصلاحية ({pi.Batch.BatchCode}) ولا يمكن بيعه."
+                        };
+                    }
+                }
+            }
+
+            var cairoToday = _clock.CairoToday;
+            var allBatchesWithStock = await _context.ProductBatches
                 .Where(b => b.ProductId == req.ProductId && b.BranchId == branchId && b.QuantityRemaining > 0 && !b.IsDeleted)
-                .SumAsync(b => b.QuantityRemaining);
+                .ToListAsync();
+
+            var totalAvailableInBatches = allBatchesWithStock
+                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday)
+                .Sum(b => b.QuantityRemaining);
 
             if (totalAvailableInBatches < req.TotalBaseQuantity)
             {
                 string unitLabel = string.IsNullOrWhiteSpace(product.Unit) ? "وحدة" : product.Unit;
+                decimal expiredQty = allBatchesWithStock
+                    .Where(b => b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= cairoToday)
+                    .Sum(b => b.QuantityRemaining);
+                string expiredNote = expiredQty > 0 ? $" (تنبيه: يوجد {expiredQty:G29} {unitLabel} منتهي الصلاحية لا يمكن بيعه ويجب تكهينه كتالف)" : "";
                 return new SalePostingResult
                 {
                     Success = false,
-                    ErrorMessage = $"الرصيد المتاح من الصنف '{product.Name}' غير كافٍ. المطلوب: {req.TotalBaseQuantity:G29} {unitLabel}، المتوفر الفعلي في المخزن: {totalAvailableInBatches:G29} {unitLabel}."
+                    ErrorMessage = $"الرصيد الصالح للبيع من الصنف '{product.Name}' غير كافٍ. المطلوب: {req.TotalBaseQuantity:G29} {unitLabel}، المتوفر الصالح: {totalAvailableInBatches:G29} {unitLabel}.{expiredNote}"
                 };
             }
         }
 
-        // Step 2: Allocate from batches (FEFO if product has expiry, otherwise FIFO)
+        // Step 2: Allocate from non-expired batches (FEFO if product has expiry, otherwise FIFO)
         var allocations = new List<AllocatedBatchItem>();
         decimal totalCogs = 0m;
+        var allocationToday = _clock.CairoToday;
 
         foreach (var req in productTotals)
         {
@@ -78,26 +153,105 @@ public class InventoryAllocationService : IInventoryAllocationService
                 .FirstOrDefaultAsync(p => p.Id == req.ProductId && !p.IsDeleted);
             if (product == null) continue;
 
-            var batchesQuery = _context.ProductBatches
-                .Where(b => b.ProductId == req.ProductId && b.BranchId == branchId && b.QuantityRemaining > 0 && !b.IsDeleted);
+            // Serialized item exact-batch allocation
+            if (product.TrackSerialNumbers)
+            {
+                var providedSerials = items
+                    .Where(i => i.ProductId == req.ProductId && i.SerialNumbers != null)
+                    .SelectMany(i => i.SerialNumbers!)
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Select(s => s.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var serialEntities = await _context.ProductItems
+                    .Include(pi => pi.Batch)
+                    .Where(pi => pi.BranchId == branchId && pi.ProductId == product.Id && !pi.IsDeleted &&
+                                 pi.Status == ProductItemStatus.InStock && providedSerials.Contains(pi.SerialNumber))
+                    .ToListAsync();
+
+                foreach (var sEntity in serialEntities)
+                {
+                    ProductBatch? b = sEntity.Batch;
+                    if (b == null || b.QuantityRemaining <= 0 || b.IsDeleted)
+                    {
+                        b = await _context.ProductBatches
+                            .Where(x => x.ProductId == product.Id && x.BranchId == branchId && x.QuantityRemaining > 0 && !x.IsDeleted)
+                            .OrderBy(x => x.ReceivedDate)
+                            .FirstOrDefaultAsync();
+                    }
+                    if (b != null)
+                    {
+                        b.QuantityRemaining = Math.Max(0, b.QuantityRemaining - 1);
+                        b.LastUpdate = _clock.UtcNow;
+                    }
+                    decimal unitCost = b?.CostPerBaseUnit ?? product.PurchasePrice ?? 0m;
+                    totalCogs += unitCost;
+                    decimal qtyBefore = product.CurrentQuantity;
+                    product.CurrentQuantity = Math.Max(0, product.CurrentQuantity - 1);
+
+                    sEntity.Status = ProductItemStatus.Exited;
+                    sEntity.ExitDate = _clock.UtcNow;
+                    sEntity.SaleDate = _clock.UtcNow;
+                    sEntity.RecipientName = customerInfo;
+                    sEntity.LastUpdate = _clock.UtcNow;
+
+                    allocations.Add(new AllocatedBatchItem
+                    {
+                        ProductId = product.Id,
+                        ProductName = product.Name,
+                        BatchId = b?.Id ?? 0,
+                        BatchCode = b?.BatchCode ?? "SERIAL",
+                        ShelfLocation = b?.ShelfLocation ?? product.DefaultShelfLocation,
+                        QuantityAllocated = 1,
+                        CostPerBaseUnit = unitCost
+                    });
+
+                    await _context.StockMovements.AddAsync(new StockMovement
+                    {
+                        ProductId = product.Id,
+                        BranchId = branchId,
+                        BatchId = b?.Id,
+                        MovementType = StockMovementType.SaleOut,
+                        Quantity = 1,
+                        QuantityBefore = qtyBefore,
+                        QuantityAfter = product.CurrentQuantity,
+                        CostPrice = unitCost,
+                        UnitPrice = product.UnitPrice,
+                        DocumentType = documentType,
+                        DocumentId = documentId,
+                        Reference = $"{documentNumber} - سيريال {sEntity.SerialNumber}",
+                        MovementDate = _clock.UtcNow,
+                        UserName = userName
+                    });
+                }
+                continue;
+            }
+
+            var candidateBatches = await _context.ProductBatches
+                .Where(b => b.ProductId == req.ProductId && b.BranchId == branchId && b.QuantityRemaining > 0 && !b.IsDeleted)
+                .ToListAsync();
+
+            var nonExpired = candidateBatches
+                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > allocationToday);
 
             List<ProductBatch> batches;
             if (product.HasExpiryDate)
             {
                 // FEFO: Earliest Expiry First, then oldest received
-                batches = await batchesQuery
+                batches = nonExpired
                     .OrderBy(b => b.ExpiryDate.HasValue ? b.ExpiryDate.Value : DateTime.MaxValue)
                     .ThenBy(b => b.ReceivedDate)
                     .ThenBy(b => b.Id)
-                    .ToListAsync();
+                    .ToList();
             }
             else
             {
                 // FIFO: Oldest Received First
-                batches = await batchesQuery
+                batches = nonExpired
                     .OrderBy(b => b.ReceivedDate)
                     .ThenBy(b => b.Id)
-                    .ToListAsync();
+                    .ToList();
             }
 
             decimal remainingToDeduct = req.TotalBaseQuantity;

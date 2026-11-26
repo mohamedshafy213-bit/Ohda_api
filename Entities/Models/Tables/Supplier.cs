@@ -12,4 +12,6 @@ public class Supplier : TenantBaseTable
     public string? Address { get; set; }
     public string? Notes { get; set; }
     public decimal CurrentBalance { get; set; } = 0; // > 0: علينا له، < 0: لنا عنده
+    public decimal OpeningBalance { get; set; } = 0;
+    public bool IsOpeningBalanceLocked { get; set; } = false;
 }

@@ -4,6 +4,8 @@ using Entities.Models.Databases;
 using Entities.Models.Enums;
 using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,10 +17,12 @@ namespace Service_API.Controllers;
 public class ExpenseController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly IWebHostEnvironment _env;
 
-    public ExpenseController(RepositoryContext context)
+    public ExpenseController(RepositoryContext context, IWebHostEnvironment env)
     {
         _context = context;
+        _env = env;
     }
 
     [HttpGet]
@@ -100,13 +104,18 @@ public class ExpenseController : ControllerBase
         }
 
         var branchId = GetCurrentBranchId();
+        var expDate = dto.ExpenseDate ?? DateTime.UtcNow;
+
+        var isMonthLocked = await _context.MonthClosings.AnyAsync(c => c.BranchId == branchId && !c.IsDeleted && c.IsLocked && c.Month == expDate.Month && c.Year == expDate.Year);
+        if (isMonthLocked)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"لا يمكن تسجيل مصروف في شهر {expDate.Month}/{expDate.Year} لأنه مغلق ومعتمد." });
 
         var expense = new Expense
         {
             BranchId = branchId,
             ExpenseType = dto.ExpenseType,
             Amount = dto.Amount,
-            ExpenseDate = dto.ExpenseDate ?? DateTime.UtcNow,
+            ExpenseDate = expDate.Kind == DateTimeKind.Utc ? expDate : DateTime.SpecifyKind(expDate, DateTimeKind.Utc),
             PaymentMethod = dto.PaymentMethod,
             SupplierId = dto.SupplierId,
             SupplierName = supplierName,
@@ -181,155 +190,395 @@ public class ExpenseController : ControllerBase
     }
 
     [HttpPost("purchase")]
-    public async Task<IActionResult> RecordSupplierPurchase([FromBody] SupplierPurchaseCreateDto dto)
+    public Task<IActionResult> RecordSupplierPurchase([FromBody] SupplierPurchaseCreateDto dto)
     {
-        if (dto.ProductId <= 0 || dto.Quantity <= 0 || dto.UnitCost <= 0)
-            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات فاتورة الشراء غير مكتملة." });
+        return Task.FromResult<IActionResult>(BadRequest(new SingleObjectResponseModel
+        {
+            IsDone = false,
+            ReturnMessage = "تم إيقاف التوريد المختصر من المصروفات. يرجى تسجيل المشتريات حصراً من شاشة (المشتريات وتوريد البضاعة) لضمان إنشاء الدفعات وتحديث المخزون بشكل سليم."
+        }));
+    }
 
-        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == dto.ProductId && !p.IsDeleted);
-        if (product == null)
-            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المنتج غير موجود." });
+    [HttpPost("upload-receipt")]
+    public async Task<IActionResult> UploadReceipt(IFormFile file)
+    {
+        if (file == null || file.Length == 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "يرجى اختيار ملف صالح." });
+
+        var allowedExtensions = new[] { ".jpg", ".jpeg", ".png", ".webp", ".pdf" };
+        var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (!allowedExtensions.Contains(ext))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "صيغة الملف غير مدعومة. المسموح: JPG, PNG, WEBP, PDF." });
+
+        var uploadsFolder = Path.Combine(_env.WebRootPath ?? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"), "uploads", "expenses");
+        if (!Directory.Exists(uploadsFolder))
+            Directory.CreateDirectory(uploadsFolder);
+
+        var uniqueFileName = $"exp_{Guid.NewGuid():N}{ext}";
+        var filePath = Path.Combine(uploadsFolder, uniqueFileName);
+
+        using (var stream = new FileStream(filePath, FileMode.Create))
+        {
+            await file.CopyToAsync(stream);
+        }
+
+        var relativeUrl = $"/uploads/expenses/{uniqueFileName}";
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = "تم رفع صورة الفاتورة بنجاح.",
+            SingleObject = new { FileUrl = relativeUrl }
+        });
+    }
+
+    // ==================== FIXED EXPENSES CRUD & MONTHLY RECORDING ====================
+
+    [HttpGet("fixed-templates")]
+    public async Task<IActionResult> GetFixedTemplates()
+    {
+        var branchId = GetCurrentBranchId();
+        var list = await _context.FixedExpenseTemplates
+            .Where(t => t.BranchId == branchId && !t.IsDeleted)
+            .OrderBy(t => t.Name)
+            .Select(t => new FixedExpenseTemplateDto
+            {
+                Id = t.Id,
+                Name = t.Name,
+                ExpenseType = t.ExpenseType,
+                DefaultAmount = t.DefaultAmount,
+                DefaultPaymentMethod = t.DefaultPaymentMethod,
+                PayeeName = t.PayeeName,
+                Notes = t.Notes,
+                IsActive = t.IsActive
+            })
+            .ToListAsync();
+
+        return Ok(new ListOfObjectsResponseModel<FixedExpenseTemplateDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب بنود المصروفات الثابتة بنجاح",
+            Objects = list
+        });
+    }
+
+    [HttpPost("fixed-templates")]
+    public async Task<IActionResult> CreateFixedTemplate([FromBody] FixedExpenseTemplateCreateDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Name))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم المصروف الثابت مطلوب." });
+
+        var branchId = GetCurrentBranchId();
+        var template = new FixedExpenseTemplate
+        {
+            BranchId = branchId,
+            Name = dto.Name.Trim(),
+            ExpenseType = dto.ExpenseType,
+            DefaultAmount = Math.Max(0, dto.DefaultAmount),
+            DefaultPaymentMethod = dto.DefaultPaymentMethod,
+            PayeeName = dto.PayeeName?.Trim(),
+            Notes = dto.Notes?.Trim(),
+            IsActive = dto.IsActive,
+            InsertDate = DateTime.UtcNow
+        };
+
+        await _context.FixedExpenseTemplates.AddAsync(template);
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<FixedExpenseTemplateDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إضافة بند المصروف الثابت '{template.Name}' بنجاح.",
+            SingleObject = new FixedExpenseTemplateDto
+            {
+                Id = template.Id,
+                Name = template.Name,
+                ExpenseType = template.ExpenseType,
+                DefaultAmount = template.DefaultAmount,
+                DefaultPaymentMethod = template.DefaultPaymentMethod,
+                PayeeName = template.PayeeName,
+                Notes = template.Notes,
+                IsActive = template.IsActive
+            }
+        });
+    }
+
+    [HttpPut("fixed-templates/{id}")]
+    public async Task<IActionResult> UpdateFixedTemplate([FromRoute] int id, [FromBody] FixedExpenseTemplateCreateDto dto)
+    {
+        var branchId = GetCurrentBranchId();
+        var template = await _context.FixedExpenseTemplates.FirstOrDefaultAsync(t => t.Id == id && t.BranchId == branchId && !t.IsDeleted);
+        if (template == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بند المصروف الثابت غير موجود." });
+
+        if (string.IsNullOrWhiteSpace(dto.Name))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم المصروف الثابت مطلوب." });
+
+        template.Name = dto.Name.Trim();
+        template.ExpenseType = dto.ExpenseType;
+        template.DefaultAmount = Math.Max(0, dto.DefaultAmount);
+        template.DefaultPaymentMethod = dto.DefaultPaymentMethod;
+        template.PayeeName = dto.PayeeName?.Trim();
+        template.Notes = dto.Notes?.Trim();
+        template.IsActive = dto.IsActive;
+        template.LastUpdate = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<FixedExpenseTemplateDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تحديث بند المصروف الثابت بنجاح.",
+            SingleObject = new FixedExpenseTemplateDto
+            {
+                Id = template.Id,
+                Name = template.Name,
+                ExpenseType = template.ExpenseType,
+                DefaultAmount = template.DefaultAmount,
+                DefaultPaymentMethod = template.DefaultPaymentMethod,
+                PayeeName = template.PayeeName,
+                Notes = template.Notes,
+                IsActive = template.IsActive
+            }
+        });
+    }
+
+    [HttpDelete("fixed-templates/{id}")]
+    public async Task<IActionResult> DeleteFixedTemplate([FromRoute] int id)
+    {
+        var branchId = GetCurrentBranchId();
+        var template = await _context.FixedExpenseTemplates.FirstOrDefaultAsync(t => t.Id == id && t.BranchId == branchId && !t.IsDeleted);
+        if (template == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بند المصروف الثابت غير موجود." });
+
+        template.IsDeleted = true;
+        template.DeleteDate = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حذف بند المصروف الثابت بنجاح." });
+    }
+
+    [HttpGet("fixed-monthly-status")]
+    public async Task<IActionResult> GetFixedMonthlyStatus([FromQuery] int? month = null, [FromQuery] int? year = null)
+    {
+        var branchId = GetCurrentBranchId();
+        var now = DateTime.UtcNow;
+        int m = month ?? now.Month;
+        int y = year ?? now.Year;
+
+        var templates = await _context.FixedExpenseTemplates
+            .Where(t => t.BranchId == branchId && !t.IsDeleted && t.IsActive)
+            .OrderBy(t => t.Id)
+            .ToListAsync();
+
+        var monthExpenses = await _context.Expenses
+            .Where(e => e.BranchId == branchId && !e.IsDeleted && e.FixedExpenseTemplateId.HasValue &&
+                        ((e.BillingMonth == m && e.BillingYear == y) || (!e.BillingMonth.HasValue && e.ExpenseDate.Month == m && e.ExpenseDate.Year == y)))
+            .ToListAsync();
+
+        var result = templates.Select(t =>
+        {
+            var recorded = monthExpenses.FirstOrDefault(e => e.FixedExpenseTemplateId == t.Id);
+            return new FixedExpenseMonthlyStatusDto
+            {
+                TemplateId = t.Id,
+                Name = t.Name,
+                ExpenseType = t.ExpenseType,
+                ExpenseTypeText = t.ExpenseType switch
+                {
+                    ExpenseType.Water => "مياه",
+                    ExpenseType.Electricity => "كهرباء",
+                    ExpenseType.Rent => "إيجار",
+                    ExpenseType.Internet => "إنترنت وهاتف",
+                    ExpenseType.Maintenance => "صيانة دورية",
+                    _ => "مصروف ثابت"
+                },
+                DefaultAmount = t.DefaultAmount,
+                PayeeName = t.PayeeName,
+                Month = m,
+                Year = y,
+                IsRecorded = recorded != null,
+                ExpenseId = recorded?.Id,
+                ActualAmount = recorded?.Amount ?? t.DefaultAmount,
+                PaymentMethod = recorded?.PaymentMethod ?? t.DefaultPaymentMethod,
+                ExpenseDate = recorded?.ExpenseDate,
+                InvoiceNumber = recorded?.InvoiceNumber,
+                ReceiptAttachmentPath = recorded?.ReceiptAttachmentPath,
+                Notes = recorded?.Notes ?? t.Notes
+            };
+        }).ToList();
+
+        return Ok(new ListOfObjectsResponseModel<FixedExpenseMonthlyStatusDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"حالة المصروفات الثابتة لشهر {m}/{y}",
+            Objects = result
+        });
+    }
+
+    [HttpPost("fixed-record-monthly")]
+    public async Task<IActionResult> RecordMonthlyFixedExpense([FromBody] RecordMonthlyFixedExpenseDto dto)
+    {
+        if (dto.TemplateId <= 0 || dto.Month < 1 || dto.Month > 12 || dto.Year < 2000)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات البند أو الشهر غير صالحة." });
+
+        if (dto.Amount <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المبلغ الفعلي يجب أن يكون أكبر من صفر." });
+
+        var branchId = GetCurrentBranchId();
+        var isMonthLocked = await _context.MonthClosings.AnyAsync(c => c.BranchId == branchId && !c.IsDeleted && c.IsLocked && c.Month == dto.Month && c.Year == dto.Year);
+        if (isMonthLocked)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"شهر {dto.Month}/{dto.Year} مغلق ومعتمد ولا يمكن تعديل مصروفاته." });
+
+        var template = await _context.FixedExpenseTemplates.FirstOrDefaultAsync(t => t.Id == dto.TemplateId && t.BranchId == branchId && !t.IsDeleted);
+        if (template == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بند المصروف الثابت غير موجود." });
 
         var userName = User.Identity?.Name ?? "Admin";
         long? userId = null;
         var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
         if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
 
-        decimal totalAmount = dto.Quantity * dto.UnitCost;
-        decimal qtyBefore = product.CurrentQuantity;
-        decimal qtyAfter = qtyBefore + dto.Quantity;
+        var existing = await _context.Expenses.FirstOrDefaultAsync(e =>
+            e.BranchId == branchId && !e.IsDeleted &&
+            e.FixedExpenseTemplateId == template.Id &&
+            ((e.BillingMonth == dto.Month && e.BillingYear == dto.Year) ||
+             (!e.BillingMonth.HasValue && e.ExpenseDate.Month == dto.Month && e.ExpenseDate.Year == dto.Year)));
 
-        // 1. Update Product stock & Cost Price
-        product.CurrentQuantity = qtyAfter;
-        product.PurchasePrice = dto.UnitCost;
-        product.LastUpdate = DateTime.UtcNow;
-
-        var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && !i.IsDeleted);
-        if (inventory != null)
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        try
         {
-            inventory.Quantity = (int)qtyAfter;
-            inventory.LastUpdate = DateTime.UtcNow;
-        }
+            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
+                ? FinancialAccountType.BankAccount
+                : (dto.PaymentMethod == PaymentMethod.InstaPay)
+                    ? FinancialAccountType.InstaPay
+                    : FinancialAccountType.CashBox;
 
-        // 2. Add Stock Movement (PurchaseIn)
-        var movement = new StockMovement
-        {
-            ProductId = product.Id,
-            BranchId = product.BranchId,
-            MovementType = StockMovementType.PurchaseIn,
-            Quantity = dto.Quantity,
-            QuantityBefore = qtyBefore,
-            QuantityAfter = qtyAfter,
-            CostPrice = dto.UnitCost,
-            UnitPrice = product.UnitPrice,
-            Reference = string.IsNullOrWhiteSpace(dto.InvoiceNumber) ? "فاتورة توريد بضاعة" : $"فاتورة توريد رقم {dto.InvoiceNumber}",
-            Notes = dto.Notes ?? $"توريد مخزن للصنف {product.Name}",
-            MovementDate = dto.PurchaseDate ?? DateTime.UtcNow,
-            UserId = userId,
-            UserName = userName,
-            InsertDate = DateTime.UtcNow
-        };
-        await _context.StockMovements.AddAsync(movement);
+            var account = await _context.FinancialAccounts
+                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
+                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
 
-        // 3. Find Supplier name if provided
-        string? supplierName = null;
-        if (dto.SupplierId.HasValue)
-        {
-            var s = await _context.Suppliers.FirstOrDefaultAsync(x => x.Id == dto.SupplierId.Value);
-            supplierName = s?.CompanyName;
-        }
-
-        // 4. Record Expense automatically
-        var expense = new Expense
-        {
-            ExpenseType = ExpenseType.SupplierPurchase,
-            Amount = totalAmount,
-            ExpenseDate = dto.PurchaseDate ?? DateTime.UtcNow,
-            PaymentMethod = dto.PaymentMethod,
-            SupplierId = dto.SupplierId,
-            SupplierName = supplierName,
-            InvoiceNumber = dto.InvoiceNumber,
-            Notes = dto.Notes ?? $"شراء {dto.Quantity} {product.Unit} من {product.Name}",
-            ProductId = product.Id,
-            PurchasedQuantity = dto.Quantity,
-            UnitCost = dto.UnitCost,
-            UserId = userId,
-            UserName = userName,
-            InsertDate = DateTime.UtcNow
-        };
-        await _context.Expenses.AddAsync(expense);
-
-        await _context.SaveChangesAsync();
-
-        return Ok(new SingleObjectResponseModel<ExpenseDto>
-        {
-            IsDone = true,
-            ReturnMessage = $"تم تسجيل شراء البضاعة بقيمة {totalAmount} ج.م، وزيادة رصيد {product.Name} إلى {qtyAfter} {product.Unit}",
-            SingleObject = MapToDto(expense)
-        });
-    }
-
-    [HttpPost("generate-recurring")]
-    public async Task<IActionResult> GenerateMonthlyRecurringExpenses()
-    {
-        var userName = User.Identity?.Name ?? "Admin";
-        var now = DateTime.UtcNow;
-        int currentMonth = now.Month;
-        int currentYear = now.Year;
-
-        // Check if recurring bills were already recorded this month
-        var existingRecurring = await _context.Expenses
-            .Where(e => !e.IsDeleted && e.IsRecurring && e.ExpenseDate.Month == currentMonth && e.ExpenseDate.Year == currentYear)
-            .Select(e => e.ExpenseType)
-            .ToListAsync();
-
-        var templates = new List<(ExpenseType Type, string Name, decimal DefaultAmount)>
-        {
-            (ExpenseType.Rent, "إيجار مقر الورشة الشهري", 12000m),
-            (ExpenseType.Electricity, "فاتورة كهرباء الورشة", 2500m),
-            (ExpenseType.Water, "فاتورة مياه الورشة والمغسلة", 800m),
-            (ExpenseType.Internet, "اشتراك الإنترنت والهاتف", 400m)
-        };
-
-        var createdList = new List<Expense>();
-        foreach (var t in templates)
-        {
-            if (!existingRecurring.Contains(t.Type))
+            if (existing == null)
             {
-                var exp = new Expense
+                var expDate = dto.ExpenseDate ?? new DateTime(dto.Year, dto.Month, Math.Min(DateTime.UtcNow.Day, DateTime.DaysInMonth(dto.Year, dto.Month)), 12, 0, 0, DateTimeKind.Utc);
+                existing = new Expense
                 {
-                    ExpenseType = t.Type,
-                    Amount = t.DefaultAmount,
-                    ExpenseDate = now,
-                    PaymentMethod = PaymentMethod.Cash,
-                    InvoiceNumber = $"REC-{now:yyMM}-{t.Type}",
-                    Notes = t.Name,
+                    BranchId = branchId,
+                    ExpenseType = template.ExpenseType,
+                    Amount = dto.Amount,
+                    ExpenseDate = expDate.Kind == DateTimeKind.Utc ? expDate : DateTime.SpecifyKind(expDate, DateTimeKind.Utc),
+                    PaymentMethod = dto.PaymentMethod,
+                    SupplierName = template.PayeeName,
+                    InvoiceNumber = dto.InvoiceNumber ?? $"FIX-{dto.Year}{dto.Month:D2}-{template.Id}",
+                    Notes = string.IsNullOrWhiteSpace(dto.Notes) ? $"{template.Name} (شهر {dto.Month}/{dto.Year})" : dto.Notes,
+                    ReceiptAttachmentPath = dto.ReceiptAttachmentPath,
                     IsRecurring = true,
+                    FixedExpenseTemplateId = template.Id,
+                    BillingMonth = dto.Month,
+                    BillingYear = dto.Year,
+                    UserId = userId,
                     UserName = userName,
                     InsertDate = DateTime.UtcNow
                 };
-                await _context.Expenses.AddAsync(exp);
-                createdList.Add(exp);
-            }
-        }
+                await _context.Expenses.AddAsync(existing);
+                await _context.SaveChangesAsync();
 
-        if (!createdList.Any())
-        {
-            return Ok(new SingleObjectResponseModel
+                if (account != null)
+                {
+                    var balBefore = account.CurrentBalance;
+                    account.CurrentBalance -= dto.Amount;
+                    await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+                    {
+                        BranchId = branchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Expense,
+                        Amount = dto.Amount,
+                        BalanceBefore = balBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"مصروف ثابت: {template.Name} ({dto.Month}/{dto.Year})",
+                        ExpenseId = existing.Id,
+                        Notes = existing.Notes,
+                        UserName = userName,
+                        InsertDate = DateTime.UtcNow
+                    });
+                }
+
+                if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+                {
+                    var activeDrawer = await _context.DailyClosings.FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+                    if (activeDrawer != null)
+                    {
+                        activeDrawer.TotalCashOut += dto.Amount;
+                        activeDrawer.ExpectedCash -= dto.Amount;
+                        activeDrawer.LastUpdate = DateTime.UtcNow;
+                    }
+                }
+            }
+            else
+            {
+                // Adjust financial difference between old amount and new amount
+                decimal diff = dto.Amount - existing.Amount;
+                existing.Amount = dto.Amount;
+                existing.PaymentMethod = dto.PaymentMethod;
+                if (dto.ExpenseDate.HasValue) existing.ExpenseDate = dto.ExpenseDate.Value.Kind == DateTimeKind.Utc ? dto.ExpenseDate.Value : DateTime.SpecifyKind(dto.ExpenseDate.Value, DateTimeKind.Utc);
+                if (!string.IsNullOrWhiteSpace(dto.InvoiceNumber)) existing.InvoiceNumber = dto.InvoiceNumber;
+                if (!string.IsNullOrWhiteSpace(dto.Notes)) existing.Notes = dto.Notes;
+                if (!string.IsNullOrWhiteSpace(dto.ReceiptAttachmentPath)) existing.ReceiptAttachmentPath = dto.ReceiptAttachmentPath;
+                existing.BillingMonth = dto.Month;
+                existing.BillingYear = dto.Year;
+                existing.LastUpdate = DateTime.UtcNow;
+
+                if (Math.Abs(diff) > 0.001m)
+                {
+                    if (account != null)
+                    {
+                        var balBefore = account.CurrentBalance;
+                        account.CurrentBalance -= diff;
+                        await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+                        {
+                            BranchId = branchId,
+                            AccountId = account.Id,
+                            TransactionType = diff > 0 ? FinancialTransactionType.Expense : FinancialTransactionType.Income,
+                            Amount = Math.Abs(diff),
+                            BalanceBefore = balBefore,
+                            BalanceAfter = account.CurrentBalance,
+                            TransactionDate = DateTime.UtcNow,
+                            Reference = $"تعديل قيمة مصروف ثابت: {template.Name} ({dto.Month}/{dto.Year})",
+                            ExpenseId = existing.Id,
+                            Notes = $"فرق تعديل المبلغ الشهري ({(diff > 0 ? "+" : "")}{diff:0.00} ج.م)",
+                            UserName = userName,
+                            InsertDate = DateTime.UtcNow
+                        });
+                    }
+
+                    if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+                    {
+                        var activeDrawer = await _context.DailyClosings.FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+                        if (activeDrawer != null)
+                        {
+                            activeDrawer.TotalCashOut += diff;
+                            activeDrawer.ExpectedCash -= diff;
+                            activeDrawer.LastUpdate = DateTime.UtcNow;
+                        }
+                    }
+                }
+            }
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new SingleObjectResponseModel<ExpenseDto>
             {
                 IsDone = true,
-                ReturnMessage = "تم توليد مصاريف الشهر الدورية مسبقاً لهذا الشهر."
+                ReturnMessage = $"تم حفظ وسداد '{template.Name}' لشهر {dto.Month}/{dto.Year} بمبلغ {dto.Amount:0.##} ج.م بنجاح.",
+                SingleObject = MapToDto(existing)
             });
         }
-
-        await _context.SaveChangesAsync();
-
-        return Ok(new SingleObjectResponseModel<object>
+        catch (Exception ex)
         {
-            IsDone = true,
-            ReturnMessage = $"تم توليد {createdList.Count} بنود مصاريف دورية لشهر {currentMonth}/{currentYear} بنجاح.",
-            SingleObject = createdList.Select(e => new { e.Id, e.ExpenseType, e.Amount, e.Notes })
-        });
+            await transaction.RollbackAsync();
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"فشل تسجيل المصروف الثابت: {ex.Message}" });
+        }
     }
 
     [HttpGet("summary")]
@@ -432,6 +681,9 @@ public class ExpenseController : ControllerBase
             Notes = e.Notes,
             ReceiptAttachmentPath = e.ReceiptAttachmentPath,
             IsRecurring = e.IsRecurring,
+            FixedExpenseTemplateId = e.FixedExpenseTemplateId,
+            BillingMonth = e.BillingMonth,
+            BillingYear = e.BillingYear,
             ProductId = e.ProductId,
             ProductName = e.Product?.Name,
             PurchasedQuantity = e.PurchasedQuantity,

@@ -31,7 +31,9 @@ public class JobCard : TenantBaseTable
     public decimal TotalAmount { get; set; }
     public decimal PaidAmount { get; set; }
     public decimal RemainingBalance { get; set; }
+    public decimal ReturnedAmount { get; set; } = 0;
     public PaymentMethod? PaymentMethod { get; set; }
+    public string DocumentToken { get; set; } = Guid.NewGuid().ToString("N");
 
     public bool IsStockDeducted { get; set; } = false;
     public DateTime? ClosedDate { get; set; }

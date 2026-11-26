@@ -126,8 +126,7 @@ public static class DatabaseSeeder
             new Page { Title = "عروض الأسعار والمقايسات", Path = "/ohda/estimates", Icon = "FileText", SortOrder = 4 },
             new Page { Title = "المتابعات وتذكيرات الصيانة", Path = "/ohda/reminders", Icon = "Bell", SortOrder = 5 },
             new Page { Title = "تقويم الحجوزات والرافعات", Path = "/ohda/bookings-calendar", Icon = "Calendar", SortOrder = 6 },
-            new Page { Title = "لوحة اليوم السريعة للورشة", Path = "/ohda/todays-board", Icon = "Clock", SortOrder = 7 },
-            new Page { Title = "إعدادات الرافعات والمواعيد", Path = "/ohda/bays-settings", Icon = "Sliders", SortOrder = 8 },
+            new Page { Title = "إعدادات الرافعات والمواعيد", Path = "/ohda/bays-settings", Icon = "Sliders", SortOrder = 7 },
             new Page { Title = "المنتجات وقطع الغيار", Path = "/ohda/products", Icon = "Package", SortOrder = 9 },
             new Page { Title = "الخدمات وباقات الصيانة", Path = "/ohda/services", Icon = "Sparkles", SortOrder = 10 },
             new Page { Title = "فواتير المشتريات والتوريد", Path = "/ohda/purchases", Icon = "ShoppingBag", SortOrder = 11 },
@@ -147,7 +146,9 @@ public static class DatabaseSeeder
             new Page { Title = "التقارير والإحصائيات الشاملة", Path = "/ohda/reports", Icon = "BarChart3", SortOrder = 25 },
             new Page { Title = "إعدادات المركز وهوية الفرع", Path = "/ohda/settings", Icon = "Building2", SortOrder = 26 },
             new Page { Title = "إدارة الفروع (SuperAdmin)", Path = "/ohda/branches", Icon = "Building2", SortOrder = 27 },
-            new Page { Title = "لوحة مؤشرات الفروع (SuperAdmin)", Path = "/ohda/branches-dashboard", Icon = "Activity", SortOrder = 28 }
+            new Page { Title = "لوحة مؤشرات الفروع (SuperAdmin)", Path = "/ohda/branches-dashboard", Icon = "Activity", SortOrder = 28 },
+            new Page { Title = "التالف وتواريخ الصلاحية", Path = "/ohda/damage", Icon = "AlertTriangle", SortOrder = 29 },
+            new Page { Title = "فحص سلامة النظام", Path = "/ohda/system-health", Icon = "ShieldCheck", SortOrder = 30 }
         };
 
         var existingPages = await context.Pages.IgnoreQueryFilters().AsNoTracking().ToListAsync();
@@ -184,6 +185,40 @@ public static class DatabaseSeeder
             if (userPermsToAdd.Any())
             {
                 await context.UserPagePermissions.AddRangeAsync(userPermsToAdd);
+                await context.SaveChangesAsync();
+            }
+        }
+
+        // 4.b Ensure Branch Admin groups receive newly seeded branch pages (except SuperAdmin-only pages)
+        if (pagesToAdd.Any())
+        {
+            var branchPagesAdded = pagesToAdd.Where(p => !p.Path.Contains("/branches")).ToList();
+            if (branchPagesAdded.Any())
+            {
+                var adminGroups = await context.UserGroups.IgnoreQueryFilters()
+                    .Where(g => !g.IsDeleted && (g.Name == "مدير الفرع" || g.Name == "Branch Admin" || g.Name == "Admin"))
+                    .ToListAsync();
+                foreach (var grp in adminGroups)
+                {
+                    var existingGrpPages = await context.GroupPagePermissions.IgnoreQueryFilters()
+                        .Where(gp => gp.UserGroupId == grp.Id && !gp.IsDeleted)
+                        .Select(gp => gp.PageId)
+                        .ToListAsync();
+
+                    var missingPerms = branchPagesAdded
+                        .Where(p => !existingGrpPages.Contains(p.Id))
+                        .Select(p => new GroupPagePermission
+                        {
+                            UserGroupId = grp.Id,
+                            PageId = p.Id,
+                            BranchId = grp.BranchId
+                        }).ToList();
+
+                    if (missingPerms.Any())
+                    {
+                        await context.GroupPagePermissions.AddRangeAsync(missingPerms);
+                    }
+                }
                 await context.SaveChangesAsync();
             }
         }
