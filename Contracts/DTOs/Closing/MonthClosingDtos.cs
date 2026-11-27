@@ -36,10 +36,56 @@ public class MonthClosingSummaryDto
     public decimal StockValue { get; set; }
     public decimal PayrollTotal { get; set; }
 
+    // Operational & Calendar Tracking
+    public int DaysInMonth { get; set; }
+    public int WorkingDaysCount { get; set; }
+    public int VacationDaysCount { get; set; }
+    public int CashDrawerOpenedDaysCount { get; set; }
+
+    // Bookings & Reservations Tracking
+    public int TotalBookingsCount { get; set; }
+    public int CompletedBookingsCount { get; set; }
+    public int CancelledBookingsCount { get; set; }
+    public int PendingBookingsCount { get; set; }
+
+    // Detailed Income & Inflow Channels
+    public decimal TotalPosSales { get; set; }
+    public decimal TotalJobCardsIncome { get; set; }
+    public decimal TotalClientPayments { get; set; }
+    public decimal OtherCashInflow { get; set; }
+    public decimal TotalInflows => TotalCollected + TotalSupplierReturns + OtherCashInflow;
+
+    // Detailed Output & Outflow Channels
+    public decimal TotalSalariesPaid { get; set; }
+    public decimal TotalSalariesDue { get; set; }
+    public decimal TotalSalaries { get; set; }
+    public decimal TotalOperatingExpenses { get; set; }
+    public decimal TotalOutflows => TotalOperatingExpenses + TotalPurchases + TotalSalaries + TotalClientReturns + TotalDamageLoss;
+    public decimal TotalOutcome => TotalOutflows;
+    public decimal NetOperatingCashFlow => TotalInflows - TotalOutflows;
+    public decimal NetCashFlow => TotalInflows - TotalOutflows;
+
     public List<UnpaidCustomerJobDto> UnpaidJobs { get; set; } = new();
     public List<ClosingExpenseItemDto> ExpensesBreakdown { get; set; } = new();
     public List<ClosingReturnItemDto> ReturnsBreakdown { get; set; } = new();
     public List<AccountReconciliationDto> AccountsReconciliation { get; set; } = new();
+    public List<EmployeeMonthPerformanceDto> EmployeePerformances { get; set; } = new();
+}
+
+public class EmployeeMonthPerformanceDto
+{
+    public int EmployeeId { get; set; }
+    public string EmployeeName { get; set; } = string.Empty;
+    public string JobTitle { get; set; } = string.Empty;
+    public int DaysAttended { get; set; }
+    public int DaysAbsent { get; set; }
+    public int FinishedJobsCount { get; set; }
+    public decimal TotalLaborRevenue { get; set; }
+    public decimal TotalCommissionEarned { get; set; }
+    public decimal BaseSalary { get; set; }
+    public decimal TotalDueSalary => BaseSalary + TotalCommissionEarned;
+    public decimal PaidSalary { get; set; }
+    public bool IsPaid { get; set; }
 }
 
 public class ClosingReturnItemDto

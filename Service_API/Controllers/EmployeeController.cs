@@ -555,6 +555,254 @@ public class EmployeeController : ControllerBase
         });
     }
 
+    [HttpPost("quick-pay")]
+    public async Task<IActionResult> QuickPayEmployee([FromBody] EmployeeQuickPayDto dto)
+    {
+        var emp = await _context.Employees.FirstOrDefaultAsync(e => e.Id == dto.EmployeeId && !e.IsDeleted);
+        if (emp == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود." });
+
+        int branchId = emp.BranchId > 0 ? emp.BranchId : GetCurrentBranchId();
+        var now = DateTime.UtcNow;
+        int m = dto.Month > 0 ? dto.Month : now.Month;
+        int y = dto.Year > 0 ? dto.Year : now.Year;
+        var payDate = dto.PaymentDate ?? now;
+        var userName = User.Identity?.Name ?? "Admin";
+
+        // Find or create payroll record for this employee and month
+        var payroll = await _context.Payrolls
+            .FirstOrDefaultAsync(p => p.EmployeeId == emp.Id && p.Month == m && p.Year == y && !p.IsDeleted);
+
+        if (payroll != null && payroll.IsPaid)
+        {
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"تم صرف راتب شهر {m}/{y} لهذا الموظف بالفعل مسبقاً." });
+        }
+
+        // Calculate commissions earned on job cards in this month
+        var jobServices = await _context.JobCardServices
+            .Include(s => s.JobCard)
+            .Where(s => s.TechnicianId == emp.Id && !s.IsDeleted &&
+                        s.JobCard != null && !s.JobCard.IsDeleted && s.JobCard.Status != JobCardStatus.Cancelled &&
+                        s.JobCard.InsertDate.HasValue && s.JobCard.InsertDate.Value.Month == m && s.JobCard.InsertDate.Value.Year == y)
+            .ToListAsync();
+        decimal totalCommissions = jobServices.Sum(s => s.CommissionAmount);
+
+        decimal baseSalary = emp.BaseSalary;
+        int daysWorked = 0;
+        decimal dailyRate = 0;
+
+        if (emp.SalaryType == SalaryType.Daily)
+        {
+            dailyRate = emp.BaseSalary;
+            var startDate = new DateTime(y, m, 1, 0, 0, 0, DateTimeKind.Utc);
+            var endDate = startDate.AddMonths(1);
+            daysWorked = await _context.EmployeeAttendances
+                .CountAsync(a => a.EmployeeId == emp.Id && !a.IsDeleted &&
+                                 a.AttendanceDate >= startDate && a.AttendanceDate < endDate &&
+                                 (a.Status == AttendanceStatus.Present || a.Status == AttendanceStatus.Late));
+            baseSalary = daysWorked * dailyRate;
+        }
+
+        decimal dueTotal = baseSalary + totalCommissions;
+        decimal payAmount = dto.Amount > 0 ? dto.Amount : dueTotal;
+
+        if (payroll == null)
+        {
+            payroll = new Payroll
+            {
+                BranchId = branchId,
+                EmployeeId = emp.Id,
+                Month = m,
+                Year = y,
+                SalaryType = emp.SalaryType,
+                DaysWorked = daysWorked,
+                DailyRate = dailyRate,
+                BaseSalary = baseSalary,
+                CommissionAmount = totalCommissions,
+                NetSalary = payAmount,
+                IsPaid = true,
+                PaymentDate = payDate,
+                PaymentMethod = dto.PaymentMethod,
+                Notes = dto.Notes ?? (emp.SalaryType == SalaryType.Daily ? $"أجر باليومية: {daysWorked} يوم عمل × {dailyRate:N0} ج.م" : $"راتب شهر {m}/{y}"),
+                InsertDate = DateTime.UtcNow
+            };
+            await _context.Payrolls.AddAsync(payroll);
+        }
+        else
+        {
+            payroll.IsPaid = true;
+            payroll.PaymentDate = payDate;
+            payroll.PaymentMethod = dto.PaymentMethod;
+            payroll.CommissionAmount = totalCommissions;
+            payroll.NetSalary = payAmount;
+            if (emp.SalaryType == SalaryType.Daily && payroll.DaysWorked == 0)
+            {
+                payroll.DaysWorked = daysWorked;
+                payroll.DailyRate = dailyRate;
+                payroll.BaseSalary = baseSalary;
+            }
+            payroll.Notes = dto.Notes ?? payroll.Notes;
+            payroll.LastUpdate = DateTime.UtcNow;
+        }
+
+        // Create Expense of type Salaries
+        var expense = new Expense
+        {
+            BranchId = branchId,
+            ExpenseType = ExpenseType.Salaries,
+            Amount = payAmount,
+            ExpenseDate = payDate,
+            PaymentMethod = dto.PaymentMethod,
+            SupplierName = emp.Name,
+            InvoiceNumber = $"PAY-{y}{m:D2}-EMP{emp.Id}",
+            Notes = string.IsNullOrWhiteSpace(dto.Notes)
+                ? $"صرف راتب ومستحقات شهر {m}/{y} للموظف: {emp.Name} ({emp.JobTitle})"
+                : dto.Notes,
+            UserName = userName,
+            InsertDate = DateTime.UtcNow
+        };
+        await _context.Expenses.AddAsync(expense);
+
+        // Financial account deduction
+        if (payAmount > 0)
+        {
+            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
+                ? FinancialAccountType.BankAccount
+                : (dto.PaymentMethod == PaymentMethod.InstaPay)
+                    ? FinancialAccountType.InstaPay
+                    : FinancialAccountType.CashBox;
+
+            var account = await _context.FinancialAccounts
+                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
+                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+
+            if (account != null)
+            {
+                var balBefore = account.CurrentBalance;
+                account.CurrentBalance -= payAmount;
+
+                var finTx = new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = account.Id,
+                    TransactionType = FinancialTransactionType.Expense,
+                    Amount = payAmount,
+                    BalanceBefore = balBefore,
+                    BalanceAfter = account.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = $"صرف راتب {emp.Name} - {m}/{y}",
+                    Notes = $"طريقة الدفع: {dto.PaymentMethod}",
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.FinancialTransactions.AddAsync(finTx);
+            }
+
+            if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+            {
+                var activeDrawer = await _context.DailyClosings
+                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+                if (activeDrawer != null)
+                {
+                    activeDrawer.TotalCashOut += payAmount;
+                    activeDrawer.ExpectedCash -= payAmount;
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
+            }
+        }
+
+        await _context.SaveChangesAsync();
+        payroll.ExpenseId = expense.Id;
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم صرف راتب الموظف ({emp.Name}) بمبلغ {payAmount:0.00} ج.م بنجاح وتوثيقه في الخزينة والمصروفات."
+        });
+    }
+
+    [HttpGet("{id}/jobcards-history")]
+    public async Task<IActionResult> GetEmployeeJobCardsHistory([FromRoute] int id, [FromQuery] int? month = null, [FromQuery] int? year = null)
+    {
+        var emp = await _context.Employees.FirstOrDefaultAsync(e => e.Id == id && !e.IsDeleted);
+        if (emp == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود." });
+
+        var query = _context.JobCardServices
+            .Include(s => s.JobCard)
+            .Where(s => s.TechnicianId == id && !s.IsDeleted && s.JobCard != null && !s.JobCard.IsDeleted && s.JobCard.Status != JobCardStatus.Cancelled);
+
+        if (month.HasValue && year.HasValue)
+        {
+            query = query.Where(s => s.JobCard!.InsertDate.HasValue &&
+                                     s.JobCard.InsertDate.Value.Month == month.Value &&
+                                     s.JobCard.InsertDate.Value.Year == year.Value);
+        }
+
+        var services = await query
+            .OrderByDescending(s => s.JobCard!.InsertDate)
+            .ToListAsync();
+
+        var grouped = services.GroupBy(s => s.JobCardId).ToList();
+        var cardDetails = new List<EmployeeJobCardDetailDto>();
+
+        foreach (var g in grouped)
+        {
+            var first = g.First();
+            var jc = first.JobCard!;
+            cardDetails.Add(new EmployeeJobCardDetailDto
+            {
+                JobCardId = jc.Id,
+                JobNumber = jc.JobNumber,
+                JobDate = jc.InsertDate ?? DateTime.UtcNow,
+                CustomerName = jc.CustomerName,
+                CustomerPhone = jc.CustomerPhone,
+                CarPlate = jc.CarPlate,
+                CarModel = jc.CarModel,
+                TotalLaborAmount = g.Sum(s => s.Price),
+                TotalCommissionAmount = g.Sum(s => s.CommissionAmount),
+                StatusName = jc.Status switch
+                {
+                    JobCardStatus.Open => "قيد الصيانة",
+                    JobCardStatus.Done => "جاهزة للتسليم",
+                    JobCardStatus.Paid => "مكتملة ومسددة",
+                    _ => "أخرى"
+                },
+                Services = g.Select(s => new EmployeeJobCardServiceDto
+                {
+                    ServiceId = s.Id,
+                    ServiceName = s.ServiceName,
+                    Price = s.Price,
+                    CommissionRate = s.Price > 0 ? Math.Round((s.CommissionAmount / s.Price) * 100, 2) : 0,
+                    CommissionAmount = s.CommissionAmount
+                }).ToList()
+            });
+        }
+
+        var result = new EmployeeJobCardsHistoryDto
+        {
+            EmployeeId = emp.Id,
+            EmployeeName = emp.Name,
+            JobTitle = emp.JobTitle,
+            Phone = emp.Phone,
+            BaseSalary = emp.BaseSalary,
+            SelectedMonth = month,
+            SelectedYear = year,
+            TotalJobsCount = cardDetails.Count,
+            TotalLaborRevenue = cardDetails.Sum(c => c.TotalLaborAmount),
+            TotalCommissionEarned = cardDetails.Sum(c => c.TotalCommissionAmount),
+            JobCards = cardDetails
+        };
+
+        return Ok(new SingleObjectResponseModel<EmployeeJobCardsHistoryDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب ملف أوامر الشغل للموظف بنجاح",
+            SingleObject = result
+        });
+    }
+
     private int GetCurrentBranchId()
     {
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;

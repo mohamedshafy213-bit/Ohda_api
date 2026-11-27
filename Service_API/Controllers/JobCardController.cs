@@ -6,6 +6,7 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -16,11 +17,16 @@ public class JobCardController : ControllerBase
 {
     private readonly RepositoryContext _context;
     private readonly Contracts.Interfaces.Services.IInventoryAllocationService _allocationService;
+    private readonly IWhatsAppService _whatsAppService;
 
-    public JobCardController(RepositoryContext context, Contracts.Interfaces.Services.IInventoryAllocationService allocationService)
+    public JobCardController(
+        RepositoryContext context, 
+        Contracts.Interfaces.Services.IInventoryAllocationService allocationService,
+        IWhatsAppService whatsAppService)
     {
         _context = context;
         _allocationService = allocationService;
+        _whatsAppService = whatsAppService;
     }
 
     [HttpGet]
@@ -510,6 +516,33 @@ public class JobCardController : ControllerBase
 
             await _context.SaveChangesAsync();
 
+            // Automatic WhatsApp Notifications:
+            // 1. Car Ready notification when status is set to Done
+            if (dto.Status == JobCardStatus.Done)
+            {
+                try
+                {
+                    await _whatsAppService.SendCarReadyNotificationAsync(job.Id, job.BranchId);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[WhatsApp Car Ready Error]: {ex.Message}");
+                }
+            }
+            // 2. Invoice notification when status is set to Paid
+            else if (dto.Status == JobCardStatus.Paid)
+            {
+                try
+                {
+                    var baseUrl = $"{Request.Scheme}://{Request.Host}";
+                    await _whatsAppService.SendInvoiceNotificationAsync(job.Id, job.BranchId, baseUrl);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[WhatsApp Invoice Error]: {ex.Message}");
+                }
+            }
+
             return Ok(new SingleObjectResponseModel<JobCardDto>
             {
                 IsDone = true,
@@ -632,6 +665,20 @@ public class JobCardController : ControllerBase
 
             job.LastUpdate = DateTime.UtcNow;
             await _context.SaveChangesAsync();
+
+            // Auto-send WhatsApp Invoice when paid in full
+            if (job.RemainingBalance == 0)
+            {
+                try
+                {
+                    var baseUrl = $"{Request.Scheme}://{Request.Host}";
+                    await _whatsAppService.SendInvoiceNotificationAsync(job.Id, job.BranchId, baseUrl);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[WhatsApp Auto Invoice Error]: {ex.Message}");
+                }
+            }
 
             return Ok(new SingleObjectResponseModel<JobCardDto>
             {
@@ -760,8 +807,9 @@ public class JobCardController : ControllerBase
         );
     }
 
-    private static JobCardDto MapToDto(JobCard j)
+    private JobCardDto MapToDto(JobCard j)
     {
+        var normPhone = _whatsAppService.NormalizePhone(j.CustomerPhone);
         return new JobCardDto
         {
             Id = j.Id,
@@ -786,6 +834,8 @@ public class JobCardController : ControllerBase
             ReturnedAmount = j.ReturnedAmount,
             PaymentMethod = j.PaymentMethod,
             DocumentToken = j.DocumentToken,
+            WhatsAppCarReadyUrl = string.IsNullOrWhiteSpace(normPhone) ? null : _whatsAppService.BuildWhatsAppUrl(normPhone, $"عزيزنا العميل {j.CustomerName} ✨\nتم الانتهاء من صيانة وفحص سيارتكم ({j.CarPlate} - {j.CarModel}) بنجاح بأمر شغل #{j.JobNumber}، وسيارتكم جاهزة للاستلام الآن.\nإجمالي الحساب: {j.TotalAmount:0.00} ج.م\nالمتبقي: {j.RemainingBalance:0.00} ج.م\nنسعد بزيارتكم!"),
+            WhatsAppInvoiceUrl = string.IsNullOrWhiteSpace(normPhone) ? null : _whatsAppService.BuildWhatsAppUrl(normPhone, $"عزيزنا العميل {j.CustomerName} 🧾\nفاتورة صيانة سيارتكم ({j.CarPlate} - {j.CarModel})\nرقم الفاتورة: #{j.JobNumber}\nالإجمالي: {j.TotalAmount:0.00} ج.م\nالمدفوع: {j.PaidAmount:0.00} ج.م\nالمتبقي: {j.RemainingBalance:0.00} ج.م\nشكراً لاختياركم مركزنا!"),
             IsStockDeducted = j.IsStockDeducted,
             ClosedDate = j.ClosedDate,
             InsertDate = j.InsertDate,

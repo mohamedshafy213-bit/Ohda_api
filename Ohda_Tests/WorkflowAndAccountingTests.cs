@@ -675,4 +675,94 @@ public class WorkflowAndAccountingTests
         Assert.Equal("تويوتا", vehicle.Brand);
         Assert.Equal("كورولا 2021", vehicle.Model);
     }
+
+    [Fact]
+    public async Task WhatsApp_Reminders_CarReady_And_Invoice_Automation_Works()
+    {
+        using var ctx = CreateInMemoryContext(nameof(WhatsApp_Reminders_CarReady_And_Invoice_Automation_Works));
+        var (branch, _, _, _, _) = await SeedBranchAsync(ctx, 1, 50000m);
+        branch.Name = "مركز الرواد لصيانة السيارات";
+        branch.ContactPhone = "01000000000";
+
+        var client = new Client
+        {
+            BranchId = 1,
+            Name = "عميل تجريبي",
+            Phone = "01012345678",
+            CarPlate = "أ ب ج 123",
+            CarModel = "كيا سبورتاج"
+        };
+        await ctx.Clients.AddAsync(client);
+
+        var bay = new Bay { BranchId = 1, Name = "الرافعة 1", SortOrder = 1 };
+        await ctx.Bays.AddAsync(bay);
+
+        var booking = new Booking
+        {
+            BranchId = 1,
+            BookingNumber = "BK-TEST-001",
+            ClientId = client.Id,
+            Client = client,
+            BayId = bay.Id,
+            Bay = bay,
+            BookingDate = DateTime.UtcNow.Date.AddDays(1),
+            StartTime = new TimeSpan(10, 0, 0),
+            EndTime = new TimeSpan(11, 0, 0),
+            Status = BookingStatus.Confirmed
+        };
+        await ctx.Bookings.AddAsync(booking);
+
+        var job = new JobCard
+        {
+            BranchId = 1,
+            JobNumber = "JC-TEST-001",
+            BookingId = booking.Id,
+            ClientId = client.Id,
+            Client = client,
+            CustomerName = client.Name,
+            CustomerPhone = client.Phone,
+            CarPlate = client.CarPlate,
+            CarModel = client.CarModel,
+            TotalAmount = 2500m,
+            PaidAmount = 2500m,
+            RemainingBalance = 0m,
+            Status = JobCardStatus.Done,
+            DocumentToken = "TEST-TOKEN-123"
+        };
+        await ctx.JobCards.AddAsync(job);
+        await ctx.SaveChangesAsync();
+
+        var outbox = new OutboxService(ctx);
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        var mockHttpFactory = new Moq.Mock<System.Net.Http.IHttpClientFactory>();
+        var logger = new Microsoft.Extensions.Logging.Abstractions.NullLogger<WhatsAppService>();
+        var waService = new WhatsAppService(ctx, outbox, config, mockHttpFactory.Object, logger);
+
+        // 1. Test Booking Reminder
+        var reminderResult = await waService.SendBookingReminderAsync(booking.Id, 1);
+        Assert.True(reminderResult.Success);
+        Assert.Equal("201012345678", reminderResult.RecipientPhone);
+        Assert.Contains("تذكيرك بموعد حجز صيانة سيارتكم", reminderResult.MessageText);
+        Assert.StartsWith("https://wa.me/201012345678?text=", reminderResult.WhatsAppUrl);
+        Assert.NotNull(booking.ReminderSentAt);
+
+        // 2. Test Car Ready Notification
+        var carReadyResult = await waService.SendCarReadyNotificationAsync(job.Id, 1);
+        Assert.True(carReadyResult.Success);
+        Assert.Contains("تم الانتهاء من صيانة وفحص سيارتكم", carReadyResult.MessageText);
+        Assert.Contains(job.JobNumber, carReadyResult.MessageText);
+        Assert.StartsWith("https://wa.me/201012345678?text=", carReadyResult.WhatsAppUrl);
+
+        // 3. Test Invoice Notification with Direct PDF and Clean Arabic
+        var invoiceResult = await waService.SendInvoiceNotificationAsync(job.Id, 1, "https://myworkshop.com");
+        Assert.True(invoiceResult.Success);
+        Assert.Contains("الفاتورة الضريبية لصيانة سيارتكم", invoiceResult.MessageText);
+        Assert.Equal("https://myworkshop.com/api/ReportsPdf/public/jobcard/TEST-TOKEN-123", invoiceResult.PublicInvoicePdfUrl);
+
+        // Verify outbox queued events
+        var events = await ctx.OutboxEvents.ToListAsync();
+        Assert.Contains(events, e => e.EventType == "WhatsAppBookingReminder");
+        Assert.Contains(events, e => e.EventType == "WhatsAppCarReady");
+        Assert.Contains(events, e => e.EventType == "WhatsAppInvoiceSent");
+    }
 }

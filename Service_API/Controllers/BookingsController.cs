@@ -19,11 +19,13 @@ public class BookingsController : ControllerBase
 {
     private readonly RepositoryContext _context;
     private readonly IOutboxService _outboxService;
+    private readonly IWhatsAppService _whatsAppService;
 
-    public BookingsController(RepositoryContext context, IOutboxService outboxService)
+    public BookingsController(RepositoryContext context, IOutboxService outboxService, IWhatsAppService whatsAppService)
     {
         _context = context;
         _outboxService = outboxService;
+        _whatsAppService = whatsAppService;
     }
 
     private int GetUserBranchId()
@@ -1163,8 +1165,16 @@ public class BookingsController : ControllerBase
     // Helper Mappers
     // ==========================================
 
-    private static BookingDto MapToDto(Booking b)
+    private BookingDto MapToDto(Booking b)
     {
+        var normPhone = _whatsAppService.NormalizePhone(b.Client?.Phone ?? "");
+        var plate = b.Vehicle?.PlateNumber ?? b.Client?.CarPlate ?? "بدون لوحة";
+        var carModel = b.Vehicle?.Model ?? b.Client?.CarModel ?? "سيارتكم";
+        var dateStr = b.BookingDate.ToString("yyyy/MM/dd");
+        var timeStr = b.StartTime.ToString(@"hh\:mm");
+        var reminderText = $"مرحباً بك أستاذ/ة {b.Client?.Name ?? "عميلنا العزيز"} 🚗\nتذكير بموعد حجز صيانة سيارتكم ({plate} - {carModel}).\n📅 التاريخ: {dateStr}\n⏰ الموعد: الساعة {timeStr}\nيسعدنا استقبالكم بالورشة!";
+        var waUrl = string.IsNullOrWhiteSpace(normPhone) ? null : _whatsAppService.BuildWhatsAppUrl(normPhone, reminderText);
+
         return new BookingDto
         {
             Id = b.Id,
@@ -1173,9 +1183,9 @@ public class BookingsController : ControllerBase
             ClientName = b.Client?.Name ?? "غير محدد",
             ClientPhone = b.Client?.Phone ?? "",
             VehicleId = b.VehicleId,
-            PlateNumber = b.Vehicle?.PlateNumber ?? b.Client?.CarPlate,
+            PlateNumber = plate,
             VehicleBrand = b.Vehicle?.BrandLookup?.LabelAr ?? b.Vehicle?.Brand,
-            VehicleModel = b.Vehicle?.Model ?? b.Client?.CarModel,
+            VehicleModel = carModel,
             BayId = b.BayId,
             BayName = b.Bay?.Name ?? "الرافعة الرئيسية",
             TechnicianEmployeeId = b.TechnicianEmployeeId,
@@ -1193,6 +1203,8 @@ public class BookingsController : ControllerBase
             ConvertedJobCardId = b.ConvertedJobCardId,
             ConvertedJobCardNumber = b.ConvertedJobCard?.JobNumber,
             TotalEstimatedPrice = b.Services?.Sum(s => s.Price) ?? 0,
+            ReminderSentAt = b.ReminderSentAt,
+            WhatsAppReminderUrl = waUrl,
             Services = b.Services?.Select(s => new BookingServiceItemDto
             {
                 Id = s.Id,

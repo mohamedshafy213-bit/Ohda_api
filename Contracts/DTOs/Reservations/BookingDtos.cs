@@ -40,6 +40,10 @@ public class BookingDto
 
     public decimal TotalEstimatedPrice { get; set; }
 
+    public DateTime? ReminderSentAt { get; set; }
+    public bool IsReminderSent => ReminderSentAt.HasValue;
+    public string? WhatsAppReminderUrl { get; set; }
+
     public List<BookingServiceItemDto> Services { get; set; } = new();
 }
 

@@ -48,6 +48,9 @@ public class Program
             builder.Services.AddSingleton<Service_API.Services.PdfRenderService>();
             builder.Services.AddScoped<Service_API.Services.ExpiryWriteOffService>();
             builder.Services.AddHostedService<Service_API.Services.ExpiryBackgroundWorker>();
+            builder.Services.AddHttpClient();
+            builder.Services.AddScoped<Service_API.Services.IWhatsAppService, Service_API.Services.WhatsAppService>();
+            builder.Services.AddHostedService<Service_API.Services.BookingReminderBackgroundWorker>();
             builder.Services.AddScoped<Service_API.Services.IOutboxService, Service_API.Services.OutboxService>();
 
             builder.Services.AddResponseCompression(options =>

@@ -55,7 +55,25 @@ public static class DatabaseSchemaSynchronizer
                    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'suppliers' AND column_name = 'company_name') THEN
                     ALTER TABLE suppliers RENAME COLUMN name TO company_name;
                 END IF;
-            END $$;", "Safe column renames");
+
+                -- Fix employee_attendances check_in_time and check_out_time interval -> varchar(20)
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name = 'employee_attendances' 
+                      AND column_name = 'check_in_time' 
+                      AND data_type NOT IN ('character varying', 'text')
+                ) THEN
+                    ALTER TABLE employee_attendances ALTER COLUMN check_in_time TYPE varchar(20) USING check_in_time::text;
+                END IF;
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name = 'employee_attendances' 
+                      AND column_name = 'check_out_time' 
+                      AND data_type NOT IN ('character varying', 'text')
+                ) THEN
+                    ALTER TABLE employee_attendances ALTER COLUMN check_out_time TYPE varchar(20) USING check_out_time::text;
+                END IF;
+            END $$;", "Safe column renames and type fixes");
 
         // 2. Ensure legacy constraints on lookups do not block inserts
         await ExecuteSqlSafeAsync(context, @"
@@ -1100,6 +1118,7 @@ public static class DatabaseSchemaSynchronizer
             "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS status integer DEFAULT 1;",
             "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS source integer DEFAULT 1;",
             "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS notes text;",
+            "ALTER TABLE IF EXISTS bookings ADD COLUMN IF NOT EXISTS reminder_sent_at timestamp without time zone;",
             "ALTER TABLE IF EXISTS bookings ALTER COLUMN vehicle_id DROP NOT NULL;",
             "ALTER TABLE IF EXISTS bookings ALTER COLUMN start_time DROP NOT NULL;",
             "ALTER TABLE IF EXISTS bookings ALTER COLUMN end_time DROP NOT NULL;",

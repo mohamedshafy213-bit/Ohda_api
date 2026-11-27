@@ -211,19 +211,12 @@ public class RepositoryContext : DbContext
                 {
                     if (currentBranchId.HasValue && currentBranchId.Value > 0 && !isSuperAdmin)
                     {
-                        // Ensure entity is safely scoped to current user's active branch without cross-tenant exception
-                        if (entry.Entity is Notification)
+                        // Cross-tenant protection: block creating records for foreign branches
+                        if (entry.Entity is not Notification && tenantEntity.BranchId != 0 && tenantEntity.BranchId != currentBranchId.Value)
                         {
-                            // Permitted across branches
-                            if (tenantEntity.BranchId == 0)
-                            {
-                                tenantEntity.BranchId = currentBranchId.Value;
-                            }
+                            throw new InvalidOperationException($"Cross-tenant entity creation prohibited. User branch is {currentBranchId.Value}, entity branch is {tenantEntity.BranchId}.");
                         }
-                        else
-                        {
-                            tenantEntity.BranchId = currentBranchId.Value;
-                        }
+                        tenantEntity.BranchId = currentBranchId.Value;
                     }
                     else if (tenantEntity.BranchId == 0)
                     {

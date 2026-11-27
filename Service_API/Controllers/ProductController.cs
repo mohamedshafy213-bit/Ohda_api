@@ -704,4 +704,83 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
             SingleObject = productDto
         });
     }
+
+    [HttpPost("{id}/disable-serial-tracking")]
+    public async Task<IActionResult> DisableSerialTracking([FromRoute] int id)
+    {
+        var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted);
+        if (product == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الصنف غير موجود." });
+
+        product.TrackSerialNumbers = false;
+        product.LastUpdate = DateTime.UtcNow;
+
+        // Clean up in-stock serial records that were added by mistake
+        var unusedItems = await _context.ProductItems
+            .Where(pi => pi.ProductId == id && !pi.IsDeleted && pi.Status == ProductItemStatus.InStock)
+            .ToListAsync();
+
+        foreach (var item in unusedItems)
+        {
+            item.IsDeleted = true;
+            item.DeleteDate = DateTime.UtcNow;
+            item.DeleteUserCode = User.Identity?.Name ?? "Admin";
+        }
+
+        await _context.SaveChangesAsync();
+        _repositoryWrapper.Products.InvalidateCache();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إلغاء تتبع السيريالات للصنف '{product.Name}' بنجاح، وتحويله لصنف كميات عادي مع الاحتفاظ برصيد المخزون ({product.CurrentQuantity} {product.Unit})."
+        });
+    }
+
+    [HttpPost("disable-all-serials-tracking")]
+    public async Task<IActionResult> DisableAllSerialsTracking()
+    {
+        var branchId = GetCurrentBranchId();
+        var products = await _context.Products
+            .Where(p => p.BranchId == branchId && !p.IsDeleted && p.TrackSerialNumbers)
+            .ToListAsync();
+
+        if (!products.Any())
+            return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "لا توجد أصناف مفعل عليها تتبع السيريالات حالياً." });
+
+        var productIds = products.Select(p => p.Id).ToList();
+        foreach (var p in products)
+        {
+            p.TrackSerialNumbers = false;
+            p.LastUpdate = DateTime.UtcNow;
+        }
+
+        var unusedItems = await _context.ProductItems
+            .Where(pi => productIds.Contains(pi.ProductId) && !pi.IsDeleted && pi.Status == ProductItemStatus.InStock)
+            .ToListAsync();
+
+        foreach (var item in unusedItems)
+        {
+            item.IsDeleted = true;
+            item.DeleteDate = DateTime.UtcNow;
+            item.DeleteUserCode = User.Identity?.Name ?? "Admin";
+        }
+
+        await _context.SaveChangesAsync();
+        _repositoryWrapper.Products.InvalidateCache();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إلغاء تتبع السيريالات لجميع الأصناف ({products.Count} صنف) وتحويلها لأصناف كميات عادية بنجاح."
+        });
+    }
+
+    private int GetCurrentBranchId()
+    {
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        return (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            ? _context.CurrentBranchId.Value
+            : (int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1);
+    }
 }

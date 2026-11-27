@@ -73,6 +73,9 @@ public class Booking : TenantBaseTable
     [Column("converted_job_card_id")]
     public int? ConvertedJobCardId { get; set; }
 
+    [Column("reminder_sent_at")]
+    public DateTime? ReminderSentAt { get; set; }
+
     [ForeignKey(nameof(ConvertedJobCardId))]
     public virtual JobCard? ConvertedJobCard { get; set; }
 

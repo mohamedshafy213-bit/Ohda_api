@@ -36,6 +36,8 @@ public class JobCardDto
     public decimal ReturnedAmount { get; set; }
     public PaymentMethod? PaymentMethod { get; set; }
     public string DocumentToken { get; set; } = string.Empty;
+    public string? WhatsAppCarReadyUrl { get; set; }
+    public string? WhatsAppInvoiceUrl { get; set; }
 
     public bool IsStockDeducted { get; set; }
     public DateTime? ClosedDate { get; set; }

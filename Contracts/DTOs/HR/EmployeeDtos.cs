@@ -140,3 +140,53 @@ public class PayrollPayDto
     public DateTime? PaymentDate { get; set; }
     public string? Notes { get; set; }
 }
+
+public class EmployeeQuickPayDto
+{
+    public int EmployeeId { get; set; }
+    public int Month { get; set; }
+    public int Year { get; set; }
+    public decimal Amount { get; set; }
+    public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public DateTime? PaymentDate { get; set; }
+    public string? Notes { get; set; }
+}
+
+public class EmployeeJobCardsHistoryDto
+{
+    public int EmployeeId { get; set; }
+    public string EmployeeName { get; set; } = string.Empty;
+    public string JobTitle { get; set; } = string.Empty;
+    public string? Phone { get; set; }
+    public decimal BaseSalary { get; set; }
+    public int? SelectedMonth { get; set; }
+    public int? SelectedYear { get; set; }
+    public int TotalJobsCount { get; set; }
+    public decimal TotalLaborRevenue { get; set; }
+    public decimal TotalCommissionEarned { get; set; }
+    public List<EmployeeJobCardDetailDto> JobCards { get; set; } = new();
+}
+
+public class EmployeeJobCardDetailDto
+{
+    public int JobCardId { get; set; }
+    public string JobNumber { get; set; } = string.Empty;
+    public DateTime JobDate { get; set; }
+    public string CustomerName { get; set; } = string.Empty;
+    public string? CustomerPhone { get; set; }
+    public string? CarPlate { get; set; }
+    public string? CarModel { get; set; }
+    public decimal TotalLaborAmount { get; set; }
+    public decimal TotalCommissionAmount { get; set; }
+    public string StatusName { get; set; } = string.Empty;
+    public List<EmployeeJobCardServiceDto> Services { get; set; } = new();
+}
+
+public class EmployeeJobCardServiceDto
+{
+    public int ServiceId { get; set; }
+    public string ServiceName { get; set; } = string.Empty;
+    public decimal Price { get; set; }
+    public decimal CommissionRate { get; set; }
+    public decimal CommissionAmount { get; set; }
+}

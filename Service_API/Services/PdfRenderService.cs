@@ -350,4 +350,22 @@ public class PdfRenderService
             MarginOptions = new MarginOptions { Top = "12mm", Bottom = "16mm", Left = "10mm", Right = "10mm" }
         });
     }
+
+    public async Task<byte[]> RenderHtmlAsync(string html, string paperSize = "A4", bool isLandscape = false)
+    {
+        var browser = await GetBrowserAsync();
+        await using var page = await browser.NewPageAsync();
+        await page.SetContentAsync(html, new NavigationOptions { WaitUntil = new[] { WaitUntilNavigation.Load } });
+
+        return await page.PdfDataAsync(new PdfOptions
+        {
+            Format = PaperFormat.A4,
+            Landscape = isLandscape,
+            PrintBackground = true,
+            DisplayHeaderFooter = true,
+            HeaderTemplate = "<div></div>",
+            FooterTemplate = @"<div style=""font-size:8px; width:100%; text-align:center; color:#64748b;"">صفحة <span class=""pageNumber""></span> من <span class=""totalPages""></span></div>",
+            MarginOptions = new MarginOptions { Top = "10mm", Bottom = "12mm", Left = "10mm", Right = "10mm" }
+        });
+    }
 }
