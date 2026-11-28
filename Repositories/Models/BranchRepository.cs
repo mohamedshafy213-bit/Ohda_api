@@ -181,35 +181,116 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
 
     public async Task<SingleObjectResponseModel<BranchCreatedResultDto>> CreateWithInitialAdminAsync(BranchCreateDto dto)
     {
-        try
-        {
-            // 1. Verify Code Uniqueness
-            var codeExists = await RepositoryContext.Branches
-                .IgnoreQueryFilters()
-                .AnyAsync(b => b.Code.ToLower() == dto.Code.Trim().ToLower());
+        // 1. Upfront Pre-validations
+        var cleanCode = dto.Code?.Trim().ToUpper() ?? string.Empty;
+        var cleanUsername = dto.AdminUsername?.Trim() ?? string.Empty;
+        var cleanEmail = string.IsNullOrWhiteSpace(dto.AdminEmail) ? null : dto.AdminEmail.Trim().ToLower();
 
-            if (codeExists)
+        if (string.IsNullOrWhiteSpace(cleanCode))
+        {
+            return new SingleObjectResponseModel<BranchCreatedResultDto>
+            {
+                ErrorCode = ErrorCatalog.missingValues,
+                IsDone = false,
+                ReturnMessage = "كود الفرع مطلوب."
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.Name))
+        {
+            return new SingleObjectResponseModel<BranchCreatedResultDto>
+            {
+                ErrorCode = ErrorCatalog.missingValues,
+                IsDone = false,
+                ReturnMessage = "اسم الفرع مطلوب."
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(cleanUsername))
+        {
+            return new SingleObjectResponseModel<BranchCreatedResultDto>
+            {
+                ErrorCode = ErrorCatalog.missingValues,
+                IsDone = false,
+                ReturnMessage = "اسم مستخدم مدير الفرع مطلوب."
+            };
+        }
+
+        // Verify Branch Code Uniqueness
+        var existingBranch = await RepositoryContext.Branches
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(b => b.Code.ToLower() == cleanCode.ToLower());
+
+        if (existingBranch != null)
+        {
+            // If branch exists and is active
+            if (!existingBranch.IsDeleted)
             {
                 return new SingleObjectResponseModel<BranchCreatedResultDto>
                 {
                     ErrorCode = ErrorCatalog.missingValues,
                     IsDone = false,
-                    ReturnMessage = $"Branch with code '{dto.Code}' already exists."
+                    ReturnMessage = $"كود الفرع '{cleanCode}' مسجل مسبقاً لفرع '{existingBranch.Name}'. يرجى اختيار كود فريد."
                 };
             }
+        }
 
-            // 2. Create Branch Entity
+        // Verify Admin Username Uniqueness across all active users
+        var usernameExists = await RepositoryContext.Users
+            .IgnoreQueryFilters()
+            .AnyAsync(u => u.Username.ToLower() == cleanUsername.ToLower() && !u.IsDeleted);
+
+        if (usernameExists)
+        {
+            return new SingleObjectResponseModel<BranchCreatedResultDto>
+            {
+                ErrorCode = ErrorCatalog.missingValues,
+                IsDone = false,
+                ReturnMessage = $"اسم مستخدم المدير '{cleanUsername}' مسجل مسبقاً لمستخدم آخر. يرجى اختيار اسم مستخدم غير مكرر."
+            };
+        }
+
+        // Verify Admin Email Uniqueness across all active users if email is provided
+        if (!string.IsNullOrWhiteSpace(cleanEmail))
+        {
+            var emailExists = await RepositoryContext.Users
+                .IgnoreQueryFilters()
+                .AnyAsync(u => u.Email != null && u.Email.ToLower() == cleanEmail && !u.IsDeleted);
+
+            if (emailExists)
+            {
+                return new SingleObjectResponseModel<BranchCreatedResultDto>
+                {
+                    ErrorCode = ErrorCatalog.missingValues,
+                    IsDone = false,
+                    ReturnMessage = $"البريد الإلكتروني '{dto.AdminEmail}' مسجل مسبقاً لمستخدم آخر في النظام. يجب أن يكون لكل مدير حساب بريد إلكتروني خاص وغير مكرر."
+                };
+            }
+        }
+
+        // 2. Perform Atomic Creation inside a Database Transaction
+        await using var transaction = await RepositoryContext.Database.BeginTransactionAsync();
+
+        try
+        {
+            // If an old deleted branch with the same code existed, permanently remove or repurpose it
+            if (existingBranch != null && existingBranch.IsDeleted)
+            {
+                RepositoryContext.Branches.Remove(existingBranch);
+                await RepositoryContext.SaveChangesAsync();
+            }
+
             var branch = new Branch
             {
                 Name = dto.Name.Trim(),
-                Code = dto.Code.Trim().ToUpper(),
+                Code = cleanCode,
                 IndustryTemplate = string.IsNullOrWhiteSpace(dto.IndustryTemplate) ? "General" : dto.IndustryTemplate.Trim(),
                 DefaultLanguage = string.IsNullOrWhiteSpace(dto.DefaultLanguage) ? "ar" : dto.DefaultLanguage.Trim(),
-                Currency = string.IsNullOrWhiteSpace(dto.Currency) ? "SAR" : dto.Currency.Trim(),
-                TimeZone = string.IsNullOrWhiteSpace(dto.TimeZone) ? "Asia/Riyadh" : dto.TimeZone.Trim(),
-                ContactName = dto.ContactName,
-                ContactEmail = dto.ContactEmail,
-                ContactPhone = dto.ContactPhone,
+                Currency = string.IsNullOrWhiteSpace(dto.Currency) ? "EGP" : dto.Currency.Trim(),
+                TimeZone = string.IsNullOrWhiteSpace(dto.TimeZone) ? "Africa/Cairo" : dto.TimeZone.Trim(),
+                ContactName = dto.ContactName?.Trim(),
+                ContactEmail = cleanEmail,
+                ContactPhone = dto.ContactPhone?.Trim(),
                 MaxUsers = dto.MaxUsers > 0 ? dto.MaxUsers : 10,
                 MaxProducts = dto.MaxProducts > 0 ? dto.MaxProducts : 1000,
                 MaxStorageMB = dto.MaxStorageMB > 0 ? dto.MaxStorageMB : 1024,
@@ -230,7 +311,7 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
             await RepositoryContext.UserGroups.AddAsync(adminGroup);
             await RepositoryContext.SaveChangesAsync();
 
-            // Grant operational branch pages to Branch Manager (excluding SuperAdmin platform management pages)
+            // Grant operational branch pages to Branch Manager
             var branchPages = await RepositoryContext.Pages
                 .Where(p => !p.IsDeleted && !p.Path.ToLower().Contains("/branches"))
                 .AsNoTracking()
@@ -246,33 +327,26 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
             await RepositoryContext.GroupPagePermissions.AddRangeAsync(groupPermissions);
             await RepositoryContext.SaveChangesAsync();
 
-            // 4. Generate Branch Admin Account with Default Secure Password (123456)
+            // 4. Generate Branch Admin Account
             const string defaultPassword = "123456";
-            long militaryNumber = dto.AdminMilitaryNumber ?? 0;
-
-            if (militaryNumber <= 0)
-            {
-                long baseNumber = (branch.Id * 10000L) + 1;
-                long maxInRange = (branch.Id + 1) * 10000L;
-                var maxNum = await RepositoryContext.Users
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(u => u.Id >= baseNumber && u.Id < maxInRange)
-                    .MaxAsync(u => (long?)u.Id);
-                militaryNumber = (maxNum ?? (baseNumber - 1)) + 1;
-            }
 
             var adminUser = new User
             {
-                Id = militaryNumber,
-                Username = dto.AdminUsername.Trim(),
-                Email = string.IsNullOrWhiteSpace(dto.AdminEmail) ? null : dto.AdminEmail.Trim(),
+                Username = cleanUsername,
+                Email = cleanEmail,
                 Role = UserRole.Admin,
-                PersonName = dto.AdminPersonName ?? $"مدير فرع {branch.Name}",
+                PersonName = string.IsNullOrWhiteSpace(dto.AdminPersonName) ? $"مدير فرع {branch.Name}" : dto.AdminPersonName.Trim(),
+                PhoneNumber = dto.ContactPhone?.Trim(),
                 BranchId = branch.Id,
                 UserGroupId = adminGroup.Id,
                 MustChangePassword = true
             };
+
+            if (dto.AdminMilitaryNumber.HasValue && dto.AdminMilitaryNumber.Value > 0)
+            {
+                adminUser.Id = dto.AdminMilitaryNumber.Value;
+            }
+
             adminUser.PasswordHash = _passwordHasher.HashPassword(adminUser, defaultPassword);
 
             await RepositoryContext.Users.AddAsync(adminUser);
@@ -280,6 +354,8 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
 
             // 5. Seed Industry Lookups for this new Branch
             await SeedIndustryLookupsAsync(branch.Id, branch.IndustryTemplate);
+
+            await transaction.CommitAsync();
 
             var branchDto = branch.Adapt<BranchDto>();
             branchDto.CurrentUserCount = 1;
@@ -289,7 +365,7 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
             {
                 ErrorCode = ErrorCatalog.noError,
                 IsDone = true,
-                ReturnMessage = "Branch and Initial Admin created successfully with default password",
+                ReturnMessage = "تم إنشاء الفرع وحساب مديره بنجاح بكلمة المرور الافتراضية (123456)",
                 SingleObject = new BranchCreatedResultDto
                 {
                     Branch = branchDto,
@@ -299,13 +375,34 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
                 }
             };
         }
-        catch (Exception ex)
+        catch (DbUpdateException dbEx)
         {
+            await transaction.RollbackAsync();
+            var innerMsg = dbEx.InnerException?.Message ?? dbEx.Message;
+            string friendlyMsg = "حدث خطأ أثناء حفظ الفرع بقاعدة البيانات.";
+
+            if (innerMsg.Contains("IX_Users_Email", StringComparison.OrdinalIgnoreCase) || innerMsg.Contains("Email", StringComparison.OrdinalIgnoreCase))
+                friendlyMsg = $"البريد الإلكتروني '{dto.AdminEmail}' مسجل مسبقاً لحساب آخر. يرجى استخدام بريد مختلف.";
+            else if (innerMsg.Contains("IX_Users_Username", StringComparison.OrdinalIgnoreCase) || innerMsg.Contains("Username", StringComparison.OrdinalIgnoreCase))
+                friendlyMsg = $"اسم المستخدم '{dto.AdminUsername}' مسجل مسبقاً. يرجى اختيار اسم مستخدم آخر.";
+            else if (innerMsg.Contains("IX_Branches_Code", StringComparison.OrdinalIgnoreCase) || innerMsg.Contains("Code", StringComparison.OrdinalIgnoreCase))
+                friendlyMsg = $"كود الفرع '{cleanCode}' مسجل مسبقاً. يرجى اختيار كود آخر.";
+
             return new SingleObjectResponseModel<BranchCreatedResultDto>
             {
                 ErrorCode = ErrorCatalog.DataBaseFauiler,
                 IsDone = false,
-                ReturnMessage = ex.Message
+                ReturnMessage = friendlyMsg
+            };
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+            return new SingleObjectResponseModel<BranchCreatedResultDto>
+            {
+                ErrorCode = ErrorCatalog.DataBaseFauiler,
+                IsDone = false,
+                ReturnMessage = $"تعذر إنشاء الفرع: {ex.Message}"
             };
         }
     }

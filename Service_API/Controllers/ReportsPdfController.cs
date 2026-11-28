@@ -24,12 +24,14 @@ public class ReportsPdfController : ControllerBase
 
     private int GetBranchId()
     {
-        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
-            return hId;
         if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
             return _context.CurrentBranchId.Value;
         var claim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
-        return int.TryParse(claim, out var bId) && bId > 0 ? bId : 1;
+        if (int.TryParse(claim, out var bId) && bId > 0)
+            return bId;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        return 1;
     }
 
     private async Task<Entities.Models.Tables.Branch> GetBranchAsync(int branchId)

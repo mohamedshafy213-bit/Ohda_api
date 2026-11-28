@@ -49,28 +49,81 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet("my-quota")]
-    public async Task<IActionResult> GetMyBranchQuota()
+    public async Task<IActionResult> GetMyBranchQuota([FromQuery] int? branchId = null)
     {
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
-        int.TryParse(branchClaim, out var userBranchId);
-        if (userBranchId <= 0)
+        int targetBranchId = 0;
+
+        // 1. Explicit query parameter
+        if (branchId.HasValue && branchId.Value > 0)
         {
-            userBranchId = 1;
+            targetBranchId = branchId.Value;
         }
 
-        var branch = await _repositoryWrapper.Branches.GetByIdAsync(userBranchId);
+        // 2. Request header
+        if (targetBranchId <= 0 && HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+        {
+            targetBranchId = hId;
+        }
+
+        // 3. User JWT claims or tenant context
+        if (targetBranchId <= 0)
+        {
+            var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
+            if (int.TryParse(branchClaim, out var claimBranchId) && claimBranchId > 0)
+            {
+                targetBranchId = claimBranchId;
+            }
+        }
+
+        if (targetBranchId <= 0 && _context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+        {
+            targetBranchId = _context.CurrentBranchId.Value;
+        }
+
+        // 4. Retrieve requested branch if known
+        Branch? branch = null;
+        if (targetBranchId > 0)
+        {
+            branch = await _context.Branches.FirstOrDefaultAsync(b => b.Id == targetBranchId && !b.IsDeleted);
+        }
+
+        // 5. Fallback to first available active branch in the system
         if (branch == null)
         {
-            return NotFound(new SingleObjectResponseModel
+            branch = await _context.Branches.FirstOrDefaultAsync(b => !b.IsDeleted);
+        }
+
+        // 6. If no branch exists in the database at all (fresh/empty database)
+        if (branch == null)
+        {
+            bool isSuperAdmin = User.IsInRole("SuperAdmin")
+                || string.Equals(User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value, "SuperAdmin", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(User.FindFirst("role")?.Value, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+
+            return Ok(new SingleObjectResponseModel<object>
             {
-                ErrorCode = ErrorCatalog.ObjectNotFound,
-                IsDone = false,
-                ReturnMessage = "Branch not found"
+                ErrorCode = ErrorCatalog.noError,
+                IsDone = true,
+                ReturnMessage = "Default platform quota",
+                SingleObject = new
+                {
+                    BranchId = 1,
+                    BranchName = isSuperAdmin ? "منصة الإدارة المركزية" : "الفرع الرئيسي",
+                    BranchCode = "MAIN",
+                    MaxUsers = 999999,
+                    CurrentUserCount = 0,
+                    RemainingUsers = 999999,
+                    MaxProducts = 999999,
+                    CurrentProductCount = 0,
+                    RemainingProducts = 999999,
+                    IsUserQuotaExceeded = false,
+                    IsProductQuotaExceeded = false
+                }
             });
         }
 
-        var userCount = await _repositoryWrapper.Branches.GetActiveUserCountAsync(userBranchId);
-        var productCount = await _repositoryWrapper.Branches.GetActiveProductCountAsync(userBranchId);
+        var userCount = await _repositoryWrapper.Branches.GetActiveUserCountAsync(branch.Id);
+        var productCount = await _repositoryWrapper.Branches.GetActiveProductCountAsync(branch.Id);
 
         return Ok(new SingleObjectResponseModel<object>
         {

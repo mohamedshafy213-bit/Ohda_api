@@ -294,14 +294,15 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                 var createdProduct = (response as SingleObjectResponseModel<ProductDto>)?.SingleObject;
                 if (createdProduct != null)
                 {
-                    // Strict document-only rule: product definition starts with 0 stock until purchased
-                    int initialAmount = 0;
+                    decimal initialAmount = createDto.InitialQuantity.HasValue && createDto.InitialQuantity.Value > 0 
+                        ? createDto.InitialQuantity.Value 
+                        : 0;
 
-                    // Create corresponding Inventory record with 0 amount
+                    // Create corresponding Inventory record
                     await _repositoryWrapper.Inventories.Create(new Contracts.DTOs.Inventory.InventoryCreateDto
                     {
                         ProductId = createdProduct.Id,
-                        Quantity = 0,
+                        Quantity = (int)initialAmount,
                         MinStock = createDto.MinQuantity > 0 ? (int)createDto.MinQuantity : 5,
                         MaxStock = 500
                     });
@@ -310,7 +311,7 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                     var prodEntity = await _context.Products.FirstOrDefaultAsync(p => p.Id == createdProduct.Id);
                     if (prodEntity != null)
                     {
-                        prodEntity.CurrentQuantity = 0;
+                        prodEntity.CurrentQuantity = initialAmount;
                         prodEntity.Unit = string.IsNullOrWhiteSpace(createDto.Unit) ? "قطعة" : createDto.Unit;
                         prodEntity.MinQuantity = createDto.MinQuantity > 0 ? createDto.MinQuantity : 5;
                         if (createDto.CostPrice.HasValue) prodEntity.PurchasePrice = createDto.CostPrice.Value;
@@ -339,16 +340,52 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                                 }
                             }
                         }
+
+                        if (initialAmount > 0)
+                        {
+                            var batch = new ProductBatch
+                            {
+                                BranchId = prodEntity.BranchId,
+                                ProductId = prodEntity.Id,
+                                BatchCode = $"BATCH-INIT-{prodEntity.SKU}",
+                                ReceivedDate = DateTime.UtcNow,
+                                CostPerBaseUnit = createDto.CostPrice ?? 0,
+                                QuantityReceived = initialAmount,
+                                QuantityRemaining = initialAmount,
+                                ShelfLocation = prodEntity.DefaultShelfLocation ?? "الرف الرئيسي",
+                                Notes = "رصيد افتتاحي أولي"
+                            };
+                            await _context.ProductBatches.AddAsync(batch);
+                            await _context.SaveChangesAsync();
+
+                            await _context.StockMovements.AddAsync(new StockMovement
+                            {
+                                BranchId = prodEntity.BranchId,
+                                ProductId = prodEntity.Id,
+                                BatchId = batch.Id,
+                                MovementType = StockMovementType.PurchaseIn,
+                                Quantity = initialAmount,
+                                QuantityBefore = 0,
+                                QuantityAfter = initialAmount,
+                                CostPrice = createDto.CostPrice ?? 0,
+                                UnitPrice = createDto.SellingPrice ?? 0,
+                                Reference = "رصيد افتتاحي",
+                                Notes = "تم قيد رصيد أول المدة عند إنشاء الصنف",
+                                MovementDate = DateTime.UtcNow,
+                                UserName = User.Identity?.Name ?? "Admin"
+                            });
+                        }
+
                         await _context.SaveChangesAsync();
                         createdProduct.Unit = prodEntity.Unit;
-                        createdProduct.CurrentQuantity = 0;
+                        createdProduct.CurrentQuantity = initialAmount;
                         createdProduct.MinQuantity = prodEntity.MinQuantity;
                     }
 
                     await _repositoryWrapper.SaveAsync();
 
                     createdProduct.Amount = 0;
-                    createdProduct.Quantity = initialAmount;
+                    createdProduct.Quantity = (int)initialAmount;
                 }
 
                 await transaction.CommitAsync();
@@ -400,7 +437,58 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                 prod.TrackSerialNumbers = updateDto.TrackSerialNumbers;
                 prod.HasExpiryDate = updateDto.HasExpiryDate;
                 if (updateDto.DefaultShelfLocation != null) prod.DefaultShelfLocation = updateDto.DefaultShelfLocation;
-                // Strict rule: NEVER overwrite CurrentQuantity or Inventory.Quantity on product edit!
+
+                // Allow initializing stock if current stock is 0 and user provided a positive initial quantity
+                if (prod.CurrentQuantity == 0 && updateDto.CurrentQuantity > 0)
+                {
+                    prod.CurrentQuantity = updateDto.CurrentQuantity;
+                    var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == prod.Id && i.BranchId == prod.BranchId);
+                    if (inv != null) inv.Quantity = (int)updateDto.CurrentQuantity;
+                    else await _context.Inventories.AddAsync(new Inventory { BranchId = prod.BranchId, ProductId = prod.Id, Quantity = (int)updateDto.CurrentQuantity, MinStock = (int)prod.MinQuantity, MaxStock = 500 });
+
+                    var existingBatch = await _context.ProductBatches.FirstOrDefaultAsync(b => b.ProductId == prod.Id && b.BranchId == prod.BranchId && !b.IsDeleted);
+                    if (existingBatch != null)
+                    {
+                        existingBatch.QuantityRemaining = updateDto.CurrentQuantity;
+                        existingBatch.QuantityReceived = updateDto.CurrentQuantity;
+                        if (updateDto.CostPrice.HasValue) existingBatch.CostPerBaseUnit = updateDto.CostPrice.Value;
+                    }
+                    else
+                    {
+                        var batch = new ProductBatch
+                        {
+                            BranchId = prod.BranchId,
+                            ProductId = prod.Id,
+                            BatchCode = $"BATCH-INIT-{prod.SKU}",
+                            ReceivedDate = DateTime.UtcNow,
+                            CostPerBaseUnit = updateDto.CostPrice ?? (prod.PurchasePrice ?? 0),
+                            QuantityReceived = updateDto.CurrentQuantity,
+                            QuantityRemaining = updateDto.CurrentQuantity,
+                            ShelfLocation = prod.DefaultShelfLocation ?? "الرف الرئيسي",
+                            Notes = "رصيد افتتاحي محدد يدوياً"
+                        };
+                        await _context.ProductBatches.AddAsync(batch);
+                        await _context.SaveChangesAsync();
+
+                        await _context.StockMovements.AddAsync(new StockMovement
+                        {
+                            BranchId = prod.BranchId,
+                            ProductId = prod.Id,
+                            BatchId = batch.Id,
+                            MovementType = StockMovementType.PurchaseIn,
+                            Quantity = updateDto.CurrentQuantity,
+                            QuantityBefore = 0,
+                            QuantityAfter = updateDto.CurrentQuantity,
+                            CostPrice = updateDto.CostPrice ?? (prod.PurchasePrice ?? 0),
+                            UnitPrice = updateDto.SellingPrice ?? (prod.UnitPrice ?? 0),
+                            Reference = "رصيد افتتاحي يدوي",
+                            Notes = "تم قيد رصيد أول المدة عند تعديل الصنف",
+                            MovementDate = DateTime.UtcNow,
+                            UserName = User.Identity?.Name ?? "Admin"
+                        });
+                    }
+                }
+
                 await _context.SaveChangesAsync();
             }
 

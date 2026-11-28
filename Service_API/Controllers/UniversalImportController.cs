@@ -29,12 +29,14 @@ public class UniversalImportController : ControllerBase
 
     private int GetBranchId()
     {
-        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
-            return hId;
         if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
             return _context.CurrentBranchId.Value;
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
-        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
+        if (int.TryParse(branchClaim, out var bId) && bId > 0)
+            return bId;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        return 1;
     }
 
     private static string NormalizePhone(string? raw)
@@ -134,10 +136,10 @@ public class UniversalImportController : ControllerBase
         }
         else if (type == "products")
         {
-            BuildSheet(wb, "الأصناف (تعريف فقط)",
-                new[] { "اسم الصنف *", "كود الصنف (اختياري)", "الباركود", "التصنيف *", "الوحدة الأساسية", "اسم العبوة", "عدد بالعبوة", "سعر البيع", "حد الطلب", "يحتاج سيريال (نعم/لا)", "له صلاحية (نعم/لا)" },
-                new[] { "Name", "Code", "Barcode", "Category", "BaseUnit", "PackageName", "PackageQty", "SellingPrice", "MinStock", "NeedsSerials", "HasExpiry" },
-                new[] { "زيت توتال 10W-40", "", "6221001234567", "زيوت ومواد تشحيم", "زجاجة", "كرتونة", "24", "180", "10", "لا", "نعم" });
+            BuildSheet(wb, "الأصناف وقائمة الأسعار",
+                new[] { "اسم الصنف *", "كود الصنف (اختياري)", "الباركود", "التصنيف *", "الوحدة الأساسية", "الكمية (الرصيد)", "سعر التكلفة", "سعر البيع", "حد الطلب", "موقع الرف", "اسم العبوة", "عدد بالعبوة", "يحتاج سيريال (نعم/لا)", "له صلاحية (نعم/لا)" },
+                new[] { "Name", "Code", "Barcode", "Category", "BaseUnit", "Quantity", "CostPrice", "SellingPrice", "MinStock", "Shelf", "PackageName", "PackageQty", "NeedsSerials", "HasExpiry" },
+                new[] { "زيت توتال 10W-40", "", "6221001234567", "زيوت ومواد تشحيم", "زجاجة", "10", "140", "180", "5", "الرف الرئيسي", "كرتونة", "24", "لا", "نعم" });
         }
         else if (type == "opening_purchases")
         {
@@ -592,19 +594,79 @@ public class UniversalImportController : ControllerBase
 
                     decimal.TryParse(ArabicNormalizer.Normalize(r.Data.GetValueOrDefault("SellingPrice", "0")), out decimal price);
                     decimal.TryParse(ArabicNormalizer.Normalize(r.Data.GetValueOrDefault("MinStock", "5")), out decimal minQty);
+                    decimal.TryParse(ArabicNormalizer.Normalize(GetField(r.Data, "Quantity", "الكمية", "العدد", "رصيد أول المدة", "الرصيد", "InitialQuantity")), out decimal initialQty);
+                    decimal.TryParse(ArabicNormalizer.Normalize(GetField(r.Data, "CostPrice", "سعر التكلفة", "التكلفة", "سعر الشراء")), out decimal costPrice);
+                    string shelf = GetField(r.Data, "Shelf", "موقع الرف", "الرف")?.Trim();
+                    if (string.IsNullOrWhiteSpace(shelf)) shelf = "الرف الرئيسي";
+
                     bool needsSerial = r.Data.GetValueOrDefault("NeedsSerials", "").Trim() is "نعم" or "true" or "1";
                     bool hasExpiry = r.Data.GetValueOrDefault("HasExpiry", "").Trim() is "نعم" or "true" or "1";
 
                     if (match != null)
                     {
-                        if (req.DuplicateStrategy == "update")
+                        if (req.DuplicateStrategy == "update" || (initialQty > 0 && match.CurrentQuantity == 0))
                         {
                             match.Name = name;
                             match.CategoryId = cat.Id;
                             if (price > 0) match.UnitPrice = price;
+                            if (costPrice > 0) match.PurchasePrice = costPrice;
                             match.MinQuantity = minQty > 0 ? minQty : 5;
+                            if (!string.IsNullOrWhiteSpace(shelf)) match.DefaultShelfLocation = shelf;
                             match.TrackSerialNumbers = needsSerial;
                             match.HasExpiryDate = hasExpiry;
+
+                            if (initialQty > 0 && (match.CurrentQuantity == 0 || req.DuplicateStrategy == "update"))
+                            {
+                                decimal qtyDelta = initialQty - match.CurrentQuantity;
+                                match.CurrentQuantity = initialQty;
+
+                                var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == match.Id && i.BranchId == branchId);
+                                if (inv != null) inv.Quantity = (int)initialQty;
+                                else await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = match.Id, Quantity = (int)initialQty, MinStock = (int)match.MinQuantity, MaxStock = 500 });
+
+                                var existingBatch = await _context.ProductBatches.FirstOrDefaultAsync(b => b.ProductId == match.Id && b.BranchId == branchId && !b.IsDeleted);
+                                if (existingBatch != null)
+                                {
+                                    existingBatch.QuantityRemaining = initialQty;
+                                    existingBatch.QuantityReceived = initialQty;
+                                    if (costPrice > 0) existingBatch.CostPerBaseUnit = costPrice;
+                                    if (!string.IsNullOrWhiteSpace(shelf)) existingBatch.ShelfLocation = shelf;
+                                }
+                                else
+                                {
+                                    var batch = new ProductBatch
+                                    {
+                                        BranchId = branchId,
+                                        ProductId = match.Id,
+                                        BatchCode = $"BATCH-INIT-{match.SKU}",
+                                        ReceivedDate = DateTime.UtcNow,
+                                        CostPerBaseUnit = costPrice > 0 ? costPrice : (match.PurchasePrice ?? 0),
+                                        QuantityReceived = initialQty,
+                                        QuantityRemaining = initialQty,
+                                        ShelfLocation = shelf,
+                                        Notes = "رصيد افتتاحي مستورد من Excel"
+                                    };
+                                    await _context.ProductBatches.AddAsync(batch);
+                                    await _context.SaveChangesAsync();
+
+                                    await _context.StockMovements.AddAsync(new StockMovement
+                                    {
+                                        BranchId = branchId,
+                                        ProductId = match.Id,
+                                        BatchId = batch.Id,
+                                        MovementType = StockMovementType.PurchaseIn,
+                                        Quantity = initialQty,
+                                        QuantityBefore = 0,
+                                        QuantityAfter = initialQty,
+                                        CostPrice = costPrice > 0 ? costPrice : (match.PurchasePrice ?? 0),
+                                        UnitPrice = price > 0 ? price : (match.UnitPrice ?? 0),
+                                        Reference = "رصيد افتتاحي - استيراد Excel",
+                                        Notes = "تم قيد رصيد أول المدة عند استيراد الصنف من ملف Excel",
+                                        MovementDate = DateTime.UtcNow,
+                                        UserName = userName
+                                    });
+                                }
+                            }
                             updated++;
                         }
                         else skipped++;
@@ -622,15 +684,53 @@ public class UniversalImportController : ControllerBase
                             CategoryId = cat.Id,
                             Unit = string.IsNullOrWhiteSpace(r.Data.GetValueOrDefault("BaseUnit")) ? "قطعة" : r.Data["BaseUnit"].Trim(),
                             UnitPrice = price > 0 ? price : null,
-                            CurrentQuantity = 0, // Strict rule: product import NEVER creates stock
+                            PurchasePrice = costPrice > 0 ? costPrice : null,
+                            CurrentQuantity = initialQty > 0 ? initialQty : 0,
                             MinQuantity = minQty > 0 ? minQty : 5,
+                            DefaultShelfLocation = shelf,
                             TrackSerialNumbers = needsSerial,
                             HasExpiryDate = hasExpiry,
                             InsertDate = DateTime.UtcNow
                         };
                         await _context.Products.AddAsync(newProd);
                         await _context.SaveChangesAsync();
-                        await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = newProd.Id, Quantity = 0, MinStock = (int)newProd.MinQuantity, MaxStock = 500 });
+                        await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = newProd.Id, Quantity = (int)newProd.CurrentQuantity, MinStock = (int)newProd.MinQuantity, MaxStock = 500 });
+
+                        if (initialQty > 0)
+                        {
+                            var batch = new ProductBatch
+                            {
+                                BranchId = branchId,
+                                ProductId = newProd.Id,
+                                BatchCode = $"BATCH-INIT-{newProd.SKU}",
+                                ReceivedDate = DateTime.UtcNow,
+                                CostPerBaseUnit = costPrice > 0 ? costPrice : 0,
+                                QuantityReceived = initialQty,
+                                QuantityRemaining = initialQty,
+                                ShelfLocation = shelf,
+                                Notes = "رصيد افتتاحي مستورد من Excel"
+                            };
+                            await _context.ProductBatches.AddAsync(batch);
+                            await _context.SaveChangesAsync();
+
+                            await _context.StockMovements.AddAsync(new StockMovement
+                            {
+                                BranchId = branchId,
+                                ProductId = newProd.Id,
+                                BatchId = batch.Id,
+                                MovementType = StockMovementType.PurchaseIn,
+                                Quantity = initialQty,
+                                QuantityBefore = 0,
+                                QuantityAfter = initialQty,
+                                CostPrice = costPrice > 0 ? costPrice : 0,
+                                UnitPrice = price > 0 ? price : 0,
+                                Reference = "رصيد افتتاحي - استيراد Excel",
+                                Notes = "تم قيد رصيد أول المدة عند استيراد الصنف من ملف Excel",
+                                MovementDate = DateTime.UtcNow,
+                                UserName = userName
+                            });
+                        }
+
                         prods.Add(newProd);
                         imported++;
                     }

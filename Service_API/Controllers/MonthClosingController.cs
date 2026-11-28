@@ -25,13 +25,13 @@ public class MonthClosingController : ControllerBase
     {
         try
         {
-            if (HttpContext?.Request?.Headers?.TryGetValue("X-Branch-Id", out var hVal) == true && int.TryParse(hVal, out var hId) && hId > 0)
-                return hId;
+            if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+                return _context.CurrentBranchId.Value;
             var claim = User?.FindFirst("branch_id")?.Value ?? User?.FindFirst("BranchId")?.Value ?? User?.FindFirst("branchId")?.Value;
             if (int.TryParse(claim, out var bId) && bId > 0)
                 return bId;
-            if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
-                return _context.CurrentBranchId.Value;
+            if (HttpContext?.Request?.Headers?.TryGetValue("X-Branch-Id", out var hVal) == true && int.TryParse(hVal, out var hId) && hId > 0)
+                return hId;
             return 1;
         }
         catch

@@ -20,10 +20,12 @@ public class WhatsAppController : ControllerBase
 
     private int GetBranchId()
     {
+        var claim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (int.TryParse(claim, out var bId) && bId > 0)
+            return bId;
         if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
             return hId;
-        var claim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
-        return int.TryParse(claim, out var bId) && bId > 0 ? bId : 1;
+        return 1;
     }
 
     private string GetPublicBaseUrl()
