@@ -228,3 +228,11 @@ public class CloseCashDrawerDto
     public decimal ActualInstaPay { get; set; } = 0;
     public string? Notes { get; set; }
 }
+
+public class PaymentSplitDto
+{
+    public PaymentMethod Method { get; set; } = PaymentMethod.Cash;
+    public decimal Amount { get; set; }
+    public int? FinancialAccountId { get; set; }
+    public string? Reference { get; set; }
+}

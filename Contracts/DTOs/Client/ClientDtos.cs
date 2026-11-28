@@ -1,5 +1,6 @@
 using Contracts.BaseDtos;
 using Entities.Models.Enums;
+using Contracts.DTOs.Finance;
 
 namespace Contracts.DTOs.Client;
 
@@ -177,6 +178,7 @@ public class ClientPaymentCreateDto
     public int? ClientId { get; set; }
     public decimal Amount { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public int? FinancialAccountId { get; set; }
     public int? JobCardId { get; set; }
     public string? Reference { get; set; }

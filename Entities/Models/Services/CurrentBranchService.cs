@@ -58,7 +58,8 @@ public class CurrentBranchService : ICurrentTenant, ICurrentBranch, ITenantServi
 
         // 3. Resolve BranchId strictly from verified JWT claims
         var branchClaim = user.FindFirst("branch_id")?.Value
-                       ?? user.FindFirst("BranchId")?.Value;
+                       ?? user.FindFirst("BranchId")?.Value
+                       ?? user.FindFirst("branchId")?.Value;
 
         if (int.TryParse(branchClaim, out var claimBranchId) && claimBranchId > 0)
         {

@@ -22,12 +22,16 @@ public class LookupsController : ControllerBase
 
     private int GetCurrentBranchId()
     {
-        var branchClaim = User.FindFirst("branchId")?.Value;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         if (int.TryParse(branchClaim, out var bid) && bid > 0)
         {
             return bid;
         }
-        return 1;
+        return (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            ? _context.CurrentBranchId.Value
+            : 1;
     }
 
     // ==========================================
@@ -299,6 +303,10 @@ public class LookupsController : ControllerBase
 
     public static async Task EnsureDefaultLookupsAsync(RepositoryContext context, int branchId, bool force = false)
     {
+        int effectiveBranchId = (context.CurrentBranchId.HasValue && context.CurrentBranchId.Value > 0)
+            ? context.CurrentBranchId.Value
+            : (branchId > 0 ? branchId : 1);
+
         if (!force && await context.LookupTypes.AnyAsync(t => !t.IsDeleted))
         {
             return;
@@ -444,7 +452,7 @@ public class LookupsController : ControllerBase
             {
                 existingType = new LookupType
                 {
-                    BranchId = branchId,
+                    BranchId = effectiveBranchId,
                     Code = code,
                     Name = nameAr,
                     NameAr = nameAr,
@@ -465,7 +473,7 @@ public class LookupsController : ControllerBase
                 {
                     var newVal = new LookupValue
                     {
-                        BranchId = branchId,
+                        BranchId = effectiveBranchId,
                         LookupTypeId = existingType.Id,
                         Value = valKey,
                         LabelAr = labelAr,

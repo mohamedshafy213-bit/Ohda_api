@@ -29,6 +29,16 @@ public class JobCardController : ControllerBase
         _whatsAppService = whatsAppService;
     }
 
+    private int GetBranchId()
+    {
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var claim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
+        return int.TryParse(claim, out var bId) && bId > 0 ? bId : 1;
+    }
+
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] JobCardStatus? status = null)
     {
@@ -130,7 +140,7 @@ public class JobCardController : ControllerBase
 
         var job = new JobCard
         {
-            BranchId = booking.BranchId > 0 ? booking.BranchId : 1,
+            BranchId = booking.BranchId > 0 ? booking.BranchId : GetBranchId(),
             JobNumber = jobNumber,
             BookingId = booking.Id,
             ClientId = dto.ClientId,
@@ -245,7 +255,7 @@ public class JobCardController : ControllerBase
         }
 
         // Link with Client entity
-        var branchId = job.BranchId > 0 ? job.BranchId : 1;
+        var branchId = job.BranchId > 0 ? job.BranchId : GetBranchId();
         Client? client = null;
         if (dto.ClientId.HasValue && dto.ClientId.Value > 0)
         {
@@ -282,28 +292,76 @@ public class JobCardController : ControllerBase
         // Handle financial income if initial payment made
         if (job.PaidAmount > 0)
         {
-            var account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
-            if (account != null)
-            {
-                var balanceBefore = account.CurrentBalance;
-                account.CurrentBalance += job.PaidAmount;
-
-                var finTx = new FinancialTransaction
+            var initialSplits = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                : new List<Contracts.DTOs.Finance.PaymentSplitDto>
                 {
-                    BranchId = branchId,
-                    AccountId = account.Id,
-                    TransactionType = FinancialTransactionType.Income,
-                    Amount = job.PaidAmount,
-                    BalanceBefore = balanceBefore,
-                    BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
-                    Reference = $"تحصيل دفعة أولى لأمر الشغل #{job.JobNumber}",
-                    JobCardId = job.Id,
-                    Notes = $"تحصيل من العميل: {job.CustomerName}",
-                    UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    new Contracts.DTOs.Finance.PaymentSplitDto
+                    {
+                        Method = job.PaymentMethod ?? PaymentMethod.Cash,
+                        Amount = job.PaidAmount
+                    }
                 };
-                await _context.FinancialTransactions.AddAsync(finTx);
+
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+
+            foreach (var split in initialSplits)
+            {
+                var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                    ? FinancialAccountType.BankAccount
+                    : (split.Method == PaymentMethod.InstaPay
+                        ? FinancialAccountType.InstaPay
+                        : FinancialAccountType.CashBox);
+
+                var account = await _context.FinancialAccounts
+                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
+                    ?? await _context.FinancialAccounts
+                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive && !a.IsDeleted);
+
+                if (account != null)
+                {
+                    var balanceBefore = account.CurrentBalance;
+                    account.CurrentBalance += split.Amount;
+                    account.LastUpdate = DateTime.UtcNow;
+
+                    var finTx = new FinancialTransaction
+                    {
+                        BranchId = branchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Income,
+                        Amount = split.Amount,
+                        BalanceBefore = balanceBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"تحصيل دفعة أولى لأمر الشغل #{job.JobNumber}",
+                        JobCardId = job.Id,
+                        Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
+                        UserName = userName,
+                        InsertDate = DateTime.UtcNow
+                    };
+                    await _context.FinancialTransactions.AddAsync(finTx);
+                }
+
+                if (activeDrawer != null)
+                {
+                    if (split.Method == PaymentMethod.Cash)
+                    {
+                        activeDrawer.TotalCashIn += split.Amount;
+                        activeDrawer.ExpectedCash += split.Amount;
+                    }
+                    else if (split.Method == PaymentMethod.Card || split.Method == PaymentMethod.BankTransfer)
+                    {
+                        activeDrawer.TotalVisaIn += split.Amount;
+                        activeDrawer.ExpectedVisa += split.Amount;
+                    }
+                    else if (split.Method == PaymentMethod.InstaPay)
+                    {
+                        activeDrawer.TotalInstaPayIn += split.Amount;
+                        activeDrawer.ExpectedInstaPay += split.Amount;
+                    }
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
             }
         }
 
@@ -591,24 +649,90 @@ public class JobCardController : ControllerBase
             var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
             if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
 
-            var payment = new JobCardPayment
+            var splitList = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                : new List<Contracts.DTOs.Finance.PaymentSplitDto> { new Contracts.DTOs.Finance.PaymentSplitDto { Method = dto.PaymentMethod, Amount = dto.Amount } };
+
+            decimal totalPaidThisBatch = splitList.Sum(s => s.Amount);
+
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == job.BranchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+
+            foreach (var split in splitList)
             {
-                JobCardId = job.Id,
-                Amount = dto.Amount,
-                PaymentMethod = dto.PaymentMethod,
-                PaymentDate = DateTime.UtcNow,
-                Reference = dto.Reference,
-                Notes = dto.Notes,
-                UserId = userId,
-                UserName = userName,
-                InsertDate = DateTime.UtcNow
-            };
+                var payment = new JobCardPayment
+                {
+                    JobCardId = job.Id,
+                    Amount = split.Amount,
+                    PaymentMethod = split.Method,
+                    PaymentDate = DateTime.UtcNow,
+                    Reference = dto.Reference ?? split.Reference,
+                    Notes = dto.Notes,
+                    UserId = userId,
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                };
+                job.Payments.Add(payment);
 
-            job.Payments.Add(payment);
+                var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                    ? FinancialAccountType.BankAccount
+                    : (split.Method == PaymentMethod.InstaPay
+                        ? FinancialAccountType.InstaPay
+                        : FinancialAccountType.CashBox);
 
-            job.PaidAmount += dto.Amount;
+                var account = await _context.FinancialAccounts
+                    .FirstOrDefaultAsync(a => a.BranchId == job.BranchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
+                    ?? await _context.FinancialAccounts
+                    .FirstOrDefaultAsync(a => a.BranchId == job.BranchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive && !a.IsDeleted);
+
+                if (account != null)
+                {
+                    var balanceBefore = account.CurrentBalance;
+                    account.CurrentBalance += split.Amount;
+                    account.LastUpdate = DateTime.UtcNow;
+
+                    var finTx = new FinancialTransaction
+                    {
+                        BranchId = job.BranchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Income,
+                        Amount = split.Amount,
+                        BalanceBefore = balanceBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"تحصيل دفعة لأمر الشغل #{job.JobNumber}",
+                        JobCardId = job.Id,
+                        Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
+                        UserName = userName,
+                        InsertDate = DateTime.UtcNow
+                    };
+                    await _context.FinancialTransactions.AddAsync(finTx);
+                }
+
+                if (activeDrawer != null)
+                {
+                    if (split.Method == PaymentMethod.Cash)
+                    {
+                        activeDrawer.TotalCashIn += split.Amount;
+                        activeDrawer.ExpectedCash += split.Amount;
+                    }
+                    else if (split.Method == PaymentMethod.Card || split.Method == PaymentMethod.BankTransfer)
+                    {
+                        activeDrawer.TotalVisaIn += split.Amount;
+                        activeDrawer.ExpectedVisa += split.Amount;
+                    }
+                    else if (split.Method == PaymentMethod.InstaPay)
+                    {
+                        activeDrawer.TotalInstaPayIn += split.Amount;
+                        activeDrawer.ExpectedInstaPay += split.Amount;
+                    }
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
+            }
+
+            job.PaidAmount += totalPaidThisBatch;
             job.RemainingBalance = Math.Max(0, job.TotalAmount - job.PaidAmount);
-            job.PaymentMethod = dto.PaymentMethod;
+            job.PaymentMethod = splitList.Count == 1 ? splitList[0].Method : PaymentMethod.Other;
 
             // Auto transition status: if paid in full and finished work
             if (job.RemainingBalance == 0)
@@ -636,31 +760,6 @@ public class JobCardController : ControllerBase
             {
                 await _context.SaveChangesAsync();
                 await ClientsController.RecalculateClientBalanceInternalAsync(_context, job.ClientId.Value, job.BranchId);
-            }
-
-            // Record income into cashbox
-            var account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == job.BranchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
-            if (account != null)
-            {
-                var balanceBefore = account.CurrentBalance;
-                account.CurrentBalance += dto.Amount;
-
-                var finTx = new FinancialTransaction
-                {
-                    BranchId = job.BranchId,
-                    AccountId = account.Id,
-                    TransactionType = FinancialTransactionType.Income,
-                    Amount = dto.Amount,
-                    BalanceBefore = balanceBefore,
-                    BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
-                    Reference = $"تحصيل دفعة لأمر الشغل #{job.JobNumber}",
-                    JobCardId = job.Id,
-                    Notes = $"تحصيل من العميل: {job.CustomerName}",
-                    UserName = userName,
-                    InsertDate = DateTime.UtcNow
-                };
-                await _context.FinancialTransactions.AddAsync(finTx);
             }
 
             job.LastUpdate = DateTime.UtcNow;

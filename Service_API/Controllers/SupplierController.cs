@@ -27,7 +27,11 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
 
     private int GetUserBranchId()
     {
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
@@ -230,53 +234,93 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
             // 1. Decrease what we owe the supplier
             supplier.CurrentBalance -= dto.Amount;
 
-            // 2. Create SupplierPayment record
-            var payment = new SupplierPayment
-            {
-                BranchId = branchId,
-                SupplierId = supplier.Id,
-                Amount = dto.Amount,
-                PaymentMethod = dto.PaymentMethod,
-                FinancialAccountId = dto.FinancialAccountId,
-                Reference = dto.Reference ?? $"سند صرف دفعة مورد",
-                Notes = dto.Notes,
-                CreatedByUserName = currentUserName,
-                PaymentDate = DateTime.UtcNow,
-                InsertDate = DateTime.UtcNow
-            };
-            await _context.SupplierPayments.AddAsync(payment);
+            // 2. Create SupplierPayment and deduct money from Accounts (supporting Splits)
+            var supplierSplits = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                : new List<Contracts.DTOs.Finance.PaymentSplitDto>
+                {
+                    new Contracts.DTOs.Finance.PaymentSplitDto
+                    {
+                        Method = dto.PaymentMethod,
+                        Amount = dto.Amount,
+                        FinancialAccountId = dto.FinancialAccountId
+                    }
+                };
 
-            // 3. Deduct money from Financial Account (CashBox / Bank / InstaPay)
-            FinancialAccount? account = null;
-            if (dto.FinancialAccountId.HasValue && dto.FinancialAccountId.Value > 0)
-            {
-                account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FinancialAccountId.Value && a.BranchId == branchId);
-            }
-            if (account == null)
-            {
-                account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
-            }
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
 
-            if (account != null)
+            foreach (var split in supplierSplits)
             {
-                var balanceBefore = account.CurrentBalance;
-                account.CurrentBalance -= dto.Amount;
-
-                var finTx = new FinancialTransaction
+                var payment = new SupplierPayment
                 {
                     BranchId = branchId,
-                    AccountId = account.Id,
-                    TransactionType = FinancialTransactionType.Expense,
-                    Amount = dto.Amount,
-                    BalanceBefore = balanceBefore,
-                    BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
-                    Reference = $"سداد للمورد: {supplier.CompanyName}",
-                    Notes = dto.Notes ?? $"سند صرف دفعة لحساب المورد",
-                    UserName = currentUserName,
+                    SupplierId = supplier.Id,
+                    Amount = split.Amount,
+                    PaymentMethod = split.Method,
+                    FinancialAccountId = split.FinancialAccountId,
+                    Reference = dto.Reference ?? split.Reference ?? $"سند صرف دفعة مورد",
+                    Notes = dto.Notes,
+                    CreatedByUserName = currentUserName,
+                    PaymentDate = DateTime.UtcNow,
                     InsertDate = DateTime.UtcNow
                 };
-                await _context.FinancialTransactions.AddAsync(finTx);
+                await _context.SupplierPayments.AddAsync(payment);
+
+                FinancialAccount? account = null;
+                if (split.FinancialAccountId.HasValue && split.FinancialAccountId.Value > 0)
+                {
+                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == split.FinancialAccountId.Value && a.BranchId == branchId);
+                }
+                if (account == null)
+                {
+                    var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                        ? FinancialAccountType.BankAccount
+                        : (split.Method == PaymentMethod.InstaPay
+                            ? FinancialAccountType.InstaPay
+                            : FinancialAccountType.CashBox);
+
+                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
+                        ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+                }
+
+                if (account != null)
+                {
+                    if (account.AccountType == FinancialAccountType.CashBox && account.CurrentBalance < split.Amount)
+                    {
+                        return BadRequest(new SingleObjectResponseModel
+                        {
+                            IsDone = false,
+                            ReturnMessage = $"رصيد درج الكاش والخزينة غير كافٍ لسداد هذا المبلغ للمورد. الرصيد المتاح: {account.CurrentBalance:N2} ج.م والمطلوب: {split.Amount:N2} ج.م"
+                        });
+                    }
+
+                    var balanceBefore = account.CurrentBalance;
+                    account.CurrentBalance -= split.Amount;
+
+                    var finTx = new FinancialTransaction
+                    {
+                        BranchId = branchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Expense,
+                        Amount = split.Amount,
+                        BalanceBefore = balanceBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"سداد للمورد: {supplier.CompanyName}",
+                        Notes = dto.Notes ?? $"سند صرف دفعة لحساب المورد ({split.Method})",
+                        UserName = currentUserName,
+                        InsertDate = DateTime.UtcNow
+                    };
+                    await _context.FinancialTransactions.AddAsync(finTx);
+                }
+
+                if (split.Method == PaymentMethod.Cash && activeDrawer != null)
+                {
+                    activeDrawer.TotalCashOut += split.Amount;
+                    activeDrawer.ExpectedCash -= split.Amount;
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
             }
 
             await _context.SaveChangesAsync();

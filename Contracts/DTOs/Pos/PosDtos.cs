@@ -1,4 +1,5 @@
 using Entities.Models.Enums;
+using Contracts.DTOs.Finance;
 
 namespace Contracts.DTOs.Pos;
 
@@ -19,6 +20,9 @@ public class PosSaleCreateDto
     public int? ClientId { get; set; }
     public int? FinancialAccountId { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public decimal? SplitCashAmount { get; set; }
+    public decimal? SplitBankAmount { get; set; }
+    public List<PaymentSplitDto>? Splits { get; set; }
     public decimal DiscountAmount { get; set; } = 0;
     public decimal TaxAmount { get; set; } = 0;
     public string? Notes { get; set; }

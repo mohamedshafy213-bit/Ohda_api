@@ -1,5 +1,6 @@
 using Contracts.BaseDtos;
 using Entities.Models.Enums;
+using Contracts.DTOs.Finance;
 
 namespace Contracts.DTOs.Purchase;
 
@@ -69,6 +70,7 @@ public class PurchaseCreateDto
     public decimal PaidAmount { get; set; }
     public PurchasePaymentType PaymentType { get; set; } = PurchasePaymentType.PaidNow;
     public int? FinancialAccountId { get; set; }
+    public List<PaymentSplitDto>? Splits { get; set; }
 
     public string? InvoiceImageUrl { get; set; }
     public string? Notes { get; set; }

@@ -26,7 +26,9 @@ public class ReportsPdfController : ControllerBase
     {
         if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
             return hId;
-        var claim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var claim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(claim, out var bId) && bId > 0 ? bId : 1;
     }
 
@@ -446,7 +448,7 @@ public class ReportsPdfController : ControllerBase
     }
 
     [HttpGet("month-closing/{year:int}/{month:int}")]
-    public async Task<IActionResult> MonthClosingPdf(int year, int month)
+    public async Task<IActionResult> MonthClosingPdf(int year, int month, [FromQuery] DateTime? fromDate = null, [FromQuery] DateTime? toDate = null)
     {
         int branchId = GetBranchId();
         var branch = await GetBranchAsync(branchId);
@@ -454,37 +456,51 @@ public class ReportsPdfController : ControllerBase
 
         string curr = branch.Currency ?? "EGP";
 
+        DateTime startDate;
+        DateTime endDate;
+        if (fromDate.HasValue && toDate.HasValue)
+        {
+            startDate = DateTime.SpecifyKind(fromDate.Value.Date, DateTimeKind.Utc);
+            endDate = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+        }
+        else
+        {
+            int daysInM = DateTime.DaysInMonth(year, month);
+            startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+            endDate = new DateTime(year, month, daysInM, 23, 59, 59, 999, DateTimeKind.Utc);
+        }
+
         // Query Comprehensive Data
         var jobs = await _context.JobCards
             .Include(j => j.Products)
             .Where(j => j.BranchId == branchId && !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
-                        j.InsertDate.HasValue && j.InsertDate.Value.Month == month && j.InsertDate.Value.Year == year)
+                        j.InsertDate.HasValue && j.InsertDate.Value >= startDate && j.InsertDate.Value <= endDate)
             .OrderByDescending(j => j.InsertDate)
             .ToListAsync();
 
         var posInvoices = await _context.PosInvoices
             .Include(p => p.Client)
             .Where(p => p.BranchId == branchId && !p.IsDeleted &&
-                        p.InsertDate.HasValue && p.InsertDate.Value.Month == month && p.InsertDate.Value.Year == year)
+                        p.InsertDate.HasValue && p.InsertDate.Value >= startDate && p.InsertDate.Value <= endDate)
             .OrderByDescending(p => p.InsertDate)
             .ToListAsync();
 
         var clientPayments = await _context.ClientPayments
             .Include(p => p.Client)
-            .Where(p => !p.IsDeleted && p.PaymentDate.Month == month && p.PaymentDate.Year == year)
+            .Where(p => !p.IsDeleted && p.PaymentDate >= startDate && p.PaymentDate <= endDate)
             .OrderByDescending(p => p.PaymentDate)
             .ToListAsync();
 
         var purchases = await _context.Purchases
             .Include(p => p.Supplier)
             .Where(p => p.BranchId == branchId && !p.IsDeleted &&
-                        p.PurchaseDate.Month == month && p.PurchaseDate.Year == year)
+                        p.PurchaseDate >= startDate && p.PurchaseDate <= endDate)
             .OrderByDescending(p => p.PurchaseDate)
             .ToListAsync();
 
         var expenses = await _context.Expenses
             .Where(e => e.BranchId == branchId && !e.IsDeleted &&
-                        e.ExpenseDate.Month == month && e.ExpenseDate.Year == year)
+                        e.ExpenseDate >= startDate && e.ExpenseDate <= endDate)
             .OrderByDescending(e => e.ExpenseDate)
             .ToListAsync();
 
@@ -492,14 +508,14 @@ public class ReportsPdfController : ControllerBase
             .Include(r => r.Supplier)
             .Include(r => r.Client)
             .Where(r => r.BranchId == branchId && !r.IsDeleted &&
-                        r.ReturnDate.Month == month && r.ReturnDate.Year == year)
+                        r.ReturnDate >= startDate && r.ReturnDate <= endDate)
             .OrderByDescending(r => r.ReturnDate)
             .ToListAsync();
 
         var damages = await _context.DamageDocuments
             .Include(d => d.Product)
             .Where(d => d.BranchId == branchId && !d.IsDeleted && d.Status == DamageDocumentStatus.Posted &&
-                        d.DamageDate.Month == month && d.DamageDate.Year == year)
+                        d.DamageDate >= startDate && d.DamageDate <= endDate)
             .OrderByDescending(d => d.DamageDate)
             .ToListAsync();
 
@@ -509,7 +525,7 @@ public class ReportsPdfController : ControllerBase
 
         var attendances = await _context.EmployeeAttendances
             .Where(a => a.BranchId == branchId && !a.IsDeleted &&
-                        a.AttendanceDate.Month == month && a.AttendanceDate.Year == year)
+                        a.AttendanceDate >= startDate && a.AttendanceDate <= endDate)
             .ToListAsync();
 
         var monthJobIds = jobs.Select(j => j.Id).ToList();
@@ -524,19 +540,26 @@ public class ReportsPdfController : ControllerBase
 
         var bookings = await _context.Bookings
             .Where(b => b.BranchId == branchId && !b.IsDeleted &&
-                        b.BookingDate.Month == month && b.BookingDate.Year == year)
+                        b.BookingDate >= startDate && b.BookingDate <= endDate)
             .ToListAsync();
 
         var drawerDays = await _context.DailyClosings
             .Where(d => d.BranchId == branchId && !d.IsDeleted &&
-                        d.ClosingDate.Month == month && d.ClosingDate.Year == year)
+                        d.ClosingDate >= startDate && d.ClosingDate <= endDate)
             .Select(d => d.ClosingDate.Date)
             .Distinct()
             .CountAsync();
 
-        var stockVal = await _context.Products
-            .Where(p => p.BranchId == branchId && !p.IsDeleted)
-            .SumAsync(p => p.CurrentQuantity * p.CostPrice);
+        var cairoToday = DateTime.UtcNow.AddHours(2).Date;
+        var stockVal = await _context.ProductBatches
+            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
+            .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
+        if (stockVal == 0)
+        {
+            stockVal = await _context.Products
+                .Where(p => p.BranchId == branchId && !p.IsDeleted && p.CurrentQuantity > 0)
+                .SumAsync(p => p.CurrentQuantity * (p.PurchasePrice ?? 0));
+        }
 
         // Core Financial Calculations
         decimal totalJobCardsIncome = jobs.Sum(j => j.TotalAmount);
@@ -552,13 +575,20 @@ public class ReportsPdfController : ControllerBase
         decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance) + posInvoices.Sum(p => Math.Max(0, p.NetAmount - p.PaidAmount));
 
         decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
-        decimal operatingExpenses = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries).Sum(e => e.Amount);
+        // Exclude SupplierPurchases and Salaries from general operating expenses
+        decimal operatingExpenses = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase).Sum(e => e.Amount);
 
         decimal paidSalaries = payrolls.Where(p => p.IsPaid).Sum(p => p.NetSalary);
         decimal recordedSalariesExp = expenses.Where(e => e.ExpenseType == ExpenseType.Salaries).Sum(e => e.Amount);
         if (paidSalaries == 0 && recordedSalariesExp > 0) paidSalaries = recordedSalariesExp;
 
-        decimal totalBasicSalaries = employees.Sum(e => e.BaseSalary);
+        decimal totalBasicSalaries = employees.Sum(e => {
+            if (e.SalaryType == SalaryType.Daily) {
+                int attCount = attendances.Count(a => a.EmployeeId == e.Id && (a.Status == AttendanceStatus.Present || a.Status == AttendanceStatus.Late));
+                return attCount * e.BaseSalary;
+            }
+            return e.BaseSalary;
+        });
         decimal totalCommissions = jobServices.Sum(s => s.CommissionAmount);
         decimal dueSalaries = totalBasicSalaries + totalCommissions;
         decimal effectiveSalaries = paidSalaries > 0 ? paidSalaries : (payrolls.Sum(p => p.NetSalary) > 0 ? payrolls.Sum(p => p.NetSalary) : dueSalaries);
@@ -571,13 +601,11 @@ public class ReportsPdfController : ControllerBase
         decimal partsCost = jobs.SelectMany(j => j.Products).Sum(p => p.Quantity * p.CostPrice);
         decimal netProfit = totalInvoiced - (partsCost + operatingExpenses + effectiveSalaries + damageLosses + clientRefunds);
 
-        int daysInMonth = DateTime.DaysInMonth(year, month);
         int workingDaysCount = 0;
         int vacationDaysCount = 0;
-        for (int d = 1; d <= daysInMonth; d++)
+        for (var d = startDate.Date; d <= endDate.Date; d = d.AddDays(1))
         {
-            var dt = new DateTime(year, month, d);
-            if (dt.DayOfWeek == DayOfWeek.Friday) vacationDaysCount++;
+            if (d.DayOfWeek == DayOfWeek.Friday) vacationDaysCount++;
             else workingDaysCount++;
         }
 
@@ -1205,7 +1233,7 @@ public class ReportsPdfController : ControllerBase
   </table>
 
   <div class=""section-title"">
-    <span>2. المصروفات العامة والتشغيلية والفواتير الدورية ({expenses.Count(e => e.ExpenseType != ExpenseType.Salaries)} بند)</span>
+    <span>2. المصروفات العامة والتشغيلية والفواتير الدورية ({expenses.Count(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase)} بند)</span>
     <span style=""font-size:11px; color:#b91c1c; font-family:monospace; font-weight:800;"">إجمالي المصروفات: {operatingExpenses:0.00} {curr}</span>
   </div>
   <table>
@@ -1221,7 +1249,7 @@ public class ReportsPdfController : ControllerBase
       </tr>
     </thead>
     <tbody>");
-        var opsExpensesList = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries).ToList();
+        var opsExpensesList = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase).ToList();
         if (opsExpensesList.Any())
         {
             int idx = 1;
@@ -1346,11 +1374,15 @@ public class ReportsPdfController : ControllerBase
                 int empJobsCount = jobServices.Where(s => s.TechnicianId == emp.Id).Select(s => s.JobCardId).Distinct().Count();
                 decimal empLabor = jobServices.Where(s => s.TechnicianId == emp.Id).Sum(s => s.Price);
                 decimal empComm = jobServices.Where(s => s.TechnicianId == emp.Id).Sum(s => s.CommissionAmount);
-                decimal empTotal = emp.BaseSalary + empComm;
                 var pr = payrolls.FirstOrDefault(p => p.EmployeeId == emp.Id);
+                decimal empBase = emp.SalaryType == SalaryType.Daily ? (attCount * emp.BaseSalary) : emp.BaseSalary;
+                if (pr != null && pr.BaseSalary > 0) empBase = pr.BaseSalary;
+                decimal empTotal = (pr != null && pr.NetSalary > 0) ? pr.NetSalary : (empBase + empComm);
                 bool isPaid = pr != null && pr.IsPaid;
                 string stClass = isPaid ? "badge-paid" : "badge-due";
                 string stText = isPaid ? "تم الصرف ✓" : "مستحق للصرف";
+
+                string salaryTypeBadge = emp.SalaryType == SalaryType.Daily ? $"<span style='font-size:8px; color:#d97706;'>({attCount} يوم × {emp.BaseSalary:0.##})</span>" : "";
 
                 sb.Append($@"<tr>
   <td class=""center"">{idx++}</td>
@@ -1359,7 +1391,7 @@ public class ReportsPdfController : ControllerBase
   <td class=""center"">{attCount} يوم</td>
   <td class=""center""><strong style=""color:#4338ca;"">{empJobsCount}</strong></td>
   <td class=""left"">{empLabor:0.00}</td>
-  <td class=""left"">{emp.BaseSalary:0.00}</td>
+  <td class=""left"">{empBase:0.00} {salaryTypeBadge}</td>
   <td class=""left"" style=""color:#15803d; font-weight:700;"">+{empComm:0.00}</td>
   <td class=""left"" style=""color:#4338ca; font-weight:800;"">{empTotal:0.00}</td>
   <td class=""center""><span class=""{stClass}"">{stText}</span></td>

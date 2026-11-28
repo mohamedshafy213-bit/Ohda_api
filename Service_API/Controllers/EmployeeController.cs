@@ -121,6 +121,9 @@ public class EmployeeController : ControllerBase
                 return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الرقم القومي غير صالح. يجب أن يتكون من 14 رقماً بالضبط وبدون حروف أو رموز." });
         }
 
+        bool isSuperAdmin = User.IsInRole("SuperAdmin") || string.Equals(User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
+        int targetBranch = (isSuperAdmin && dto.BranchId.HasValue && dto.BranchId.Value > 0) ? dto.BranchId.Value : GetCurrentBranchId();
+
         var emp = new Employee
         {
             Name = dto.Name.Trim(),
@@ -132,7 +135,7 @@ public class EmployeeController : ControllerBase
             IsActive = dto.IsActive,
             NationalId = dto.NationalId?.Trim(),
             Notes = dto.Notes?.Trim(),
-            BranchId = dto.BranchId ?? GetCurrentBranchId(),
+            BranchId = targetBranch,
             SalaryType = dto.SalaryType,
             UserId = dto.UserId > 0 ? dto.UserId : null,
             InsertDate = DateTime.UtcNow
@@ -295,6 +298,7 @@ public class EmployeeController : ControllerBase
                 var att = new EmployeeAttendance
                 {
                     EmployeeId = item.EmployeeId,
+                    BranchId = GetCurrentBranchId(),
                     AttendanceDate = targetDate,
                     Status = item.Status,
                     CheckInTime = item.CheckInTime,
@@ -470,6 +474,11 @@ public class EmployeeController : ControllerBase
         var userName = User.Identity?.Name ?? "Admin";
         var payDate = dto.PaymentDate ?? DateTime.UtcNow;
 
+        if (dto.Amount.HasValue && dto.Amount.Value > 0)
+        {
+            payroll.NetSalary = dto.Amount.Value;
+        }
+
         // 1. Mark Payroll as Paid
         payroll.IsPaid = true;
         payroll.PaymentDate = payDate;
@@ -508,6 +517,15 @@ public class EmployeeController : ControllerBase
 
             if (account != null)
             {
+                if (account.AccountType == FinancialAccountType.CashBox && account.CurrentBalance < payroll.NetSalary)
+                {
+                    return BadRequest(new SingleObjectResponseModel
+                    {
+                        IsDone = false,
+                        ReturnMessage = $"رصيد درج الكاش والخزينة غير كافٍ لصرف الراتب نقداً. الرصيد المتاح: {account.CurrentBalance:N2} ج.م والمطلوب: {payroll.NetSalary:N2} ج.م"
+                    });
+                }
+
                 var balBefore = account.CurrentBalance;
                 account.CurrentBalance -= payroll.NetSalary;
 
@@ -663,49 +681,70 @@ public class EmployeeController : ControllerBase
         };
         await _context.Expenses.AddAsync(expense);
 
-        // Financial account deduction
+        // Financial account deduction supporting Splits
         if (payAmount > 0)
         {
-            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
-                ? FinancialAccountType.BankAccount
-                : (dto.PaymentMethod == PaymentMethod.InstaPay)
-                    ? FinancialAccountType.InstaPay
-                    : FinancialAccountType.CashBox;
-
-            var account = await _context.FinancialAccounts
-                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
-                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
-
-            if (account != null)
-            {
-                var balBefore = account.CurrentBalance;
-                account.CurrentBalance -= payAmount;
-
-                var finTx = new FinancialTransaction
+            var salarySplits = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                : new List<Contracts.DTOs.Finance.PaymentSplitDto>
                 {
-                    BranchId = branchId,
-                    AccountId = account.Id,
-                    TransactionType = FinancialTransactionType.Expense,
-                    Amount = payAmount,
-                    BalanceBefore = balBefore,
-                    BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
-                    Reference = $"صرف راتب {emp.Name} - {m}/{y}",
-                    Notes = $"طريقة الدفع: {dto.PaymentMethod}",
-                    UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    new Contracts.DTOs.Finance.PaymentSplitDto
+                    {
+                        Method = dto.PaymentMethod,
+                        Amount = payAmount
+                    }
                 };
-                await _context.FinancialTransactions.AddAsync(finTx);
-            }
 
-            if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+
+            foreach (var split in salarySplits)
             {
-                var activeDrawer = await _context.DailyClosings
-                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
-                if (activeDrawer != null)
+                var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                    ? FinancialAccountType.BankAccount
+                    : (split.Method == PaymentMethod.InstaPay)
+                        ? FinancialAccountType.InstaPay
+                        : FinancialAccountType.CashBox;
+
+                var account = await _context.FinancialAccounts
+                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
+                    ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+
+                if (account != null)
                 {
-                    activeDrawer.TotalCashOut += payAmount;
-                    activeDrawer.ExpectedCash -= payAmount;
+                    if (account.AccountType == FinancialAccountType.CashBox && account.CurrentBalance < split.Amount)
+                    {
+                        return BadRequest(new SingleObjectResponseModel
+                        {
+                            IsDone = false,
+                            ReturnMessage = $"رصيد درج الكاش والخزينة غير كافٍ لصرف جزء الراتب نقداً. الرصيد المتاح: {account.CurrentBalance:N2} ج.م والمطلوب: {split.Amount:N2} ج.م"
+                        });
+                    }
+
+                    var balBefore = account.CurrentBalance;
+                    account.CurrentBalance -= split.Amount;
+
+                    var finTx = new FinancialTransaction
+                    {
+                        BranchId = branchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Expense,
+                        Amount = split.Amount,
+                        BalanceBefore = balBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"صرف راتب {emp.Name} - {m}/{y}",
+                        Notes = $"طريقة الدفع: {split.Method}",
+                        UserName = userName,
+                        InsertDate = DateTime.UtcNow
+                    };
+                    await _context.FinancialTransactions.AddAsync(finTx);
+                }
+
+                if ((split.Method == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox) && activeDrawer != null)
+                {
+                    activeDrawer.TotalCashOut += split.Amount;
+                    activeDrawer.ExpectedCash -= split.Amount;
                     activeDrawer.LastUpdate = DateTime.UtcNow;
                 }
             }
@@ -805,7 +844,11 @@ public class EmployeeController : ControllerBase
 
     private int GetCurrentBranchId()
     {
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 }

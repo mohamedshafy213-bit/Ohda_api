@@ -194,8 +194,10 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         }
 
         // Auto-generate sequential SKU (P-000123) per branch if omitted (no date in SKU)
-        var branchIdClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
-        int seqBranchId = int.TryParse(branchIdClaim, out var bSeq) && bSeq > 0 ? bSeq : 1;
+        var branchIdClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
+        int seqBranchId = int.TryParse(branchIdClaim, out var bSeq) && bSeq > 0 
+            ? bSeq 
+            : (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0 ? _context.CurrentBranchId.Value : 1);
         if (string.IsNullOrWhiteSpace(createDto.SKU))
         {
             int countInBranch = await _context.Products.IgnoreQueryFilters().CountAsync(p => p.BranchId == seqBranchId);

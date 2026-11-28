@@ -1,4 +1,5 @@
 using Entities.Models.Enums;
+using Contracts.DTOs.Finance;
 
 namespace Contracts.DTOs.HR;
 
@@ -136,7 +137,9 @@ public class PayrollGenerateDto
 public class PayrollPayDto
 {
     public int PayrollId { get; set; }
+    public decimal? Amount { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public DateTime? PaymentDate { get; set; }
     public string? Notes { get; set; }
 }
@@ -148,6 +151,7 @@ public class EmployeeQuickPayDto
     public int Year { get; set; }
     public decimal Amount { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public DateTime? PaymentDate { get; set; }
     public string? Notes { get; set; }
 }

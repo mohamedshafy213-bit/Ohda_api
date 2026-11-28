@@ -27,42 +27,61 @@ public class MonthClosingController : ControllerBase
         {
             if (HttpContext?.Request?.Headers?.TryGetValue("X-Branch-Id", out var hVal) == true && int.TryParse(hVal, out var hId) && hId > 0)
                 return hId;
-            var claim = User?.FindFirst("branch_id")?.Value ?? User?.FindFirst("BranchId")?.Value;
-            return int.TryParse(claim, out var bId) && bId > 0 ? bId : 1;
+            var claim = User?.FindFirst("branch_id")?.Value ?? User?.FindFirst("BranchId")?.Value ?? User?.FindFirst("branchId")?.Value;
+            if (int.TryParse(claim, out var bId) && bId > 0)
+                return bId;
+            if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+                return _context.CurrentBranchId.Value;
+            return 1;
         }
         catch
         {
-            return 1;
+            return _context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0 ? _context.CurrentBranchId.Value : 1;
         }
     }
 
     [HttpGet("preview")]
-    public async Task<IActionResult> GetMonthClosingPreview([FromQuery] int? month = null, [FromQuery] int? year = null)
+    public async Task<IActionResult> GetMonthClosingPreview([FromQuery] int? month = null, [FromQuery] int? year = null, [FromQuery] DateTime? fromDate = null, [FromQuery] DateTime? toDate = null)
     {
         var now = DateTime.UtcNow;
         var m = month ?? now.Month;
         var y = year ?? now.Year;
         int branchId = GetBranchId();
 
+        DateTime startDate;
+        DateTime endDate;
+        if (fromDate.HasValue && toDate.HasValue)
+        {
+            startDate = DateTime.SpecifyKind(fromDate.Value.Date, DateTimeKind.Utc);
+            endDate = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+            m = fromDate.Value.Month;
+            y = fromDate.Value.Year;
+        }
+        else
+        {
+            int daysInM = DateTime.DaysInMonth(y, m);
+            startDate = new DateTime(y, m, 1, 0, 0, 0, DateTimeKind.Utc);
+            endDate = new DateTime(y, m, daysInM, 23, 59, 59, 999, DateTimeKind.Utc);
+        }
+
         // Check lock status
         var existingClosing = await _context.MonthClosings
             .FirstOrDefaultAsync(c => c.BranchId == branchId && c.Month == m && c.Year == y && !c.IsDeleted);
 
         // 0. Calendar & Operational Days Tracking
-        int daysInMonth = DateTime.DaysInMonth(y, m);
+        int totalDaysInPeriod = (endDate.Date - startDate.Date).Days + 1;
         int workingDaysCount = 0;
         int vacationDaysCount = 0;
-        for (int day = 1; day <= daysInMonth; day++)
+        for (var curr = startDate.Date; curr <= endDate.Date; curr = curr.AddDays(1))
         {
-            var dt = new DateTime(y, m, day);
-            if (dt.DayOfWeek == DayOfWeek.Friday)
+            if (curr.DayOfWeek == DayOfWeek.Friday)
                 vacationDaysCount++;
             else
                 workingDaysCount++;
         }
 
         int cashDrawerOpenedDaysCount = await _context.DailyClosings
-            .Where(d => d.BranchId == branchId && !d.IsDeleted && d.ClosingDate.Month == m && d.ClosingDate.Year == y)
+            .Where(d => d.BranchId == branchId && !d.IsDeleted && d.ClosingDate >= startDate && d.ClosingDate <= endDate)
             .Select(d => d.ClosingDate.Date)
             .Distinct()
             .CountAsync();
@@ -71,13 +90,13 @@ public class MonthClosingController : ControllerBase
         var jobsQuery = _context.JobCards
             .Include(j => j.Products)
             .Where(j => j.BranchId == branchId && !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
-                        j.InsertDate.HasValue && j.InsertDate.Value.Month == m && j.InsertDate.Value.Year == y);
+                        j.InsertDate.HasValue && j.InsertDate.Value >= startDate && j.InsertDate.Value <= endDate);
 
         var jobs = await jobsQuery.ToListAsync();
 
         var posInvoices = await _context.PosInvoices
             .Where(p => p.BranchId == branchId && !p.IsDeleted &&
-                        p.InsertDate.HasValue && p.InsertDate.Value.Month == m && p.InsertDate.Value.Year == y)
+                        p.InsertDate.HasValue && p.InsertDate.Value >= startDate && p.InsertDate.Value <= endDate)
             .ToListAsync();
 
         decimal totalJobCardsIncome = jobs.Sum(j => j.TotalAmount);
@@ -123,12 +142,18 @@ public class MonthClosingController : ControllerBase
 
         // 2. Expenses Query
         var expensesQuery = _context.Expenses
-            .Where(e => !e.IsDeleted && e.ExpenseDate.Month == m && e.ExpenseDate.Year == y);
+            .Where(e => !e.IsDeleted && e.ExpenseDate >= startDate && e.ExpenseDate <= endDate);
 
         var expenses = await expensesQuery.ToListAsync();
-        decimal totalExpenses = expenses.Sum(e => e.Amount);
 
-        var expensesBreakdown = expenses
+        // Operational expenses strictly exclude Salaries and SupplierPurchase (which are accounted for independently)
+        var operatingExpensesList = expenses
+            .Where(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase)
+            .ToList();
+        decimal totalOperatingExpenses = operatingExpensesList.Sum(e => e.Amount);
+        decimal totalExpenses = totalOperatingExpenses;
+
+        var expensesBreakdown = operatingExpensesList
             .GroupBy(e => e.ExpenseType)
             .Select(g => new ClosingExpenseItemDto
             {
@@ -139,13 +164,11 @@ public class MonthClosingController : ControllerBase
                     ExpenseType.Electricity => "فواتير الكهرباء",
                     ExpenseType.Rent => "إيجار مقر الورشة",
                     ExpenseType.Internet => "الإنترنت والاتصالات",
-                    ExpenseType.SupplierPurchase => "مشتريات بضاعة وقطع غيار",
-                    ExpenseType.Salaries => "رواتب وأجور العمال",
                     ExpenseType.Maintenance => "صيانة معدات الورشة",
-                    _ => "مصروفات ونثريات أخرى"
+                    _ => "مصروفات ونثريات تشغيلية"
                 },
                 TotalAmount = g.Sum(x => x.Amount),
-                Percentage = totalExpenses > 0 ? Math.Round((g.Sum(x => x.Amount) / totalExpenses) * 100, 1) : 0
+                Percentage = totalOperatingExpenses > 0 ? Math.Round((g.Sum(x => x.Amount) / totalOperatingExpenses) * 100, 1) : 0
             })
             .OrderByDescending(x => x.TotalAmount)
             .ToList();
@@ -175,9 +198,9 @@ public class MonthClosingController : ControllerBase
             .Where(b => !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
             .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
 
-        // 4.b Damage Losses for the month
+        // 4.b Damage Losses for the period
         var monthDamages = await _context.DamageDocuments
-            .Where(d => !d.IsDeleted && d.Status == DamageDocumentStatus.Posted && d.DamageDate.Month == m && d.DamageDate.Year == y)
+            .Where(d => !d.IsDeleted && d.Status == DamageDocumentStatus.Posted && d.DamageDate >= startDate && d.DamageDate <= endDate)
             .ToListAsync();
         decimal totalDamageLoss = monthDamages.Sum(d => d.TotalCostValue);
         decimal expiryLoss = monthDamages.Where(d => d.Reason == DamageReason.Expired).Sum(d => d.TotalCostValue);
@@ -198,12 +221,9 @@ public class MonthClosingController : ControllerBase
             totalSalariesPaid = recordedSalaryExpenses;
         }
 
-        // Operational expenses (excluding recorded salaries to prevent double counting)
-        decimal totalOperatingExpenses = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries).Sum(e => e.Amount);
-
         // 6. Purchases & Returns
         var purchases = await _context.Purchases
-            .Where(p => !p.IsDeleted && p.PurchaseDate.Month == m && p.PurchaseDate.Year == y)
+            .Where(p => !p.IsDeleted && p.PurchaseDate >= startDate && p.PurchaseDate <= endDate)
             .ToListAsync();
         decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
 
@@ -212,7 +232,7 @@ public class MonthClosingController : ControllerBase
             .Include(r => r.Client)
             .Include(r => r.OriginalJobCard)
             .Include(r => r.OriginalPurchase)
-            .Where(r => !r.IsDeleted && r.ReturnDate.Month == m && r.ReturnDate.Year == y)
+            .Where(r => !r.IsDeleted && r.ReturnDate >= startDate && r.ReturnDate <= endDate)
             .ToListAsync();
 
         decimal totalSupplierReturns = returns.Where(r => r.ReturnType == ProductReturnType.SupplierReturn).Sum(r => r.TotalAmount);
@@ -249,19 +269,19 @@ public class MonthClosingController : ControllerBase
 
         // 8. Cash In / Out
         var transactions = await _context.FinancialTransactions
-            .Where(t => !t.IsDeleted && t.TransactionDate.Month == m && t.TransactionDate.Year == y)
+            .Where(t => !t.IsDeleted && t.TransactionDate >= startDate && t.TransactionDate <= endDate)
             .ToListAsync();
         decimal totalCashIn = transactions.Where(t => t.TransactionType == FinancialTransactionType.Income).Sum(t => t.Amount);
         decimal totalCashOut = transactions.Where(t => t.TransactionType == FinancialTransactionType.Expense).Sum(t => t.Amount);
 
         var clientPayments = await _context.ClientPayments
-            .Where(p => !p.IsDeleted && p.PaymentDate.Month == m && p.PaymentDate.Year == y)
+            .Where(p => !p.IsDeleted && p.PaymentDate >= startDate && p.PaymentDate <= endDate)
             .ToListAsync();
         decimal totalClientPayments = clientPayments.Sum(p => p.Amount);
 
         // 9. Bookings & Reservations
         var bookings = await _context.Bookings
-            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.BookingDate.Month == m && b.BookingDate.Year == y)
+            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.BookingDate >= startDate && b.BookingDate <= endDate)
             .ToListAsync();
 
         int totalBookingsCount = bookings.Count;
@@ -275,7 +295,7 @@ public class MonthClosingController : ControllerBase
             .ToListAsync();
 
         var attendances = await _context.EmployeeAttendances
-            .Where(a => a.BranchId == branchId && !a.IsDeleted && a.AttendanceDate.Month == m && a.AttendanceDate.Year == y)
+            .Where(a => a.BranchId == branchId && !a.IsDeleted && a.AttendanceDate >= startDate && a.AttendanceDate <= endDate)
             .ToListAsync();
 
         var monthJobIds = jobs.Select(j => j.Id).ToList();
@@ -283,19 +303,9 @@ public class MonthClosingController : ControllerBase
             .Where(s => !s.IsDeleted && monthJobIds.Contains(s.JobCardId))
             .ToListAsync();
 
-        decimal totalBasicSalaries = employees.Sum(e => e.BaseSalary);
-        decimal totalCommissions = jobServices.Sum(s => s.CommissionAmount);
-        decimal totalSalariesDue = totalBasicSalaries + totalCommissions;
-
-        decimal effectiveSalaries = totalSalariesPaid > 0
-            ? totalSalariesPaid
-            : (payrollTotal > 0 ? payrollTotal : totalSalariesDue);
-
-        // Profit Calculations (strictly includes COGS, Operating Expenses, Salaries, Damage Loss, Client Returns)
-        decimal netProfit = totalInvoiced - (estimatedPartsCost + totalOperatingExpenses + effectiveSalaries + totalDamageLoss + totalClientReturns);
-        decimal estimatedGrossProfit = totalInvoiced - estimatedPartsCost - totalDamageLoss;
-
         var employeePerformances = new List<EmployeeMonthPerformanceDto>();
+        decimal calculatedAccruedSalaries = 0;
+
         foreach (var emp in employees)
         {
             var empAtt = attendances.Where(a => a.EmployeeId == emp.Id).ToList();
@@ -311,30 +321,66 @@ public class MonthClosingController : ControllerBase
             decimal empPaid = empPayroll != null && empPayroll.IsPaid ? empPayroll.NetSalary : 0;
             bool empIsPaid = empPayroll != null && empPayroll.IsPaid;
 
+            decimal baseSalary;
+            decimal dailyRate = 0;
+            if (emp.SalaryType == SalaryType.Daily)
+            {
+                dailyRate = emp.BaseSalary;
+                baseSalary = daysAttended * dailyRate;
+            }
+            else
+            {
+                baseSalary = emp.BaseSalary;
+            }
+
+            if (empPayroll != null && empPayroll.BaseSalary > 0)
+            {
+                baseSalary = empPayroll.BaseSalary;
+            }
+
+            decimal totalDue = empPayroll != null && empPayroll.NetSalary > 0
+                ? empPayroll.NetSalary
+                : (baseSalary + totalComm);
+
+            calculatedAccruedSalaries += totalDue;
+
             employeePerformances.Add(new EmployeeMonthPerformanceDto
             {
                 EmployeeId = emp.Id,
                 EmployeeName = emp.Name,
                 JobTitle = emp.JobTitle,
+                SalaryType = (int)emp.SalaryType,
+                DailyRate = dailyRate,
                 DaysAttended = daysAttended,
                 DaysAbsent = daysAbsent,
                 FinishedJobsCount = finishedJobs,
                 TotalLaborRevenue = totalLabor,
                 TotalCommissionEarned = totalComm,
-                BaseSalary = emp.BaseSalary,
+                BaseSalary = baseSalary,
                 PaidSalary = empPaid,
                 IsPaid = empIsPaid
             });
         }
 
+        decimal totalSalariesDue = calculatedAccruedSalaries;
+        decimal effectiveSalaries = totalSalariesPaid > 0
+            ? totalSalariesPaid
+            : (payrollTotal > 0 ? payrollTotal : totalSalariesDue);
+
+        // Profit Calculations (strictly includes COGS, Operating Expenses, Salaries, Damage Loss, Client Returns)
+        decimal netProfit = totalInvoiced - (estimatedPartsCost + totalOperatingExpenses + effectiveSalaries + totalDamageLoss + totalClientReturns);
+        decimal estimatedGrossProfit = totalInvoiced - estimatedPartsCost - totalDamageLoss;
+
         var result = new MonthClosingSummaryDto
         {
             Month = m,
             Year = y,
+            StartDate = startDate,
+            EndDate = endDate,
             IsLocked = existingClosing?.IsLocked ?? false,
             ClosedAt = existingClosing?.ClosedAt,
             ClosedByUserName = existingClosing?.ClosedByUserName,
-            DaysInMonth = daysInMonth,
+            DaysInMonth = totalDaysInPeriod,
             WorkingDaysCount = workingDaysCount,
             VacationDaysCount = vacationDaysCount,
             CashDrawerOpenedDaysCount = cashDrawerOpenedDaysCount,
@@ -385,8 +431,10 @@ public class MonthClosingController : ControllerBase
     [HttpPost("close")]
     public async Task<IActionResult> CloseMonth([FromBody] MonthCloseActionDto dto)
     {
+        int branchId = GetBranchId();
+
         var existing = await _context.MonthClosings
-            .FirstOrDefaultAsync(c => c.Month == dto.Month && c.Year == dto.Year && !c.IsDeleted);
+            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.Month == dto.Month && c.Year == dto.Year && !c.IsDeleted);
 
         if (existing != null && existing.IsLocked)
         {
@@ -399,53 +447,53 @@ public class MonthClosingController : ControllerBase
 
         // Live stats calculation
         var jobs = await _context.JobCards
-            .Where(j => !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
+            .Where(j => j.BranchId == branchId && !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
                         j.InsertDate.HasValue && j.InsertDate.Value.Month == dto.Month && j.InsertDate.Value.Year == dto.Year)
             .ToListAsync();
 
         var expenses = await _context.Expenses
-            .Where(e => !e.IsDeleted && e.ExpenseDate.Month == dto.Month && e.ExpenseDate.Year == dto.Year)
+            .Where(e => e.BranchId == branchId && !e.IsDeleted && e.ExpenseDate.Month == dto.Month && e.ExpenseDate.Year == dto.Year)
             .ToListAsync();
 
         var cairoToday = DateTime.UtcNow.AddHours(2).Date;
         var stockValue = await _context.ProductBatches
-            .Where(b => !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
+            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
             .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
 
         decimal estimatedPartsCost = jobs.SelectMany(j => j.Products).Sum(p => p.Quantity * p.CostPrice);
         decimal totalDamageLoss = await _context.DamageDocuments
-            .Where(d => !d.IsDeleted && d.Status == DamageDocumentStatus.Posted && d.DamageDate.Month == dto.Month && d.DamageDate.Year == dto.Year)
+            .Where(d => d.BranchId == branchId && !d.IsDeleted && d.Status == DamageDocumentStatus.Posted && d.DamageDate.Month == dto.Month && d.DamageDate.Year == dto.Year)
             .SumAsync(d => d.TotalCostValue);
 
         decimal totalInvoiced = jobs.Sum(j => j.TotalAmount);
         decimal totalCollected = jobs.Sum(j => j.PaidAmount);
         decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance);
-        decimal totalExpenses = expenses.Sum(e => e.Amount);
+        decimal totalExpenses = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase).Sum(e => e.Amount);
         decimal netProfit = totalCollected - (estimatedPartsCost + totalExpenses + totalDamageLoss);
         int unpaidJobsCount = jobs.Count(j => j.RemainingBalance > 0);
 
         // 6. Purchases & Returns
         var purchases = await _context.Purchases
-            .Where(p => !p.IsDeleted && p.PurchaseDate.Month == dto.Month && p.PurchaseDate.Year == dto.Year)
+            .Where(p => p.BranchId == branchId && !p.IsDeleted && p.PurchaseDate.Month == dto.Month && p.PurchaseDate.Year == dto.Year)
             .ToListAsync();
         decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
 
         var returns = await _context.ProductReturns
-            .Where(r => !r.IsDeleted && r.ReturnDate.Month == dto.Month && r.ReturnDate.Year == dto.Year)
+            .Where(r => r.BranchId == branchId && !r.IsDeleted && r.ReturnDate.Month == dto.Month && r.ReturnDate.Year == dto.Year)
             .ToListAsync();
         decimal totalSupplierReturns = returns.Where(r => r.ReturnType == ProductReturnType.SupplierReturn).Sum(r => r.TotalAmount);
         decimal totalClientReturns = returns.Where(r => r.ReturnType == ProductReturnType.ClientReturn).Sum(r => r.TotalAmount);
 
         decimal totalClientReceivables = await _context.Clients
-            .Where(c => !c.IsDeleted && c.CurrentBalance > 0)
+            .Where(c => c.BranchId == branchId && !c.IsDeleted && c.CurrentBalance > 0)
             .SumAsync(c => c.CurrentBalance);
 
         decimal totalSupplierPayables = await _context.Suppliers
-            .Where(s => !s.IsDeleted && s.CurrentBalance > 0)
+            .Where(s => s.BranchId == branchId && !s.IsDeleted && s.CurrentBalance > 0)
             .SumAsync(s => s.CurrentBalance);
 
         var transactions = await _context.FinancialTransactions
-            .Where(t => !t.IsDeleted && t.TransactionDate.Month == dto.Month && t.TransactionDate.Year == dto.Year)
+            .Where(t => t.BranchId == branchId && !t.IsDeleted && t.TransactionDate.Month == dto.Month && t.TransactionDate.Year == dto.Year)
             .ToListAsync();
         decimal totalCashIn = transactions.Where(t => t.TransactionType == FinancialTransactionType.Income).Sum(t => t.Amount);
         decimal totalCashOut = transactions.Where(t => t.TransactionType == FinancialTransactionType.Expense).Sum(t => t.Amount);
@@ -478,6 +526,7 @@ public class MonthClosingController : ControllerBase
         {
             var closing = new MonthClosing
             {
+                BranchId = branchId,
                 Month = dto.Month,
                 Year = dto.Year,
                 TotalInvoiced = totalInvoiced,
@@ -498,7 +547,6 @@ public class MonthClosingController : ControllerBase
                 ClosedAt = DateTime.UtcNow,
                 ClosedByUserName = userName,
                 Notes = dto.Notes,
-                BranchId = 1,
                 InsertDate = DateTime.UtcNow
             };
             await _context.MonthClosings.AddAsync(closing);
@@ -516,8 +564,9 @@ public class MonthClosingController : ControllerBase
     [HttpPost("reopen")]
     public async Task<IActionResult> ReopenMonth([FromBody] MonthReopenActionDto dto)
     {
+        int branchId = GetBranchId();
         var existing = await _context.MonthClosings
-            .FirstOrDefaultAsync(c => c.Month == dto.Month && c.Year == dto.Year && !c.IsDeleted);
+            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.Month == dto.Month && c.Year == dto.Year && !c.IsDeleted);
 
         if (existing == null || !existing.IsLocked)
         {
@@ -548,8 +597,9 @@ public class MonthClosingController : ControllerBase
     [HttpGet("history")]
     public async Task<IActionResult> GetClosingHistory()
     {
+        int branchId = GetBranchId();
         var history = await _context.MonthClosings
-            .Where(c => !c.IsDeleted)
+            .Where(c => c.BranchId == branchId && !c.IsDeleted)
             .OrderByDescending(c => c.Year)
             .ThenByDescending(c => c.Month)
             .Select(c => new MonthClosingHistoryDto

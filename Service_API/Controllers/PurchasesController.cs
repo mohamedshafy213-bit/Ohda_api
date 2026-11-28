@@ -34,7 +34,9 @@ public class PurchasesController : ControllerBase
     {
         if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
             return hId;
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
@@ -571,64 +573,80 @@ public class PurchasesController : ControllerBase
 
             if (paidAmount > 0)
             {
-                FinancialAccount? account = null;
-                if (dto.FinancialAccountId.HasValue && dto.FinancialAccountId.Value > 0)
-                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FinancialAccountId.Value && a.BranchId == branchId);
+                var purchaseSplits = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                    ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                    : new List<Contracts.DTOs.Finance.PaymentSplitDto>
+                    {
+                        new Contracts.DTOs.Finance.PaymentSplitDto
+                        {
+                            Method = PaymentMethod.Cash,
+                            Amount = paidAmount,
+                            FinancialAccountId = dto.FinancialAccountId
+                        }
+                    };
 
-                if (account == null)
-                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+                var activeDrawer = await _context.DailyClosings
+                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
 
-                if (account != null)
+                foreach (var split in purchaseSplits)
                 {
-                    var balanceBefore = account.CurrentBalance;
-                    account.CurrentBalance -= paidAmount;
+                    FinancialAccount? account = null;
+                    if (split.FinancialAccountId.HasValue && split.FinancialAccountId.Value > 0)
+                        account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == split.FinancialAccountId.Value && a.BranchId == branchId);
 
-                    await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+                    if (account == null)
+                    {
+                        var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                            ? FinancialAccountType.BankAccount
+                            : (split.Method == PaymentMethod.InstaPay
+                                ? FinancialAccountType.InstaPay
+                                : FinancialAccountType.CashBox);
+
+                        account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
+                            ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+                    }
+
+                    if (account != null)
+                    {
+                        var balanceBefore = account.CurrentBalance;
+                        account.CurrentBalance -= split.Amount;
+
+                        await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+                        {
+                            BranchId = branchId,
+                            AccountId = account.Id,
+                            TransactionType = FinancialTransactionType.Expense,
+                            Amount = split.Amount,
+                            BalanceBefore = balanceBefore,
+                            BalanceAfter = account.CurrentBalance,
+                            TransactionDate = DateTime.UtcNow,
+                            Reference = $"سداد فاتورة مشتريات #{purchase.InvoiceNumber}",
+                            PurchaseId = purchase.Id,
+                            Notes = $"شراء أصناف من المورد: {supplier.CompanyName} (طريقة السداد: {split.Method})",
+                            UserName = currentUserName,
+                            InsertDate = DateTime.UtcNow
+                        });
+                    }
+
+                    await _context.Expenses.AddAsync(new Expense
                     {
                         BranchId = branchId,
-                        AccountId = account.Id,
-                        TransactionType = FinancialTransactionType.Expense,
-                        Amount = paidAmount,
-                        BalanceBefore = balanceBefore,
-                        BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
-                        Reference = $"سداد فاتورة مشتريات #{purchase.InvoiceNumber}",
-                        PurchaseId = purchase.Id,
-                        Notes = $"شراء أصناف من المورد: {supplier.CompanyName}",
+                        ExpenseType = ExpenseType.SupplierPurchase,
+                        Amount = split.Amount,
+                        ExpenseDate = purchase.PurchaseDate,
+                        PaymentMethod = split.Method,
+                        SupplierId = supplier.Id,
+                        SupplierName = supplier.CompanyName,
+                        InvoiceNumber = purchase.InvoiceNumber,
+                        Notes = $"فاتورة شراء بضاعة ومخزون #{purchase.InvoiceNumber} - المورد: {supplier.CompanyName} ({split.Method})",
                         UserName = currentUserName,
                         InsertDate = DateTime.UtcNow
                     });
-                }
 
-                var payMethod = (account != null && account.AccountType == FinancialAccountType.BankAccount)
-                    ? PaymentMethod.BankTransfer
-                    : (account != null && account.AccountType == FinancialAccountType.InstaPay)
-                        ? PaymentMethod.InstaPay
-                        : PaymentMethod.Cash;
-
-                await _context.Expenses.AddAsync(new Expense
-                {
-                    BranchId = branchId,
-                    ExpenseType = ExpenseType.SupplierPurchase,
-                    Amount = paidAmount,
-                    ExpenseDate = purchase.PurchaseDate,
-                    PaymentMethod = payMethod,
-                    SupplierId = supplier.Id,
-                    SupplierName = supplier.CompanyName,
-                    InvoiceNumber = purchase.InvoiceNumber,
-                    Notes = $"فاتورة شراء بضاعة ومخزون #{purchase.InvoiceNumber} - المورد: {supplier.CompanyName}",
-                    UserName = currentUserName,
-                    InsertDate = DateTime.UtcNow
-                });
-
-                if (payMethod == PaymentMethod.Cash)
-                {
-                    var activeDrawer = await _context.DailyClosings
-                        .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
-                    if (activeDrawer != null)
+                    if (split.Method == PaymentMethod.Cash && activeDrawer != null)
                     {
-                        activeDrawer.TotalCashOut += paidAmount;
-                        activeDrawer.ExpectedCash -= paidAmount;
+                        activeDrawer.TotalCashOut += split.Amount;
+                        activeDrawer.ExpectedCash -= split.Amount;
                         activeDrawer.LastUpdate = DateTime.UtcNow;
                     }
                 }

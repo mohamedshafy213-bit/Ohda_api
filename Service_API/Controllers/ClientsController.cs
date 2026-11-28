@@ -24,7 +24,11 @@ public class ClientsController : ControllerBase
 
     private int GetUserBranchId()
     {
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
@@ -890,55 +894,99 @@ public class ClientsController : ControllerBase
                 }
             }
 
-            // 1. Create ClientPayment record
-            var payment = new ClientPayment
-            {
-                BranchId = branchId,
-                ClientId = client.Id,
-                JobCardId = dto.JobCardId,
-                Amount = dto.Amount,
-                PaymentMethod = dto.PaymentMethod,
-                FinancialAccountId = dto.FinancialAccountId,
-                Reference = dto.Reference ?? $"سند قبض دفعة عميل",
-                Notes = dto.Notes,
-                CreatedByUserName = currentUserName,
-                PaymentDate = DateTime.UtcNow,
-                InsertDate = DateTime.UtcNow
-            };
-            await _context.ClientPayments.AddAsync(payment);
+            // 1. Create ClientPayment and Deposit into Accounts (supporting Splits)
+            var clientSplits = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                : new List<Contracts.DTOs.Finance.PaymentSplitDto>
+                {
+                    new Contracts.DTOs.Finance.PaymentSplitDto
+                    {
+                        Method = dto.PaymentMethod,
+                        Amount = dto.Amount,
+                        FinancialAccountId = dto.FinancialAccountId
+                    }
+                };
 
-            // 3. Deposit money into Financial Account (CashBox / Bank / InstaPay)
-            FinancialAccount? account = null;
-            if (dto.FinancialAccountId.HasValue && dto.FinancialAccountId.Value > 0)
-            {
-                account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FinancialAccountId.Value && a.BranchId == branchId);
-            }
-            if (account == null)
-            {
-                account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
-            }
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
 
-            if (account != null)
+            foreach (var split in clientSplits)
             {
-                var balanceBefore = account.CurrentBalance;
-                account.CurrentBalance += dto.Amount;
-
-                var finTx = new FinancialTransaction
+                var payment = new ClientPayment
                 {
                     BranchId = branchId,
-                    AccountId = account.Id,
-                    TransactionType = FinancialTransactionType.Income,
-                    Amount = dto.Amount,
-                    BalanceBefore = balanceBefore,
-                    BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
-                    Reference = $"تحصيل من العميل: {client.Name}",
+                    ClientId = client.Id,
                     JobCardId = dto.JobCardId,
-                    Notes = dto.Notes ?? $"سداد دفعة لحساب العميل",
-                    UserName = currentUserName,
+                    Amount = split.Amount,
+                    PaymentMethod = split.Method,
+                    FinancialAccountId = split.FinancialAccountId,
+                    Reference = dto.Reference ?? split.Reference ?? $"سند قبض دفعة عميل",
+                    Notes = dto.Notes,
+                    CreatedByUserName = currentUserName,
+                    PaymentDate = DateTime.UtcNow,
                     InsertDate = DateTime.UtcNow
                 };
-                await _context.FinancialTransactions.AddAsync(finTx);
+                await _context.ClientPayments.AddAsync(payment);
+
+                FinancialAccount? account = null;
+                if (split.FinancialAccountId.HasValue && split.FinancialAccountId.Value > 0)
+                {
+                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == split.FinancialAccountId.Value && a.BranchId == branchId);
+                }
+                if (account == null)
+                {
+                    var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                        ? FinancialAccountType.BankAccount
+                        : (split.Method == PaymentMethod.InstaPay
+                            ? FinancialAccountType.InstaPay
+                            : FinancialAccountType.CashBox);
+
+                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
+                        ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+                }
+
+                if (account != null)
+                {
+                    var balanceBefore = account.CurrentBalance;
+                    account.CurrentBalance += split.Amount;
+
+                    var finTx = new FinancialTransaction
+                    {
+                        BranchId = branchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Income,
+                        Amount = split.Amount,
+                        BalanceBefore = balanceBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"تحصيل من العميل: {client.Name}",
+                        JobCardId = dto.JobCardId,
+                        Notes = dto.Notes ?? $"سداد دفعة لحساب العميل ({split.Method})",
+                        UserName = currentUserName,
+                        InsertDate = DateTime.UtcNow
+                    };
+                    await _context.FinancialTransactions.AddAsync(finTx);
+                }
+
+                if (activeDrawer != null)
+                {
+                    if (split.Method == PaymentMethod.Cash)
+                    {
+                        activeDrawer.TotalCashIn += split.Amount;
+                        activeDrawer.ExpectedCash += split.Amount;
+                    }
+                    else if (split.Method == PaymentMethod.Card || split.Method == PaymentMethod.BankTransfer)
+                    {
+                        activeDrawer.TotalVisaIn += split.Amount;
+                        activeDrawer.ExpectedVisa += split.Amount;
+                    }
+                    else if (split.Method == PaymentMethod.InstaPay)
+                    {
+                        activeDrawer.TotalInstaPayIn += split.Amount;
+                        activeDrawer.ExpectedInstaPay += split.Amount;
+                    }
+                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                }
             }
 
             await _context.SaveChangesAsync();

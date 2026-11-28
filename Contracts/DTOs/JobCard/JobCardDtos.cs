@@ -1,4 +1,5 @@
 using Entities.Models.Enums;
+using Contracts.DTOs.Finance;
 
 namespace Contracts.DTOs.JobCard;
 
@@ -69,6 +70,7 @@ public class JobCardCreateDto
     // Optional initial payment
     public decimal? InitialPaidAmount { get; set; }
     public PaymentMethod? PaymentMethod { get; set; }
+    public List<PaymentSplitDto>? Splits { get; set; }
 
     public List<JobCardServiceItemDto>? Services { get; set; }
     public List<JobCardProductItemDto>? Products { get; set; }
@@ -165,6 +167,7 @@ public class JobCardAddPaymentDto
     public int JobCardId { get; set; }
     public decimal Amount { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public string? Reference { get; set; }
     public string? Notes { get; set; }
 }

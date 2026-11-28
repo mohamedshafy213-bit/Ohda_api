@@ -31,8 +31,10 @@ public class PosController : ControllerBase
 
         if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
             return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
 
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 
@@ -363,6 +365,9 @@ public class PosController : ControllerBase
         decimal totalAmount = dto.Items.Sum(it => it.Quantity * it.UnitPrice - it.Discount);
         decimal netAmount = Math.Max(0, totalAmount - dto.DiscountAmount + dto.TaxAmount);
 
+        bool isSplit = dto.SplitCashAmount.HasValue && dto.SplitCashAmount.Value > 0 &&
+                       dto.SplitBankAmount.HasValue && dto.SplitBankAmount.Value > 0;
+
         var invoice = new PosInvoice
         {
             BranchId = branchId,
@@ -376,9 +381,11 @@ public class PosController : ControllerBase
             TaxAmount = dto.TaxAmount,
             NetAmount = netAmount,
             PaidAmount = isCredit ? 0 : netAmount,
-            PaymentMethod = dto.PaymentMethod,
+            PaymentMethod = isSplit ? PaymentMethod.Other : dto.PaymentMethod,
             TotalCostOfGoodsSold = allocResult.TotalCostOfGoodsSold,
-            Notes = dto.Notes,
+            Notes = isSplit 
+                ? ((!string.IsNullOrWhiteSpace(dto.Notes) ? dto.Notes + " | " : "") + $"سداد مجزأ: {dto.SplitCashAmount.Value:0.00} كاش + {dto.SplitBankAmount.Value:0.00} فيزا/بنك")
+                : dto.Notes,
             CreatedByUserName = userName,
             InsertDate = DateTime.UtcNow
         };
@@ -428,7 +435,63 @@ public class PosController : ControllerBase
         }
 
         // Financial & Cash Drawer updates
-        if (!isCredit)
+        if (isSplit)
+        {
+            var cashPortion = dto.SplitCashAmount!.Value;
+            var bankPortion = dto.SplitBankAmount!.Value;
+
+            // 1. Credit Cashbox
+            var cashAcc = await _context.FinancialAccounts
+                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive && !a.IsDeleted);
+            if (cashAcc != null)
+            {
+                cashAcc.CurrentBalance += cashPortion;
+                cashAcc.LastUpdate = DateTime.UtcNow;
+                await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = cashAcc.Id,
+                    TransactionType = FinancialTransactionType.Income,
+                    Amount = cashPortion,
+                    BalanceAfter = cashAcc.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = invoiceNumber,
+                    Notes = $"متحصلات مبيعات POS (جزء نقدي/كاش) - فاتورة {invoiceNumber}",
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+
+            // 2. Credit Bank Account
+            var bankAcc = await _context.FinancialAccounts
+                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.BankAccount && a.IsActive && !a.IsDeleted);
+            if (bankAcc != null)
+            {
+                bankAcc.CurrentBalance += bankPortion;
+                bankAcc.LastUpdate = DateTime.UtcNow;
+                await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+                {
+                    BranchId = branchId,
+                    AccountId = bankAcc.Id,
+                    TransactionType = FinancialTransactionType.Income,
+                    Amount = bankPortion,
+                    BalanceAfter = bankAcc.CurrentBalance,
+                    TransactionDate = DateTime.UtcNow,
+                    Reference = invoiceNumber,
+                    Notes = $"متحصلات مبيعات POS (جزء فيزا/بنك) - فاتورة {invoiceNumber}",
+                    UserName = userName,
+                    InsertDate = DateTime.UtcNow
+                });
+            }
+
+            // 3. Update Drawer channels
+            activeDrawer.TotalCashIn += cashPortion;
+            activeDrawer.ExpectedCash += cashPortion;
+            activeDrawer.TotalVisaIn += bankPortion;
+            activeDrawer.ExpectedVisa += bankPortion;
+            activeDrawer.LastUpdate = DateTime.UtcNow;
+        }
+        else if (!isCredit)
         {
             if (account != null)
             {
@@ -454,8 +517,18 @@ public class PosController : ControllerBase
             {
                 activeDrawer.TotalCashIn += netAmount;
                 activeDrawer.ExpectedCash += netAmount;
-                activeDrawer.LastUpdate = DateTime.UtcNow;
             }
+            else if (dto.PaymentMethod == PaymentMethod.Card || dto.PaymentMethod == PaymentMethod.BankTransfer)
+            {
+                activeDrawer.TotalVisaIn += netAmount;
+                activeDrawer.ExpectedVisa += netAmount;
+            }
+            else if (dto.PaymentMethod == PaymentMethod.InstaPay)
+            {
+                activeDrawer.TotalInstaPayIn += netAmount;
+                activeDrawer.ExpectedInstaPay += netAmount;
+            }
+            activeDrawer.LastUpdate = DateTime.UtcNow;
         }
         else if (client != null)
         {

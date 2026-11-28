@@ -133,47 +133,68 @@ public class ExpenseController : ControllerBase
         // Deduct from FinancialAccount & record FinancialTransaction
         if (dto.Amount > 0)
         {
-            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
-                ? FinancialAccountType.BankAccount
-                : (dto.PaymentMethod == PaymentMethod.InstaPay)
-                    ? FinancialAccountType.InstaPay
-                    : FinancialAccountType.CashBox;
-
-            var account = await _context.FinancialAccounts
-                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
-                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
-
-            if (account != null)
-            {
-                var balBefore = account.CurrentBalance;
-                account.CurrentBalance -= dto.Amount;
-
-                var finTx = new FinancialTransaction
+            var expenseSplits = (dto.Splits != null && dto.Splits.Any(s => s.Amount > 0))
+                ? dto.Splits.Where(s => s.Amount > 0).ToList()
+                : new List<Contracts.DTOs.Finance.PaymentSplitDto>
                 {
-                    BranchId = branchId,
-                    AccountId = account.Id,
-                    TransactionType = FinancialTransactionType.Expense,
-                    Amount = dto.Amount,
-                    BalanceBefore = balBefore,
-                    BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
-                    Reference = $"تسجيل مصروف: {dto.InvoiceNumber ?? dto.Notes ?? dto.ExpenseType.ToString()}",
-                    Notes = $"طريقة الدفع: {dto.PaymentMethod}",
-                    UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    new Contracts.DTOs.Finance.PaymentSplitDto
+                    {
+                        Method = dto.PaymentMethod,
+                        Amount = dto.Amount
+                    }
                 };
-                await _context.FinancialTransactions.AddAsync(finTx);
-            }
 
-            // Update active cash drawer if payment was Cash
-            if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
+            var activeDrawer = await _context.DailyClosings
+                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+
+            foreach (var split in expenseSplits)
             {
-                var activeDrawer = await _context.DailyClosings
-                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
-                if (activeDrawer != null)
+                var targetAccountType = (split.Method == PaymentMethod.BankTransfer || split.Method == PaymentMethod.Card)
+                    ? FinancialAccountType.BankAccount
+                    : (split.Method == PaymentMethod.InstaPay)
+                        ? FinancialAccountType.InstaPay
+                        : FinancialAccountType.CashBox;
+
+                var account = await _context.FinancialAccounts
+                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
+                    ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+
+                if (account != null)
                 {
-                    activeDrawer.TotalCashOut += dto.Amount;
-                    activeDrawer.ExpectedCash -= dto.Amount;
+                    if (account.AccountType == FinancialAccountType.CashBox && account.CurrentBalance < split.Amount)
+                    {
+                        return BadRequest(new SingleObjectResponseModel
+                        {
+                            IsDone = false,
+                            ReturnMessage = $"رصيد درج الكاش والخزينة غير كافٍ لصرف هذا المصروف. الرصيد الحالي: {account.CurrentBalance:N2} ج.م والمطلوب صرفه: {split.Amount:N2} ج.م"
+                        });
+                    }
+
+                    var balBefore = account.CurrentBalance;
+                    account.CurrentBalance -= split.Amount;
+
+                    var finTx = new FinancialTransaction
+                    {
+                        BranchId = branchId,
+                        AccountId = account.Id,
+                        TransactionType = FinancialTransactionType.Expense,
+                        Amount = split.Amount,
+                        BalanceBefore = balBefore,
+                        BalanceAfter = account.CurrentBalance,
+                        TransactionDate = DateTime.UtcNow,
+                        Reference = $"تسجيل مصروف: {dto.InvoiceNumber ?? dto.Notes ?? dto.ExpenseType.ToString()}",
+                        Notes = $"طريقة الدفع: {split.Method}",
+                        UserName = userName,
+                        InsertDate = DateTime.UtcNow
+                    };
+                    await _context.FinancialTransactions.AddAsync(finTx);
+                }
+
+                // Update active cash drawer if payment was Cash
+                if ((split.Method == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox) && activeDrawer != null)
+                {
+                    activeDrawer.TotalCashOut += split.Amount;
+                    activeDrawer.ExpectedCash -= split.Amount;
                     activeDrawer.LastUpdate = DateTime.UtcNow;
                 }
             }
@@ -662,7 +683,11 @@ public class ExpenseController : ControllerBase
 
     private int GetCurrentBranchId()
     {
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+            return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 

@@ -1,4 +1,5 @@
 using Entities.Models.Enums;
+using Contracts.DTOs.Finance;
 
 namespace Contracts.DTOs.Expense;
 
@@ -57,6 +58,7 @@ public class ExpenseCreateDto
     public decimal Amount { get; set; }
     public DateTime? ExpenseDate { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public int? SupplierId { get; set; }
     public string? SupplierName { get; set; }
     public string? InvoiceNumber { get; set; }
@@ -73,6 +75,7 @@ public class SupplierPurchaseCreateDto
     public int? SupplierId { get; set; }
     public string? InvoiceNumber { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public string? Notes { get; set; }
     public DateTime? PurchaseDate { get; set; }
 }
@@ -164,6 +167,7 @@ public class RecordMonthlyFixedExpenseDto
     public int Year { get; set; }
     public decimal Amount { get; set; }
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public List<PaymentSplitDto>? Splits { get; set; }
     public DateTime? ExpenseDate { get; set; }
     public string? InvoiceNumber { get; set; }
     public string? ReceiptAttachmentPath { get; set; }

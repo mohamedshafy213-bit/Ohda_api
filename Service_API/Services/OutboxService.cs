@@ -34,7 +34,7 @@ public class OutboxService : IOutboxService
                 Payload = json,
                 PayloadJson = json,
                 Status = "Pending",
-                BranchId = branchId > 0 ? branchId : 1,
+                BranchId = branchId > 0 ? branchId : (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0 ? _context.CurrentBranchId.Value : 1),
                 InsertDate = DateTime.UtcNow
             };
 

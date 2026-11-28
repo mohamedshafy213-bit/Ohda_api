@@ -827,6 +827,15 @@ public class FinanceController : ControllerBase
             });
         }
 
+        if (dto.OpeningCash < 0 || dto.OpeningBalance < 0 || dto.OpeningVisa < 0 || dto.OpeningInstaPay < 0)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن فتح درج النقدية برصيد افتتاح سالب. يجب أن يكون الرصيد صفراً أو أكبر."
+            });
+        }
+
         var openingCash = dto.OpeningCash > 0 ? dto.OpeningCash : dto.OpeningBalance;
         var openingVisa = dto.OpeningVisa;
         var openingInstaPay = dto.OpeningInstaPay;
@@ -1379,8 +1388,10 @@ public class FinanceController : ControllerBase
 
         if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
             return hId;
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
 
-        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
 }

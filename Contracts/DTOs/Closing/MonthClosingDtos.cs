@@ -36,6 +36,10 @@ public class MonthClosingSummaryDto
     public decimal StockValue { get; set; }
     public decimal PayrollTotal { get; set; }
 
+    // Custom Date Range Tracking
+    public DateTime? StartDate { get; set; }
+    public DateTime? EndDate { get; set; }
+
     // Operational & Calendar Tracking
     public int DaysInMonth { get; set; }
     public int WorkingDaysCount { get; set; }
@@ -83,6 +87,8 @@ public class EmployeeMonthPerformanceDto
     public decimal TotalLaborRevenue { get; set; }
     public decimal TotalCommissionEarned { get; set; }
     public decimal BaseSalary { get; set; }
+    public int SalaryType { get; set; } = 1; // 1 = Monthly, 2 = Daily
+    public decimal DailyRate { get; set; }
     public decimal TotalDueSalary => BaseSalary + TotalCommissionEarned;
     public decimal PaidSalary { get; set; }
     public bool IsPaid { get; set; }
