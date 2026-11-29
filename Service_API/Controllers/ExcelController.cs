@@ -26,47 +26,105 @@ public class ExcelController : ControllerBase
     }
 
     [HttpGet("export/products")]
-    [Authorize(Roles = "Admin, Manager, Employee, Supervisor")]
+    [Authorize]
     public async Task<IActionResult> ExportProducts()
     {
-        var response = await _repositoryWrapper.Products.FindAll();
-        var products = (response as SingleObjectResponseModel<List<Contracts.DTOs.Product.ProductDto>>)?.SingleObject ?? new();
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int branchId = (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            ? _context.CurrentBranchId.Value
+            : (int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1);
+
+        var query = _context.Products
+            .AsNoTracking()
+            .Include(p => p.Category)
+            .Include(p => p.Supplier)
+            .Include(p => p.Batches)
+            .Where(p => !p.IsDeleted);
+
+        if (branchId > 0 && !User.IsInRole("SuperAdmin"))
+        {
+            query = query.Where(p => p.BranchId == branchId);
+        }
+
+        var products = await query.OrderBy(p => p.Name).ToListAsync();
 
         using var workbook = new XLWorkbook();
-        var worksheet = workbook.Worksheets.Add("Products");
+        var worksheet = workbook.Worksheets.Add("دليل الأصناف");
 
-        // Header
-        worksheet.Cell(1, 1).Value = "ID";
-        worksheet.Cell(1, 2).Value = "Name";
-        worksheet.Cell(1, 3).Value = "SKU";
-        worksheet.Cell(1, 4).Value = "Barcode";
-        worksheet.Cell(1, 5).Value = "Category Name";
-        worksheet.Cell(1, 6).Value = "Supplier Name";
-        worksheet.Cell(1, 7).Value = "Unit Price";
-        worksheet.Cell(1, 8).Value = "Purchase Price";
-        worksheet.Cell(1, 9).Value = "Inventory Type";
+        // Headers
+        string[] headers = new[]
+        {
+            "كود الصنف (SKU)",
+            "اسم الصنف / المنتج",
+            "التصنيف / الفئة",
+            "وحدة القياس",
+            "رصيد المخزون الحالي",
+            "سعر التكلفة (ج.م)",
+            "سعر البيع للجمهور (ج.م)",
+            "إجمالي قيمة المخزون بالتكلفة (ج.م)",
+            "إجمالي قيمة المخزون بسعر البيع (ج.م)",
+            "موقع التخزين والرف",
+            "حد الطلب",
+            "الباركود",
+            "المورد",
+            "يتطلب أرقام تسلسلية",
+            "له تاريخ صلاحية"
+        };
+
+        for (int i = 0; i < headers.Length; i++)
+        {
+            worksheet.Cell(1, i + 1).Value = headers[i];
+        }
 
         var headerRow = worksheet.Row(1);
         headerRow.Style.Font.Bold = true;
-        headerRow.Style.Fill.BackgroundColor = XLColor.Navy;
+        headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(15, 76, 129); // Professional Navy
         headerRow.Style.Font.SetFontColor(XLColor.White);
+        headerRow.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        headerRow.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        headerRow.Height = 28;
 
         int row = 2;
         foreach (var p in products)
         {
-            worksheet.Cell(row, 1).Value = p.Id;
+            decimal qty = (p.Batches != null && p.Batches.Any(b => !b.IsDeleted))
+                ? p.Batches.Where(b => !b.IsDeleted).Sum(b => b.QuantityRemaining)
+                : p.CurrentQuantity;
+            decimal cost = p.PurchasePrice ?? ((p.Batches != null && p.Batches.Any(b => !b.IsDeleted && b.CostPerBaseUnit > 0))
+                ? p.Batches.Where(b => !b.IsDeleted && b.CostPerBaseUnit > 0).Average(b => b.CostPerBaseUnit)
+                : 0);
+            decimal price = p.UnitPrice ?? 0;
+
+            worksheet.Cell(row, 1).Value = p.SKU;
             worksheet.Cell(row, 2).Value = p.Name;
-            worksheet.Cell(row, 3).Value = p.SKU;
-            worksheet.Cell(row, 4).Value = p.Barcode;
-            worksheet.Cell(row, 5).Value = p.CategoryName ?? "";
-            worksheet.Cell(row, 6).Value = p.SupplierName ?? "";
-            worksheet.Cell(row, 7).Value = p.UnitPrice;
-            worksheet.Cell(row, 8).Value = p.PurchasePrice ?? 0;
-            worksheet.Cell(row, 9).Value = p.InventoryType.ToString();
+            worksheet.Cell(row, 3).Value = p.Category?.Name ?? "عام";
+            worksheet.Cell(row, 4).Value = string.IsNullOrWhiteSpace(p.Unit) ? "قطعة" : p.Unit;
+            worksheet.Cell(row, 5).Value = qty;
+            worksheet.Cell(row, 6).Value = cost;
+            worksheet.Cell(row, 7).Value = price;
+            worksheet.Cell(row, 8).Value = qty * cost;
+            worksheet.Cell(row, 9).Value = qty * price;
+            worksheet.Cell(row, 10).Value = p.DefaultShelfLocation ?? "غير محدد";
+            worksheet.Cell(row, 11).Value = p.MinQuantity;
+            worksheet.Cell(row, 12).Value = p.Barcode;
+            worksheet.Cell(row, 13).Value = p.Supplier?.CompanyName ?? "";
+            worksheet.Cell(row, 14).Value = p.TrackSerialNumbers ? "نعم" : "لا";
+            worksheet.Cell(row, 15).Value = p.HasExpiryDate ? "نعم" : "لا";
+
+            // Format numbers
+            worksheet.Cell(row, 5).Style.NumberFormat.Format = "#,##0.##";
+            worksheet.Cell(row, 6).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 7).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 8).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 9).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 11).Style.NumberFormat.Format = "#,##0";
+
             row++;
         }
 
-        worksheet.Columns().AdjustToContents();
+        worksheet.RightToLeft = true;
+        worksheet.SheetView.FreezeRows(1);
+        worksheet.Columns().AdjustToContents(12.0, 40.0);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
@@ -76,22 +134,22 @@ public class ExcelController : ControllerBase
     }
 
     [HttpGet("export/categories")]
-    [Authorize(Roles = "Admin, Manager, Employee, Supervisor")]
+    [Authorize]
     public async Task<IActionResult> ExportCategories()
     {
         var response = await _repositoryWrapper.Categories.FindAll();
         var categories = (response as SingleObjectResponseModel<List<Contracts.DTOs.Category.CategoryDto>>)?.SingleObject ?? new();
 
         using var workbook = new XLWorkbook();
-        var worksheet = workbook.Worksheets.Add("Categories");
+        var worksheet = workbook.Worksheets.Add("التصنيفات");
 
-        worksheet.Cell(1, 1).Value = "ID";
-        worksheet.Cell(1, 2).Value = "Name";
-        worksheet.Cell(1, 3).Value = "Description";
+        worksheet.Cell(1, 1).Value = "المعرف";
+        worksheet.Cell(1, 2).Value = "اسم التصنيف";
+        worksheet.Cell(1, 3).Value = "الوصف";
 
         var headerRow = worksheet.Row(1);
         headerRow.Style.Font.Bold = true;
-        headerRow.Style.Fill.BackgroundColor = XLColor.Navy;
+        headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(15, 76, 129);
         headerRow.Style.Font.SetFontColor(XLColor.White);
 
         int row = 2;
@@ -103,6 +161,8 @@ public class ExcelController : ControllerBase
             row++;
         }
 
+        worksheet.RightToLeft = true;
+        worksheet.SheetView.FreezeRows(1);
         worksheet.Columns().AdjustToContents();
 
         using var stream = new MemoryStream();
@@ -111,24 +171,24 @@ public class ExcelController : ControllerBase
     }
 
     [HttpGet("export/suppliers")]
-    [Authorize(Roles = "Admin, Manager, Employee, Supervisor")]
+    [Authorize]
     public async Task<IActionResult> ExportSuppliers()
     {
         var response = await _repositoryWrapper.Suppliers.FindAll();
         var suppliers = (response as SingleObjectResponseModel<List<Contracts.DTOs.Supplier.SupplierDto>>)?.SingleObject ?? new();
 
         using var workbook = new XLWorkbook();
-        var worksheet = workbook.Worksheets.Add("Suppliers");
+        var worksheet = workbook.Worksheets.Add("الموردون");
 
-        worksheet.Cell(1, 1).Value = "ID";
-        worksheet.Cell(1, 2).Value = "Company Name";
-        worksheet.Cell(1, 3).Value = "Contact Name";
-        worksheet.Cell(1, 4).Value = "Phone";
-        worksheet.Cell(1, 5).Value = "Email";
+        worksheet.Cell(1, 1).Value = "المعرف";
+        worksheet.Cell(1, 2).Value = "اسم الشركة / المورد";
+        worksheet.Cell(1, 3).Value = "اسم جهة الاتصال";
+        worksheet.Cell(1, 4).Value = "رقم الهاتف";
+        worksheet.Cell(1, 5).Value = "البريد الإلكتروني";
 
         var headerRow = worksheet.Row(1);
         headerRow.Style.Font.Bold = true;
-        headerRow.Style.Fill.BackgroundColor = XLColor.Navy;
+        headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(15, 76, 129);
         headerRow.Style.Font.SetFontColor(XLColor.White);
 
         int row = 2;
@@ -142,6 +202,8 @@ public class ExcelController : ControllerBase
             row++;
         }
 
+        worksheet.RightToLeft = true;
+        worksheet.SheetView.FreezeRows(1);
         worksheet.Columns().AdjustToContents();
 
         using var stream = new MemoryStream();
@@ -150,42 +212,101 @@ public class ExcelController : ControllerBase
     }
 
     [HttpGet("export/inventory")]
-    [Authorize(Roles = "Admin, Manager, Employee, Supervisor")]
+    [Authorize]
     public async Task<IActionResult> ExportInventory()
     {
-        var response = await _repositoryWrapper.Inventories.FindAll();
-        var inventories = (response as SingleObjectResponseModel<List<Contracts.DTOs.Inventory.InventoryDto>>)?.SingleObject ?? new();
+        var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+        int branchId = (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            ? _context.CurrentBranchId.Value
+            : (int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1);
+
+        var query = _context.Products
+            .AsNoTracking()
+            .Include(p => p.Category)
+            .Include(p => p.Batches)
+            .Where(p => !p.IsDeleted);
+
+        if (branchId > 0 && !User.IsInRole("SuperAdmin"))
+        {
+            query = query.Where(p => p.BranchId == branchId);
+        }
+
+        var products = await query.OrderBy(p => p.Name).ToListAsync();
 
         using var workbook = new XLWorkbook();
-        var worksheet = workbook.Worksheets.Add("Inventory Stock");
+        var worksheet = workbook.Worksheets.Add("تقرير أرصدة المخزون");
 
-        worksheet.Cell(1, 1).Value = "ID";
-        worksheet.Cell(1, 2).Value = "Product Name";
-        worksheet.Cell(1, 3).Value = "SKU";
-        worksheet.Cell(1, 4).Value = "Barcode";
-        worksheet.Cell(1, 5).Value = "Quantity";
-        worksheet.Cell(1, 6).Value = "Min Stock";
-        worksheet.Cell(1, 7).Value = "Max Stock";
+        string[] headers = new[]
+        {
+            "كود الصنف (SKU)",
+            "اسم الصنف",
+            "التصنيف",
+            "الرصيد الفعلي المتاح",
+            "وحدة القياس",
+            "سعر التكلفة للوحدة (ج.م)",
+            "إجمالي قيمة التكلفة (ج.م)",
+            "سعر البيع المقترح (ج.م)",
+            "إجمالي قيمة البيع (ج.م)",
+            "حد الأمان الأدنى",
+            "حالة المخزون",
+            "المستودع وموقع الرف",
+            "الباركود"
+        };
+
+        for (int i = 0; i < headers.Length; i++)
+        {
+            worksheet.Cell(1, i + 1).Value = headers[i];
+        }
 
         var headerRow = worksheet.Row(1);
         headerRow.Style.Font.Bold = true;
-        headerRow.Style.Fill.BackgroundColor = XLColor.Navy;
+        headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(16, 124, 65); // Emerald Green
         headerRow.Style.Font.SetFontColor(XLColor.White);
+        headerRow.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        headerRow.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        headerRow.Height = 28;
 
         int row = 2;
-        foreach (var i in inventories)
+        foreach (var p in products)
         {
-            worksheet.Cell(row, 1).Value = i.Id;
-            worksheet.Cell(row, 2).Value = i.ProductName ?? "";
-            worksheet.Cell(row, 3).Value = i.ProductSKU ?? "";
-            worksheet.Cell(row, 4).Value = i.ProductBarcode ?? "";
-            worksheet.Cell(row, 5).Value = i.Quantity;
-            worksheet.Cell(row, 6).Value = i.MinStock;
-            worksheet.Cell(row, 7).Value = i.MaxStock;
+            decimal qty = (p.Batches != null && p.Batches.Any(b => !b.IsDeleted))
+                ? p.Batches.Where(b => !b.IsDeleted).Sum(b => b.QuantityRemaining)
+                : p.CurrentQuantity;
+            decimal cost = p.PurchasePrice ?? ((p.Batches != null && p.Batches.Any(b => !b.IsDeleted && b.CostPerBaseUnit > 0))
+                ? p.Batches.Where(b => !b.IsDeleted && b.CostPerBaseUnit > 0).Average(b => b.CostPerBaseUnit)
+                : 0);
+            decimal price = p.UnitPrice ?? 0;
+
+            string status = qty <= 0 ? "نفد الرصيد" : (qty <= p.MinQuantity ? "منخفض (تنبيه نقص)" : "متوفر");
+
+            worksheet.Cell(row, 1).Value = p.SKU;
+            worksheet.Cell(row, 2).Value = p.Name;
+            worksheet.Cell(row, 3).Value = p.Category?.Name ?? "عام";
+            worksheet.Cell(row, 4).Value = qty;
+            worksheet.Cell(row, 5).Value = string.IsNullOrWhiteSpace(p.Unit) ? "قطعة" : p.Unit;
+            worksheet.Cell(row, 6).Value = cost;
+            worksheet.Cell(row, 7).Value = qty * cost;
+            worksheet.Cell(row, 8).Value = price;
+            worksheet.Cell(row, 9).Value = qty * price;
+            worksheet.Cell(row, 10).Value = p.MinQuantity;
+            worksheet.Cell(row, 11).Value = status;
+            worksheet.Cell(row, 12).Value = p.DefaultShelfLocation ?? "غير محدد";
+            worksheet.Cell(row, 13).Value = p.Barcode;
+
+            // Format numbers
+            worksheet.Cell(row, 4).Style.NumberFormat.Format = "#,##0.##";
+            worksheet.Cell(row, 6).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 7).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 8).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 9).Style.NumberFormat.Format = "#,##0.00";
+            worksheet.Cell(row, 10).Style.NumberFormat.Format = "#,##0";
+
             row++;
         }
 
-        worksheet.Columns().AdjustToContents();
+        worksheet.RightToLeft = true;
+        worksheet.SheetView.FreezeRows(1);
+        worksheet.Columns().AdjustToContents(12.0, 40.0);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);

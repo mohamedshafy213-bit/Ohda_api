@@ -233,7 +233,58 @@ public static class DatabaseSeeder
             Console.WriteLine($"[DatabaseSeeder Lookups Warning]: {ex.Message}");
         }
 
+        // 4. Ensure High-Performance Database Indexes
+        await EnsurePerformanceIndexesAsync(context);
+
         return (defaultBranch, superAdmin!);
+    }
+
+    private static async Task EnsurePerformanceIndexesAsync(RepositoryContext context)
+    {
+        try
+        {
+            var isPostgres = context.Database.IsNpgsql();
+            if (isPostgres)
+            {
+                var indexQueries = new[]
+                {
+                    "CREATE INDEX IF NOT EXISTS ix_product_batches_allocation ON product_batches (product_id, quantity_remaining, expiry_date);",
+                    "CREATE INDEX IF NOT EXISTS ix_product_batches_branch_product ON product_batches (branch_id, product_id, quantity_remaining);",
+                    "CREATE INDEX IF NOT EXISTS ix_products_branch_deleted ON products (branch_id, is_deleted);",
+                    "CREATE INDEX IF NOT EXISTS ix_products_barcode ON products (barcode);",
+                    "CREATE INDEX IF NOT EXISTS ix_products_sku ON products (sku);",
+                    "CREATE INDEX IF NOT EXISTS ix_products_category_id ON products (category_id);",
+                    "CREATE INDEX IF NOT EXISTS ix_products_shelf ON products (default_shelf_location);",
+                    "CREATE INDEX IF NOT EXISTS ix_stock_movements_product_date ON stock_movements (product_id, movement_date);",
+                    "CREATE INDEX IF NOT EXISTS ix_stock_movements_branch_date ON stock_movements (branch_id, movement_date);",
+                    "CREATE INDEX IF NOT EXISTS ix_warehouse_bins_dept_id ON warehouse_bins (department_id);",
+                    "CREATE INDEX IF NOT EXISTS ix_warehouse_bins_code ON warehouse_bins (code);",
+                    "CREATE INDEX IF NOT EXISTS ix_product_items_product_id ON product_items (product_id);",
+                    "CREATE INDEX IF NOT EXISTS ix_product_items_status ON product_items (status);",
+                    "CREATE INDEX IF NOT EXISTS ix_product_items_product_id_status ON product_items (product_id, status);",
+                    "CREATE INDEX IF NOT EXISTS ix_product_items_bin_id ON product_items (bin_id);",
+                    "CREATE INDEX IF NOT EXISTS ix_product_items_is_deleted ON product_items (is_deleted);",
+                    "CREATE INDEX IF NOT EXISTS ix_pos_invoices_branch_date ON pos_invoices (branch_id, invoice_date);",
+                    "CREATE INDEX IF NOT EXISTS ix_pos_invoice_items_pos_invoice_id ON pos_invoice_items (pos_invoice_id);"
+                };
+
+                foreach (var sql in indexQueries)
+                {
+                    try
+                    {
+                        await context.Database.ExecuteSqlRawAsync(sql);
+                    }
+                    catch
+                    {
+                        // Best effort - continues if table/column variations exist
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[DatabaseSeeder Indexes Warning]: {ex.Message}");
+        }
     }
 
     private static async Task EnsureDemoBusinessDataAsync(RepositoryContext context, int branchId)

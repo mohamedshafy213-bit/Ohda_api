@@ -15,5 +15,6 @@ public interface IWarehouseBinRepository : IRepositoryBase<WarehouseBin, Warehou
     Task<List<WarehouseBinItemDto>> GetBinItemsDtoAsync(int binId);
     Task<(bool Success, string Message)> AssignProductToBinAsync(int binId, int productId, int quantity);
     Task<(bool Success, string Message)> UnassignItemFromBinAsync(int binId, int itemId);
+    Task<(bool Success, string Message)> UnassignProductFromBinAsync(int binId, int productId);
 }
 

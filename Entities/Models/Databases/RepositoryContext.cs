@@ -185,6 +185,39 @@ public class RepositoryContext : DbContext
                 .WithMany(p => p.Batches)
                 .HasForeignKey(b => b.ProductId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(b => new { b.ProductId, b.QuantityRemaining, b.ExpiryDate })
+                .HasDatabaseName("ix_product_batches_allocation");
+            entity.HasIndex(b => new { b.BranchId, b.ProductId, b.QuantityRemaining })
+                .HasDatabaseName("ix_product_batches_branch_product");
+        });
+
+        modelBuilder.Entity<Product>(entity =>
+        {
+            entity.HasIndex(p => new { p.BranchId, p.IsDeleted })
+                .HasDatabaseName("ix_products_branch_deleted");
+            entity.HasIndex(p => p.Barcode)
+                .HasDatabaseName("ix_products_barcode");
+            entity.HasIndex(p => p.SKU)
+                .HasDatabaseName("ix_products_sku");
+            entity.HasIndex(p => p.CategoryId)
+                .HasDatabaseName("ix_products_category_id");
+        });
+
+        modelBuilder.Entity<StockMovement>(entity =>
+        {
+            entity.HasIndex(sm => new { sm.ProductId, sm.MovementDate })
+                .HasDatabaseName("ix_stock_movements_product_date");
+            entity.HasIndex(sm => new { sm.BranchId, sm.MovementDate })
+                .HasDatabaseName("ix_stock_movements_branch_date");
+        });
+
+        modelBuilder.Entity<WarehouseBin>(entity =>
+        {
+            entity.HasIndex(wb => wb.DepartmentId)
+                .HasDatabaseName("ix_warehouse_bins_dept_id");
+            entity.HasIndex(wb => wb.Code)
+                .HasDatabaseName("ix_warehouse_bins_code");
         });
 
         modelBuilder.Entity<ProductPackage>(entity =>

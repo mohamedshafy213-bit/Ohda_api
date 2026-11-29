@@ -115,4 +115,25 @@ public class WarehouseBinController : BaseController<WarehouseBin, WarehouseBinD
             ReturnMessage = message
         });
     }
+
+    [HttpPost("{id}/unassign-product/{productId}")]
+    [HttpDelete("{id}/products/{productId}")]
+    public async Task<IActionResult> UnassignProduct([FromRoute] int id, [FromRoute] int productId)
+    {
+        var (success, message) = await _repositoryWrapper.WarehouseBins.UnassignProductFromBinAsync(id, productId);
+        if (!success)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = message
+            });
+        }
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = message
+        });
+    }
 }
