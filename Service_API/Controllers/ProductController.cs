@@ -165,9 +165,9 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                         dto.MissingSerialsCount = Math.Max(0, (int)prod.CurrentQuantity - inStockSer);
                     }
                 }
-                int qty = quantities.TryGetValue(dto.Id, out int q) ? q : 0;
-                dto.Amount = qty;
-                dto.Quantity = qty;
+                decimal qty = quantities.TryGetValue(dto.Id, out decimal q) ? q : 0m;
+                dto.Amount = (int)qty;
+                dto.Quantity = prod != null ? prod.CurrentQuantity : qty;
                 if (dto.CurrentQuantity == 0 && qty > 0)
                 {
                     dto.CurrentQuantity = qty;
@@ -302,8 +302,8 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                     await _repositoryWrapper.Inventories.Create(new Contracts.DTOs.Inventory.InventoryCreateDto
                     {
                         ProductId = createdProduct.Id,
-                        Quantity = (int)initialAmount,
-                        MinStock = createDto.MinQuantity > 0 ? (int)createDto.MinQuantity : 5,
+                        Quantity = initialAmount,
+                        MinStock = createDto.MinQuantity > 0 ? createDto.MinQuantity : 5,
                         MaxStock = 500
                     });
 
@@ -385,7 +385,7 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                     await _repositoryWrapper.SaveAsync();
 
                     createdProduct.Amount = 0;
-                    createdProduct.Quantity = (int)initialAmount;
+                    createdProduct.Quantity = initialAmount;
                 }
 
                 await transaction.CommitAsync();
@@ -443,8 +443,8 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                 {
                     prod.CurrentQuantity = updateDto.CurrentQuantity;
                     var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == prod.Id && i.BranchId == prod.BranchId);
-                    if (inv != null) inv.Quantity = (int)updateDto.CurrentQuantity;
-                    else await _context.Inventories.AddAsync(new Inventory { BranchId = prod.BranchId, ProductId = prod.Id, Quantity = (int)updateDto.CurrentQuantity, MinStock = (int)prod.MinQuantity, MaxStock = 500 });
+                    if (inv != null) inv.Quantity = updateDto.CurrentQuantity;
+                    else await _context.Inventories.AddAsync(new Inventory { BranchId = prod.BranchId, ProductId = prod.Id, Quantity = updateDto.CurrentQuantity, MinStock = prod.MinQuantity, MaxStock = 500 });
 
                     var existingBatch = await _context.ProductBatches.FirstOrDefaultAsync(b => b.ProductId == prod.Id && b.BranchId == prod.BranchId && !b.IsDeleted);
                     if (existingBatch != null)
@@ -518,7 +518,7 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
                 Unit = p.Unit ?? "قطعة",
                 CurrentQuantity = p.CurrentQuantity,
                 MinQuantity = p.MinQuantity,
-                Quantity = (int)p.CurrentQuantity,
+                Quantity = p.CurrentQuantity,
                 Amount = (int)p.CurrentQuantity
             })
             .ToListAsync();
@@ -768,7 +768,7 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         }
 
         var inventory = await _repositoryWrapper.Inventories.GetByProductIdAsync(product.Id);
-        int qty = inventory?.Quantity ?? 0;
+        decimal qty = inventory?.Quantity ?? product.CurrentQuantity;
         var productDto = new ProductDto
         {
             Id = product.Id,
@@ -783,8 +783,10 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
             InventoryType = product.InventoryType,
             PurchasePrice = product.PurchasePrice,
             AssetValue = product.AssetValue,
-            Amount = qty,
-            Quantity = qty
+            Amount = (int)qty,
+            Quantity = qty,
+            CurrentQuantity = product.CurrentQuantity,
+            Unit = product.Unit ?? "قطعة"
         };
 
         return Ok(new SingleObjectResponseModel<ProductDto>

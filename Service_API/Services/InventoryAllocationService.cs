@@ -308,7 +308,7 @@ public class InventoryAllocationService : IInventoryAllocationService
                 .FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == branchId && !i.IsDeleted);
             if (inv != null)
             {
-                inv.Quantity = (int)product.CurrentQuantity;
+                inv.Quantity = product.CurrentQuantity;
                 inv.LastUpdate = DateTime.UtcNow;
             }
         }
@@ -382,7 +382,7 @@ public class InventoryAllocationService : IInventoryAllocationService
             .FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == branchId && !i.IsDeleted);
         if (inv != null)
         {
-            inv.Quantity = (int)product.CurrentQuantity;
+            inv.Quantity = product.CurrentQuantity;
             inv.LastUpdate = DateTime.UtcNow;
         }
 
@@ -448,7 +448,7 @@ public class InventoryAllocationService : IInventoryAllocationService
             .FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == branchId && !i.IsDeleted);
         if (inv != null)
         {
-            inv.Quantity = (int)product.CurrentQuantity;
+            inv.Quantity = product.CurrentQuantity;
             inv.LastUpdate = DateTime.UtcNow;
         }
 

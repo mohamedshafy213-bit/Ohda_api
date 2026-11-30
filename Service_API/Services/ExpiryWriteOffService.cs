@@ -118,7 +118,7 @@ public class ExpiryWriteOffService
                         .FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == branch.Id && !i.IsDeleted, cancellationToken);
                     if (inv != null)
                     {
-                        inv.Quantity = (int)product.CurrentQuantity;
+                        inv.Quantity = product.CurrentQuantity;
                         inv.LastUpdate = utcNow;
                     }
 

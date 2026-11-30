@@ -399,7 +399,7 @@ public class DamageController : ControllerBase
                 var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == dmg.ProductId && i.BranchId == branchId && !i.IsDeleted);
                 if (inv != null)
                 {
-                    inv.Quantity = (int)dmg.Product.CurrentQuantity;
+                    inv.Quantity = dmg.Product.CurrentQuantity;
                     inv.LastUpdate = utcNow;
                 }
 
@@ -512,7 +512,7 @@ public class DamageController : ControllerBase
         var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == dmg.BranchId && !i.IsDeleted);
         if (inv != null)
         {
-            inv.Quantity = (int)product.CurrentQuantity;
+            inv.Quantity = product.CurrentQuantity;
             inv.LastUpdate = utcNow;
         }
 

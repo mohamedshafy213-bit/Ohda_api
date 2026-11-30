@@ -309,7 +309,7 @@ public class StockAuditController : ControllerBase
                     var inv = inventories.FirstOrDefault(i => i.ProductId == sh.product.Id);
                     if (inv != null)
                     {
-                        inv.Quantity = (int)sh.product.CurrentQuantity;
+                        inv.Quantity = sh.product.CurrentQuantity;
                         inv.LastUpdate = now;
                     }
                 }
@@ -342,7 +342,7 @@ public class StockAuditController : ControllerBase
                     var inv = inventories.FirstOrDefault(i => i.ProductId == sur.product.Id);
                     if (inv != null)
                     {
-                        inv.Quantity = (int)sur.product.CurrentQuantity;
+                        inv.Quantity = sur.product.CurrentQuantity;
                         inv.LastUpdate = now;
                     }
                 }

@@ -57,7 +57,7 @@ public class DashboardController : ControllerBase
             })
             .FirstOrDefaultAsync();
 
-        int totalStockQuantity = inventoryStats?.TotalStockQuantity ?? 0;
+        decimal totalStockQuantity = inventoryStats?.TotalStockQuantity ?? 0m;
         decimal totalStockValue = inventoryStats?.TotalStockValue ?? 0;
         int lowStockCount = inventoryStats?.LowStockCount ?? 0;
         int outOfStockCount = inventoryStats?.OutOfStockCount ?? 0;

@@ -241,7 +241,7 @@ public class SystemHealthController : ControllerBase
                 var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == p.Id && i.BranchId == branchId && !i.IsDeleted);
                 if (inv != null)
                 {
-                    inv.Quantity = (int)batchSum;
+                    inv.Quantity = batchSum;
                     inv.LastUpdate = DateTime.UtcNow;
                 }
                 fixedCount++;

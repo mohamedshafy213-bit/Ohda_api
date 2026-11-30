@@ -124,14 +124,14 @@ public class InventoryController : BaseController<Inventory, InventoryDto, Inven
         }
         else
         {
-            int updatedQuantity = inventory.Quantity;
+            decimal updatedQuantity = inventory.Quantity;
             switch (scanRequest.TransactionType)
             {
                 case TransactionType.StockIn:
                     updatedQuantity += scanRequest.Quantity;
                     break;
                 case TransactionType.StockOut:
-                    updatedQuantity = Math.Max(0, updatedQuantity - scanRequest.Quantity);
+                    updatedQuantity = Math.Max(0m, updatedQuantity - scanRequest.Quantity);
                     break;
                 case TransactionType.Audit:
                     updatedQuantity = scanRequest.Quantity;

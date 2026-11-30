@@ -29,11 +29,11 @@ public class InventoryRepository
             .FirstOrDefaultAsync(i => i.ProductId == productId && !i.IsDeleted);
     }
 
-    public async Task<Dictionary<int, int>> GetQuantitiesByProductIdsAsync(IEnumerable<int> productIds)
+    public async Task<Dictionary<int, decimal>> GetQuantitiesByProductIdsAsync(IEnumerable<int> productIds)
     {
         var ids = productIds.Distinct().ToList();
         if (!ids.Any())
-            return new Dictionary<int, int>();
+            return new Dictionary<int, decimal>();
 
         return await RepositoryContext.Inventories
             .AsNoTracking()

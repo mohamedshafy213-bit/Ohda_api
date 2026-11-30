@@ -736,9 +736,10 @@ public class ExcelController : ControllerBase
                 int currentItemsCount = await _context.ProductItems
                     .CountAsync(pi => pi.ProductId == inv.ProductId && pi.BranchId == branchId && !pi.IsDeleted);
 
-                if (currentItemsCount < inv.Quantity)
+                int targetQty = (int)Math.Floor(inv.Quantity);
+                if (currentItemsCount < targetQty)
                 {
-                    int missing = inv.Quantity - currentItemsCount;
+                    int missing = targetQty - currentItemsCount;
                     for (int m = 0; m < missing; m++)
                     {
                         string autoSn = $"SN-{inv.Product?.SKU ?? "ITEM"}-{currentItemsCount + m + 1}-{Guid.NewGuid().ToString()[..6].ToUpper()}";
@@ -791,9 +792,10 @@ public class ExcelController : ControllerBase
             int currentItemsCount = await _context.ProductItems
                 .CountAsync(pi => pi.ProductId == inv.ProductId && pi.BranchId == branchId && !pi.IsDeleted);
 
-            if (currentItemsCount < inv.Quantity)
+            int targetQty = (int)Math.Floor(inv.Quantity);
+            if (currentItemsCount < targetQty)
             {
-                int missing = inv.Quantity - currentItemsCount;
+                int missing = targetQty - currentItemsCount;
                 for (int m = 0; m < missing; m++)
                 {
                     string autoSn = $"SN-{inv.Product?.SKU ?? "ITEM"}-{currentItemsCount + m + 1}-{Guid.NewGuid().ToString()[..6].ToUpper()}";

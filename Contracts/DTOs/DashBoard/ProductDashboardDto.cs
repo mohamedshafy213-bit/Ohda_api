@@ -5,7 +5,7 @@ public class ProductDashboardDto
     public int TotalProducts { get; set; }
     public int TotalCategories { get; set; }
     public int TotalSuppliers { get; set; }
-    public int TotalStockQuantity { get; set; }
+    public decimal TotalStockQuantity { get; set; }
     public decimal TotalStockValue { get; set; }
     public int LowStockProductsCount { get; set; }
     public int OutOfStockProductsCount { get; set; }
@@ -34,6 +34,6 @@ public class LowStockItemDto
     public string ProductName { get; set; } = string.Empty;
     public string SKU { get; set; } = string.Empty;
     public string Barcode { get; set; } = string.Empty;
-    public int CurrentQuantity { get; set; }
-    public int MinStock { get; set; }
+    public decimal CurrentQuantity { get; set; }
+    public decimal MinStock { get; set; }
 }

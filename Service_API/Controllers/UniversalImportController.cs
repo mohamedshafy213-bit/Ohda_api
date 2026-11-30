@@ -621,8 +621,8 @@ public class UniversalImportController : ControllerBase
                                 match.CurrentQuantity = initialQty;
 
                                 var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == match.Id && i.BranchId == branchId);
-                                if (inv != null) inv.Quantity = (int)initialQty;
-                                else await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = match.Id, Quantity = (int)initialQty, MinStock = (int)match.MinQuantity, MaxStock = 500 });
+                                if (inv != null) inv.Quantity = initialQty;
+                                else await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = match.Id, Quantity = initialQty, MinStock = match.MinQuantity, MaxStock = 500 });
 
                                 var existingBatch = await _context.ProductBatches.FirstOrDefaultAsync(b => b.ProductId == match.Id && b.BranchId == branchId && !b.IsDeleted);
                                 if (existingBatch != null)
@@ -694,7 +694,7 @@ public class UniversalImportController : ControllerBase
                         };
                         await _context.Products.AddAsync(newProd);
                         await _context.SaveChangesAsync();
-                        await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = newProd.Id, Quantity = (int)newProd.CurrentQuantity, MinStock = (int)newProd.MinQuantity, MaxStock = 500 });
+                        await _context.Inventories.AddAsync(new Inventory { BranchId = branchId, ProductId = newProd.Id, Quantity = newProd.CurrentQuantity, MinStock = newProd.MinQuantity, MaxStock = 500 });
 
                         if (initialQty > 0)
                         {

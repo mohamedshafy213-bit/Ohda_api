@@ -17,7 +17,7 @@ public class ProductDto : BaseDto
     public decimal? PurchasePrice { get; set; }
     public decimal? AssetValue { get; set; }
     public int Amount { get; set; }
-    public int Quantity { get; set; }
+    public decimal Quantity { get; set; }
 
     // Workshop fields
     public string Unit { get; set; } = "قطعة";
@@ -49,7 +49,7 @@ public class ProductCreateDto : BaseCreateDto
     public decimal? PurchasePrice { get; set; }
     public decimal? AssetValue { get; set; }
     public int Amount { get; set; }
-    public int Quantity { get; set; }
+    public decimal Quantity { get; set; }
     public List<string>? SerialNumbers { get; set; }
     public bool HasCustomSerials { get; set; } = false;
 
@@ -81,7 +81,7 @@ public class ProductUpdateDto : BaseUpdateDto
     public decimal? PurchasePrice { get; set; }
     public decimal? AssetValue { get; set; }
     public int Amount { get; set; }
-    public int Quantity { get; set; }
+    public decimal Quantity { get; set; }
     public List<string>? SerialNumbers { get; set; }
 
     // Workshop fields

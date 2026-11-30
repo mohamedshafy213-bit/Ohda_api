@@ -513,9 +513,10 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
             int currentCount = await _context.ProductItems
                 .CountAsync(pi => pi.ProductId == inv.ProductId && pi.BranchId == branchId && !pi.IsDeleted);
 
-            if (currentCount < inv.Quantity)
+            int targetCount = (int)Math.Floor(inv.Quantity);
+            if (currentCount < targetCount)
             {
-                int missing = inv.Quantity - currentCount;
+                int missing = targetCount - currentCount;
                 for (int m = 0; m < missing; m++)
                 {
                     string sn = $"SN-{inv.Product?.SKU ?? "ITEM"}-{currentCount + m + 1}-{Guid.NewGuid().ToString()[..6].ToUpper()}";
@@ -565,9 +566,10 @@ public class ProductItemController : BaseController<ProductItem, ProductItemDto,
             int currentCount = await _context.ProductItems
                 .CountAsync(pi => pi.ProductId == productId && pi.BranchId == branchId && !pi.IsDeleted);
 
-            if (currentCount < inventory.Quantity)
+            int targetCount = (int)Math.Floor(inventory.Quantity);
+            if (currentCount < targetCount)
             {
-                int missing = inventory.Quantity - currentCount;
+                int missing = targetCount - currentCount;
                 for (int m = 0; m < missing; m++)
                 {
                     string sn = $"SN-{inventory.Product?.SKU ?? "ITEM"}-{currentCount + m + 1}-{Guid.NewGuid().ToString()[..6].ToUpper()}";

@@ -541,7 +541,7 @@ public class PurchasesController : ControllerBase
                 var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == product.Id && i.BranchId == branchId && !i.IsDeleted);
                 if (inventory != null)
                 {
-                    inventory.Quantity = (int)product.CurrentQuantity;
+                    inventory.Quantity = product.CurrentQuantity;
                     inventory.LastUpdate = DateTime.UtcNow;
                 }
 

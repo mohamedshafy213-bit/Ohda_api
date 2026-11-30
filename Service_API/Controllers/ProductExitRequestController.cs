@@ -628,7 +628,7 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
             var inventory = await _repositoryWrapper.Inventories.GetByProductIdAsync(pId);
             if (inventory != null)
             {
-                inventory.Quantity = Math.Max(0, inventory.Quantity - item.Quantity);
+                inventory.Quantity = Math.Max(0m, inventory.Quantity - item.Quantity);
                 inventory.LastUpdate = DateTime.UtcNow;
             }
         }
