@@ -432,10 +432,37 @@ public static class DatabaseSeeder
                     EstimatedDurationMinutes = 50,
                     Description = "غسيل خارجي بالرغوة والواكس، تنظيف فرش بالبخار، وتلميع التابلوه والكاوتش",
                     BranchId = branchId
+                },
+                new WorkshopService
+                {
+                    Name = "أعمال خارجية",
+                    Category = "أعمال خارجية",
+                    Price = 0m,
+                    EstimatedDurationMinutes = 30,
+                    Description = "أعمال خارجية منفذة لدى مخارط أو ورش متخصصة (خراطة طنابير، كبس جلب، مخرطة، إلخ)",
+                    BranchId = branchId
                 }
             };
             await context.WorkshopServices.AddRangeAsync(sampleServices);
             await context.SaveChangesAsync();
+        }
+        else
+        {
+            // Ensure "أعمال خارجية" service exists for the branch
+            var hasOutwork = await context.WorkshopServices.IgnoreQueryFilters().AnyAsync(s => !s.IsDeleted && s.BranchId == branchId && (s.Name == "أعمال خارجية" || s.Category == "أعمال خارجية"));
+            if (!hasOutwork)
+            {
+                context.WorkshopServices.Add(new WorkshopService
+                {
+                    Name = "أعمال خارجية",
+                    Category = "أعمال خارجية",
+                    Price = 0m,
+                    EstimatedDurationMinutes = 30,
+                    Description = "أعمال خارجية منفذة لدى مخارط أو ورش متخصصة (خراطة طنابير، كبس جلب، مخرطة، إلخ)",
+                    BranchId = branchId
+                });
+                await context.SaveChangesAsync();
+            }
         }
 
         // 3. Ensure Categories & Products

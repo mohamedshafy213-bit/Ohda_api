@@ -58,6 +58,46 @@ public class ReportsPdfController : ControllerBase
         if (jc == null) return NotFound();
 
         string curr = branch.Currency ?? "EGP";
+
+        var metaPairs = new List<KeyValuePair<string, string>>
+        {
+            new("العميل", !string.IsNullOrWhiteSpace(jc.CustomerName) ? jc.CustomerName : (jc.Client?.Name ?? "—")),
+            new("الهاتف", !string.IsNullOrWhiteSpace(jc.CustomerPhone) ? jc.CustomerPhone : (jc.Client?.Phone ?? "—")),
+            new("الفني المسؤول", jc.Booking?.Technician?.Name ?? "—"),
+            new("رقم اللوحة", !string.IsNullOrWhiteSpace(jc.CarPlate) ? jc.CarPlate : (jc.Vehicle?.PlateNumber ?? "—")),
+            new("نوع وموديل السيارة", !string.IsNullOrWhiteSpace(jc.CarModel) ? jc.CarModel : (jc.Vehicle?.Model ?? jc.Vehicle?.Brand ?? "—")),
+            new("اللون", jc.Vehicle?.Color ?? "—"),
+            new("تاريخ الدخول", (jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy-MM-dd HH:mm")),
+            new("تاريخ وساعة الخروج", jc.ClosedDate.HasValue ? jc.ClosedDate.Value.ToString("yyyy-MM-dd HH:mm") : "قيد العمل"),
+            new("قراءة العداد (كم)", (jc.Odometer ?? jc.Vehicle?.CurrentMileage ?? 0).ToString("N0"))
+        };
+
+        var rows = new List<List<string>>();
+        bool hasExternal = false;
+
+        foreach (var s in jc.Services)
+        {
+            bool isExt = s.Category == "أعمال خارجية" || s.ServiceName.Contains("خارج") || (s.Notes?.Contains("خارج") ?? false);
+            if (isExt) hasExternal = true;
+            string type = isExt ? "أعمال خارجية" : "خدمة ومصنعية";
+            string desc = string.IsNullOrWhiteSpace(s.Notes) ? s.ServiceName : $"{s.ServiceName} - {s.Notes}";
+            rows.Add(new List<string> { type, desc, "1", s.Price.ToString("0.00"), s.Price.ToString("0.00") });
+        }
+
+        // Ensure default "أعمال خارجية" row always appears in the invoice as requested
+        if (!hasExternal)
+        {
+            rows.Add(new List<string> { "أعمال خارجية", "أعمال خارجية (لا يوجد أعمال خارجية منفذة)", "—", "0.00", "0.00" });
+        }
+
+        foreach (var p in jc.Products)
+        {
+            string pName = p.ProductName ?? "";
+            bool isOil = pName.Contains("زيت") || pName.Contains("زيوت") || pName.Contains("شحم") || pName.Contains("شحوم") || pName.ToLower().Contains("oil");
+            string type = isOil ? "زيوت وشحوم" : "قطعة غيار";
+            rows.Add(new List<string> { type, p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") });
+        }
+
         var model = new PdfDocumentModel
         {
             DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
@@ -67,15 +107,7 @@ public class ReportsPdfController : ControllerBase
             QrToken = jc.DocumentToken,
             ShowCarBlock = branch.ShowCarDetails,
             ShowMechanicBlock = branch.ShowMechanic,
-            MetaPairs = new()
-            {
-                new("العميل", jc.Client?.Name ?? jc.CustomerName),
-                new("الهاتف", jc.Client?.Phone ?? jc.CustomerPhone),
-                new("السيارة", jc.CarModel),
-                new("اللوحة", jc.CarPlate),
-                new("الفني المسؤول", jc.Booking?.Technician?.Name ?? "—"),
-                new("العدّاد (كم)", (jc.Odometer ?? 0).ToString())
-            },
+            MetaPairs = metaPairs,
             Columns = new()
             {
                 new() { Header = "النوع", Align = "right" },
@@ -84,11 +116,7 @@ public class ReportsPdfController : ControllerBase
                 new() { Header = "السعر", Align = "center" },
                 new() { Header = "الإجمالي", Align = "left" }
             },
-            Rows = jc.Services.Select(s => new List<string>
-                { "خدمة", s.ServiceName, "1", s.Price.ToString("0.00"), s.Price.ToString("0.00") })
-                .Concat(jc.Products.Select(p => new List<string>
-                { "قطعة غيار", p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") }))
-                .ToList(),
+            Rows = rows,
             Totals = new()
             {
                 new("المجموع الفرعي", $"{jc.SubTotal:0.00} {curr}"),
@@ -123,6 +151,45 @@ public class ReportsPdfController : ControllerBase
 
         var branch = await GetBranchAsync(jc.BranchId);
         string curr = branch.Currency ?? "EGP";
+
+        var metaPairs = new List<KeyValuePair<string, string>>
+        {
+            new("العميل", !string.IsNullOrWhiteSpace(jc.CustomerName) ? jc.CustomerName : (jc.Client?.Name ?? "عميل كريم")),
+            new("الهاتف", !string.IsNullOrWhiteSpace(jc.CustomerPhone) ? jc.CustomerPhone : (jc.Client?.Phone ?? "—")),
+            new("الفني المسؤول", jc.Booking?.Technician?.Name ?? "—"),
+            new("رقم اللوحة", !string.IsNullOrWhiteSpace(jc.CarPlate) ? jc.CarPlate : (jc.Vehicle?.PlateNumber ?? "—")),
+            new("نوع وموديل السيارة", !string.IsNullOrWhiteSpace(jc.CarModel) ? jc.CarModel : (jc.Vehicle?.Model ?? jc.Vehicle?.Brand ?? "—")),
+            new("اللون", jc.Vehicle?.Color ?? "—"),
+            new("تاريخ الدخول", (jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy-MM-dd HH:mm")),
+            new("تاريخ وساعة الخروج", jc.ClosedDate.HasValue ? jc.ClosedDate.Value.ToString("yyyy-MM-dd HH:mm") : "قيد العمل"),
+            new("قراءة العداد (كم)", (jc.Odometer ?? jc.Vehicle?.CurrentMileage ?? 0).ToString("N0"))
+        };
+
+        var rows = new List<List<string>>();
+        bool hasExternal = false;
+
+        foreach (var s in jc.Services)
+        {
+            bool isExt = s.Category == "أعمال خارجية" || s.ServiceName.Contains("خارج") || (s.Notes?.Contains("خارج") ?? false);
+            if (isExt) hasExternal = true;
+            string type = isExt ? "أعمال خارجية" : "خدمة ومصنعية";
+            string desc = string.IsNullOrWhiteSpace(s.Notes) ? s.ServiceName : $"{s.ServiceName} - {s.Notes}";
+            rows.Add(new List<string> { type, desc, "1", s.Price.ToString("0.00"), s.Price.ToString("0.00") });
+        }
+
+        if (!hasExternal)
+        {
+            rows.Add(new List<string> { "أعمال خارجية", "أعمال خارجية (لا يوجد أعمال خارجية منفذة)", "—", "0.00", "0.00" });
+        }
+
+        foreach (var p in jc.Products)
+        {
+            string pName = p.ProductName ?? "";
+            bool isOil = pName.Contains("زيت") || pName.Contains("زيوت") || pName.Contains("شحم") || pName.Contains("شحوم") || pName.ToLower().Contains("oil");
+            string type = isOil ? "زيوت وشحوم" : "قطع غيار";
+            rows.Add(new List<string> { type, p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") });
+        }
+
         var model = new PdfDocumentModel
         {
             DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
@@ -132,28 +199,16 @@ public class ReportsPdfController : ControllerBase
             QrToken = jc.DocumentToken,
             ShowCarBlock = branch.ShowCarDetails,
             ShowMechanicBlock = branch.ShowMechanic,
-            MetaPairs = new()
-            {
-                new("العميل", !string.IsNullOrWhiteSpace(jc.CustomerName) ? jc.CustomerName : (jc.Client?.Name ?? "عميل كريم")),
-                new("الهاتف", !string.IsNullOrWhiteSpace(jc.CustomerPhone) ? jc.CustomerPhone : (jc.Client?.Phone ?? "—")),
-                new("السيارة", jc.CarModel),
-                new("اللوحة", jc.CarPlate),
-                new("الفني", jc.Booking?.Technician?.Name ?? "—"),
-                new("العداد", jc.Odometer?.ToString() ?? "—")
-            },
+            MetaPairs = metaPairs,
             Columns = new()
             {
-                new() { Header = "النوع", Align = "center" },
-                new() { Header = "البند", Align = "right" },
-                new() { Header = "ك", Align = "center" },
+                new() { Header = "النوع", Align = "right" },
+                new() { Header = "البند / البيان", Align = "right" },
+                new() { Header = "الكمية", Align = "center" },
                 new() { Header = "السعر", Align = "center" },
                 new() { Header = "الإجمالي", Align = "left" }
             },
-            Rows = jc.Services.Select(s => new List<string>
-                { "خدمة", s.ServiceName, "1", s.Price.ToString("0.00"), s.Price.ToString("0.00") })
-                .Concat(jc.Products.Select(p => new List<string>
-                { "قطعة غيار", p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") }))
-                .ToList(),
+            Rows = rows,
             Totals = new()
             {
                 new("المجموع الفرعي", $"{jc.SubTotal:0.00} {curr}"),
