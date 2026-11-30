@@ -98,11 +98,7 @@ public static class ServiceExtensions
         switch (Configuration["DatabaseProvider"])
         {
             case "Oracle":
-                services.AddDbContext<RepositoryContext, OracleContext>((serviceProvider, options) =>
-                {
-                    options.UseOracle(Configuration.GetConnectionString("OracleConnection"), b => b.MigrationsAssembly("Entities"));
-                });
-                break;
+                throw new NotSupportedException("Oracle provider is not enabled in this deployment.");
             case "Postgres":
                 AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
                 services.AddDbContext<RepositoryContext, PostgresContext>((serviceProvider, options) =>
@@ -178,6 +174,49 @@ public static class ServiceExtensions
                 RoleClaimType = ClaimTypes.Role,
                 NameClaimType = ClaimTypes.NameIdentifier,
                 ClockSkew = TimeSpan.Zero
+            };
+            options.Events = new JwtBearerEvents
+            {
+                OnTokenValidated = context =>
+                {
+                    if (context.Principal?.Identity is ClaimsIdentity identity)
+                    {
+                        var roleClaim = identity.FindFirst(ClaimTypes.Role) ?? identity.FindFirst("role") ?? identity.FindFirst("Role");
+                        if (roleClaim != null)
+                        {
+                            if (!identity.HasClaim(c => c.Type == ClaimTypes.Role && c.Value == roleClaim.Value))
+                            {
+                                identity.AddClaim(new Claim(ClaimTypes.Role, roleClaim.Value));
+                            }
+                            if (!identity.HasClaim(c => c.Type == "role" && c.Value == roleClaim.Value))
+                            {
+                                identity.AddClaim(new Claim("role", roleClaim.Value));
+                            }
+                        }
+
+                        var idClaim = identity.FindFirst(ClaimTypes.NameIdentifier) 
+                                   ?? identity.FindFirst("nameid") 
+                                   ?? identity.FindFirst("sub") 
+                                   ?? identity.FindFirst("user_id") 
+                                   ?? identity.FindFirst("id");
+                        if (idClaim != null)
+                        {
+                            if (!identity.HasClaim(c => c.Type == ClaimTypes.NameIdentifier && c.Value == idClaim.Value))
+                            {
+                                identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, idClaim.Value));
+                            }
+                            if (!identity.HasClaim(c => c.Type == "sub" && c.Value == idClaim.Value))
+                            {
+                                identity.AddClaim(new Claim("sub", idClaim.Value));
+                            }
+                            if (!identity.HasClaim(c => c.Type == "nameid" && c.Value == idClaim.Value))
+                            {
+                                identity.AddClaim(new Claim("nameid", idClaim.Value));
+                            }
+                        }
+                    }
+                    return Task.CompletedTask;
+                }
             };
         });
 

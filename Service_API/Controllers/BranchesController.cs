@@ -28,7 +28,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public override async Task<IActionResult> GetAll([FromQuery] int? pageNumber = null, [FromQuery] int? pageSize = null)
     {
         var response = await _repositoryWrapper.Branches.FindAll(pageNumber, pageSize);
@@ -148,7 +148,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet("stats")]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public async Task<IActionResult> GetAllBranchStats()
     {
         var result = await _repositoryWrapper.Branches.GetAllBranchStatsAsync();
@@ -156,7 +156,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet("analytics")]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public async Task<IActionResult> GetBranchesAnalytics()
     {
         var branches = await _context.Branches
@@ -371,7 +371,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpPost("create-branch")]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public async Task<IActionResult> CreateBranch([FromBody] BranchCreateDto dto)
     {
         if (!ModelState.IsValid)
@@ -533,14 +533,14 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public override async Task<IActionResult> Update([FromRoute] string id, [FromBody] BranchUpdateDto updateDto)
     {
         return await base.Update(id, updateDto);
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public override async Task<IActionResult> Delete([FromRoute] string id)
     {
         if (!int.TryParse(id, out var branchId))
@@ -566,7 +566,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpPost("{id}/toggle-status")]
-    [Authorize(Roles = "SuperAdmin")]
+    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
     public async Task<IActionResult> ToggleBranchStatus(int id)
     {
         var branch = await _repositoryWrapper.Branches.GetByIdAsync(id);

@@ -98,6 +98,25 @@ public class ReportsPdfController : ControllerBase
             rows.Add(new List<string> { type, p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") });
         }
 
+        var totals = new List<KeyValuePair<string, string>>
+        {
+            new("المجموع الفرعي", $"{jc.SubTotal:0.00} {curr}")
+        };
+
+        if (jc.Discount > 0)
+        {
+            totals.Add(new("الخصم", $"{jc.Discount:0.00} {curr}"));
+        }
+
+        if (jc.Tax > 0)
+        {
+            totals.Add(new("ضرائب مبيعات (14%)", $"{jc.Tax:0.00} {curr}"));
+        }
+
+        totals.Add(new(jc.Tax > 0 ? "الصافي المستحق" : "الإجمالي المستحق", $"{jc.TotalAmount:0.00} {curr}"));
+        totals.Add(new("المدفوع", $"{jc.PaidAmount:0.00} {curr}"));
+        totals.Add(new("المتبقي", $"{jc.RemainingBalance:0.00} {curr}"));
+
         var model = new PdfDocumentModel
         {
             DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
@@ -117,14 +136,7 @@ public class ReportsPdfController : ControllerBase
                 new() { Header = "الإجمالي", Align = "left" }
             },
             Rows = rows,
-            Totals = new()
-            {
-                new("المجموع الفرعي", $"{jc.SubTotal:0.00} {curr}"),
-                new("الخصم", $"{jc.Discount:0.00} {curr}"),
-                new("الإجمالي المستحق", $"{jc.TotalAmount:0.00} {curr}"),
-                new("المدفوع", $"{jc.PaidAmount:0.00} {curr}"),
-                new("المتبقي", $"{jc.RemainingBalance:0.00} {curr}")
-            },
+            Totals = totals,
             Notes = jc.Notes
         };
 
@@ -190,6 +202,25 @@ public class ReportsPdfController : ControllerBase
             rows.Add(new List<string> { type, p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") });
         }
 
+        var publicTotals = new List<KeyValuePair<string, string>>
+        {
+            new("المجموع الفرعي", $"{jc.SubTotal:0.00} {curr}")
+        };
+
+        if (jc.Discount > 0)
+        {
+            publicTotals.Add(new("الخصم", $"{jc.Discount:0.00} {curr}"));
+        }
+
+        if (jc.Tax > 0)
+        {
+            publicTotals.Add(new("ضرائب مبيعات (14%)", $"{jc.Tax:0.00} {curr}"));
+        }
+
+        publicTotals.Add(new(jc.Tax > 0 ? "الصافي المستحق" : "الإجمالي المستحق", $"{jc.TotalAmount:0.00} {curr}"));
+        publicTotals.Add(new("المدفوع", $"{jc.PaidAmount:0.00} {curr}"));
+        publicTotals.Add(new("المتبقي", $"{jc.RemainingBalance:0.00} {curr}"));
+
         var model = new PdfDocumentModel
         {
             DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
@@ -209,14 +240,7 @@ public class ReportsPdfController : ControllerBase
                 new() { Header = "الإجمالي", Align = "left" }
             },
             Rows = rows,
-            Totals = new()
-            {
-                new("المجموع الفرعي", $"{jc.SubTotal:0.00} {curr}"),
-                new("الخصم", $"{jc.Discount:0.00} {curr}"),
-                new("الإجمالي المستحق", $"{jc.TotalAmount:0.00} {curr}"),
-                new("المدفوع", $"{jc.PaidAmount:0.00} {curr}"),
-                new("المتبقي", $"{jc.RemainingBalance:0.00} {curr}")
-            },
+            Totals = publicTotals,
             Notes = jc.Notes
         };
 

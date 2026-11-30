@@ -984,4 +984,1027 @@ public class UniversalImportController : ControllerBase
             if (string.IsNullOrWhiteSpace(key) || qty <= 0) { row.Status = "error"; row.Message = "الصنف والكمية > 0 مطلوبان"; return; }
         }
     }
+
+    #region Legacy Invoices Batch Import
+
+    public class ParsedInvoiceDocument
+    {
+        public string FileName { get; set; } = string.Empty;
+        public string InvoiceNumber { get; set; } = string.Empty;
+        public string ClientCode { get; set; } = string.Empty;
+        public string ClientName { get; set; } = string.Empty;
+        public string ClientPhone { get; set; } = string.Empty;
+        public string CarPlate { get; set; } = string.Empty;
+        public string CarModel { get; set; } = string.Empty;
+        public string CarColor { get; set; } = string.Empty;
+        public decimal? Odometer { get; set; }
+        public DateTime? EntryDate { get; set; }
+        public DateTime? IssueDate { get; set; }
+        public string? ExitTime { get; set; }
+        public string? Notes { get; set; }
+
+        public List<ParsedInvoiceItem> SpareParts { get; set; } = new();
+        public List<ParsedInvoiceItem> Oils { get; set; } = new();
+        public List<ParsedInvoiceItem> LaborServices { get; set; } = new();
+        public List<ParsedInvoiceItem> ExternalWork { get; set; } = new();
+
+        public decimal SubTotal { get; set; }
+        public decimal Tax { get; set; }
+        public decimal NetTotal { get; set; }
+        public bool IsCompany { get; set; }
+    }
+
+    public class ParsedInvoiceItem
+    {
+        public string Name { get; set; } = string.Empty;
+        public decimal Quantity { get; set; } = 1;
+        public decimal UnitPrice { get; set; }
+        public decimal TotalPrice { get; set; }
+    }
+
+    public class InvoiceImportResultDto
+    {
+        public string FileName { get; set; } = string.Empty;
+        public string InvoiceNumber { get; set; } = string.Empty;
+        public string ClientName { get; set; } = string.Empty;
+        public string CarPlate { get; set; } = string.Empty;
+        public decimal TotalAmount { get; set; }
+        public decimal TaxAmount { get; set; }
+        public bool IsCompany { get; set; }
+        public string Status { get; set; } = "success"; // success, skipped, error
+        public string Message { get; set; } = string.Empty;
+    }
+
+    [HttpPost("invoices/batch-upload")]
+    [RequestFormLimits(MultipartBodyLengthLimit = 524288000, ValueCountLimit = 10000)]
+    [RequestSizeLimit(524288000)]
+    public async Task<IActionResult> BatchUploadInvoices([FromForm] List<IFormFile> files, [FromQuery] string duplicateStrategy = "skip")
+    {
+        if (files == null || files.Count == 0)
+            return BadRequest(new JsonResponseModel { StatusCode = 404, ReturnMessage = "يرجى تحديد ملف أو ملفات الفواتير السابقة (.xlsx أو .csv)" });
+
+        int branchId = GetBranchId();
+        var results = new List<InvoiceImportResultDto>();
+        int createdClients = 0;
+        int createdVehicles = 0;
+        int importedInvoices = 0;
+        int skippedInvoices = 0;
+
+        foreach (var file in files)
+        {
+            var parsedDocs = ParseInvoiceFile(file);
+            if (parsedDocs == null || parsedDocs.Count == 0)
+            {
+                results.Add(new InvoiceImportResultDto
+                {
+                    FileName = file.FileName,
+                    Status = "error",
+                    Message = "تعذر قراءة الفاتورة من هذا الملف (الملف فارغ أو لا يطابق بنية الفواتير)"
+                });
+                continue;
+            }
+
+            foreach (var doc in parsedDocs)
+            {
+                if (string.IsNullOrWhiteSpace(doc.ClientName) && string.IsNullOrWhiteSpace(doc.CarPlate) && string.IsNullOrWhiteSpace(doc.InvoiceNumber))
+                {
+                    results.Add(new InvoiceImportResultDto
+                    {
+                        FileName = file.FileName,
+                        InvoiceNumber = doc.InvoiceNumber,
+                        Status = "error",
+                        Message = "تعذر قراءة بيانات الفاتورة (الملف فارغ أو لا يطابق القالب)"
+                    });
+                    continue;
+                }
+
+                // Fallback for invoice number if blank
+                if (string.IsNullOrWhiteSpace(doc.InvoiceNumber))
+                {
+                    doc.InvoiceNumber = $"INV-{DateTime.UtcNow:yyMM}-{Random.Shared.Next(1000, 9999)}";
+                }
+
+                // Check duplicate JobCard
+                var existingJob = await _context.JobCards
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(j => j.BranchId == branchId && !j.IsDeleted && j.JobNumber == doc.InvoiceNumber);
+
+                if (existingJob != null && duplicateStrategy == "skip")
+                {
+                    skippedInvoices++;
+                    results.Add(new InvoiceImportResultDto
+                    {
+                        FileName = file.FileName,
+                        InvoiceNumber = doc.InvoiceNumber,
+                        ClientName = doc.ClientName,
+                        CarPlate = doc.CarPlate,
+                        TotalAmount = doc.NetTotal,
+                        TaxAmount = doc.Tax,
+                        IsCompany = doc.IsCompany,
+                        Status = "skipped",
+                        Message = "تم تخطي الفاتورة لأن رقمها مسجل مسبقاً بالنظام"
+                    });
+                    continue;
+                }
+
+                try
+                {
+                    // 1. Client Handling
+                    Client? client = null;
+                    if (!string.IsNullOrWhiteSpace(doc.ClientName))
+                    {
+                        string normName = doc.ClientName.Trim().ToLowerInvariant();
+                        client = await _context.Clients
+                            .FirstOrDefaultAsync(c => c.BranchId == branchId && !c.IsDeleted && c.Name.ToLower() == normName);
+
+                        if (client == null)
+                        {
+                            client = new Client
+                            {
+                                Name = doc.ClientName.Trim(),
+                                Phone = !string.IsNullOrWhiteSpace(doc.ClientPhone) ? doc.ClientPhone.Trim() : "01000000000",
+                                Type = doc.IsCompany ? ClientType.Company : ClientType.Individual,
+                                CarPlate = doc.CarPlate?.Trim(),
+                                CarModel = doc.CarModel?.Trim(),
+                                BranchId = branchId,
+                                InsertDate = doc.EntryDate ?? DateTime.UtcNow
+                            };
+                            await _context.Clients.AddAsync(client);
+                            await _context.SaveChangesAsync();
+                            createdClients++;
+                        }
+                        else if (doc.IsCompany && client.Type != ClientType.Company)
+                        {
+                            client.Type = ClientType.Company;
+                            await _context.SaveChangesAsync();
+                        }
+                    }
+
+                    // 2. Vehicle Handling
+                    Vehicle? vehicle = null;
+                    if (!string.IsNullOrWhiteSpace(doc.CarPlate))
+                    {
+                        string cleanPlate = doc.CarPlate.Trim();
+                        vehicle = await _context.Vehicles
+                            .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted && v.PlateNumber == cleanPlate);
+
+                        if (vehicle == null)
+                        {
+                            vehicle = new Vehicle
+                            {
+                                PlateNumber = cleanPlate,
+                                Model = doc.CarModel?.Trim(),
+                                Color = doc.CarColor?.Trim(),
+                                CurrentMileage = (int)(doc.Odometer ?? 0),
+                                ClientId = client?.Id,
+                                BranchId = branchId,
+                                InsertDate = doc.EntryDate ?? DateTime.UtcNow
+                            };
+                            await _context.Vehicles.AddAsync(vehicle);
+                            await _context.SaveChangesAsync();
+                            createdVehicles++;
+                        }
+                    }
+
+                    // 3. JobCard Creation
+                    var jobCard = existingJob ?? new JobCard();
+                    jobCard.JobNumber = doc.InvoiceNumber.Trim();
+                    jobCard.ClientId = client?.Id;
+                    jobCard.VehicleId = vehicle?.Id;
+                    jobCard.CustomerName = doc.ClientName?.Trim() ?? "عميل كريم";
+                    jobCard.CustomerPhone = client?.Phone ?? doc.ClientPhone?.Trim() ?? "—";
+                    jobCard.CarPlate = doc.CarPlate?.Trim() ?? "—";
+                    jobCard.CarModel = doc.CarModel?.Trim() ?? "—";
+                    jobCard.Odometer = (int)(doc.Odometer ?? 0);
+                    jobCard.InsertDate = doc.EntryDate ?? DateTime.UtcNow;
+                    jobCard.ClosedDate = doc.IssueDate ?? doc.EntryDate ?? DateTime.UtcNow;
+                    jobCard.Status = JobCardStatus.Paid;
+                    jobCard.SubTotal = doc.SubTotal;
+                    jobCard.Tax = doc.Tax;
+                    jobCard.TotalAmount = doc.NetTotal;
+                    jobCard.PaidAmount = doc.NetTotal;
+                    jobCard.RemainingBalance = 0;
+                    jobCard.Notes = string.IsNullOrWhiteSpace(doc.Notes) ? "تم الاستيراد من فواتير سابقة" : $"{doc.Notes} (استيراد سابق)";
+                    jobCard.BranchId = branchId;
+                    jobCard.IsStockDeducted = false;
+
+                    if (existingJob == null)
+                    {
+                        await _context.JobCards.AddAsync(jobCard);
+                    }
+                    await _context.SaveChangesAsync();
+
+                    // If updating existing, remove old items
+                    if (existingJob != null)
+                    {
+                        var oldSvcs = await _context.JobCardServices.Where(s => s.JobCardId == jobCard.Id).ToListAsync();
+                        _context.JobCardServices.RemoveRange(oldSvcs);
+                        var oldProds = await _context.JobCardProducts.Where(p => p.JobCardId == jobCard.Id).ToListAsync();
+                        _context.JobCardProducts.RemoveRange(oldProds);
+                        await _context.SaveChangesAsync();
+                    }
+
+                    // 4. Services (Labor & Outwork)
+                    var servicesToAdd = new List<JobCardService>();
+                    foreach (var s in doc.LaborServices)
+                    {
+                        servicesToAdd.Add(new JobCardService
+                        {
+                            JobCardId = jobCard.Id,
+                            ServiceName = s.Name,
+                            Category = "ميكانيكا",
+                            Price = s.TotalPrice,
+                            BranchId = branchId
+                        });
+                    }
+                    foreach (var ext in doc.ExternalWork)
+                    {
+                        servicesToAdd.Add(new JobCardService
+                        {
+                            JobCardId = jobCard.Id,
+                            ServiceName = "أعمال خارجية",
+                            Category = "أعمال خارجية",
+                            Notes = ext.Name,
+                            Price = ext.TotalPrice,
+                            BranchId = branchId
+                        });
+                    }
+                    if (servicesToAdd.Any())
+                    {
+                        await _context.JobCardServices.AddRangeAsync(servicesToAdd);
+                    }
+
+                    // 5. Products (Spare Parts & Oils)
+                    var productsToAdd = new List<JobCardProduct>();
+                    foreach (var p in doc.SpareParts)
+                    {
+                        productsToAdd.Add(new JobCardProduct
+                        {
+                            JobCardId = jobCard.Id,
+                            ProductName = p.Name,
+                            Unit = "قطعة",
+                            Quantity = p.Quantity > 0 ? p.Quantity : 1,
+                            UnitPrice = p.UnitPrice > 0 ? p.UnitPrice : p.TotalPrice,
+                            TotalPrice = p.TotalPrice,
+                            BranchId = branchId
+                        });
+                    }
+                    foreach (var o in doc.Oils)
+                    {
+                        productsToAdd.Add(new JobCardProduct
+                        {
+                            JobCardId = jobCard.Id,
+                            ProductName = o.Name,
+                            Unit = "لتر",
+                            Quantity = o.Quantity > 0 ? o.Quantity : 1,
+                            UnitPrice = o.UnitPrice > 0 ? o.UnitPrice : o.TotalPrice,
+                            TotalPrice = o.TotalPrice,
+                            BranchId = branchId
+                        });
+                    }
+                    if (productsToAdd.Any())
+                    {
+                        await _context.JobCardProducts.AddRangeAsync(productsToAdd);
+                    }
+
+                    await _context.SaveChangesAsync();
+                    importedInvoices++;
+
+                    results.Add(new InvoiceImportResultDto
+                    {
+                        FileName = file.FileName,
+                        InvoiceNumber = doc.InvoiceNumber,
+                        ClientName = doc.ClientName,
+                        CarPlate = doc.CarPlate,
+                        TotalAmount = doc.NetTotal,
+                        TaxAmount = doc.Tax,
+                        IsCompany = doc.IsCompany,
+                        Status = "success",
+                        Message = $"تم استيراد الفاتورة بنجاح (المجموع: {doc.SubTotal:0.00} | ضريبة: {doc.Tax:0.00} | الصافي: {doc.NetTotal:0.00})"
+                    });
+                }
+                catch (Exception ex)
+                {
+                    results.Add(new InvoiceImportResultDto
+                    {
+                        FileName = file.FileName,
+                        InvoiceNumber = doc.InvoiceNumber,
+                        ClientName = doc.ClientName,
+                        CarPlate = doc.CarPlate,
+                        Status = "error",
+                        Message = $"خطأ أثناء الحفظ: {ex.Message}"
+                    });
+                }
+            }
+        }
+
+        return Ok(new JsonResponseModel
+        {
+            IsDone = true,
+            StatusCode = 200,
+            ReturnMessage = $"تم استيراد {importedInvoices} فاتورة بنجاح، وتخطي {skippedInvoices} مكررة، وإضافة {createdClients} عميل جديد و {createdVehicles} سيارة.",
+            JsonResult = new
+            {
+                totalFiles = files.Count,
+                invoicesImported = importedInvoices,
+                duplicatesSkipped = skippedInvoices,
+                clientsCreated = createdClients,
+                vehiclesCreated = createdVehicles,
+                details = results
+            }
+        });
+    }
+
+    private List<ParsedInvoiceDocument> ParseInvoiceFile(IFormFile file)
+    {
+        var list = new List<ParsedInvoiceDocument>();
+        using var ms = new MemoryStream();
+        file.CopyTo(ms);
+        byte[] bytes = ms.ToArray();
+        if (bytes.Length == 0) return list;
+
+        // 1. Detect file type by magic bytes or filename
+        bool isZipXlsx = bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
+        bool isOleXls = bytes.Length >= 8 && bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0;
+        string fileNameLower = file.FileName.ToLowerInvariant();
+        bool nameHasXlsx = fileNameLower.EndsWith(".xlsx") || fileNameLower.Contains(".xlsx") || fileNameLower.StartsWith("xlsx.");
+        bool nameHasXls = fileNameLower.EndsWith(".xls") || fileNameLower.Contains(".xls") || fileNameLower.StartsWith("xls.");
+
+        if (isZipXlsx || nameHasXlsx)
+        {
+            try
+            {
+                using var stream = new MemoryStream(bytes);
+                using var wb = new XLWorkbook(stream);
+                foreach (var ws in wb.Worksheets)
+                {
+                    var rows = new List<List<string>>();
+                    var lastRow = ws.LastRowUsed()?.RowNumber() ?? 0;
+                    var lastCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
+                    if (lastRow == 0) continue;
+
+                    for (int r = 1; r <= lastRow; r++)
+                    {
+                        var rowCells = new List<string>();
+                        for (int c = 1; c <= Math.Min(lastCol, 40); c++)
+                        {
+                            rowCells.Add(CleanCell(ws.Cell(r, c)));
+                        }
+                        rows.Add(rowCells);
+                    }
+
+                    var doc = ParseRowsToInvoice(rows, file.FileName);
+                    if (doc != null) list.Add(doc);
+                }
+                if (list.Any()) return list;
+            }
+            catch { }
+        }
+
+        if (isOleXls || nameHasXls)
+        {
+            try
+            {
+                var rows = ReadBiff8ExcelRows(bytes);
+                if (rows.Any())
+                {
+                    var doc = ParseRowsToInvoice(rows, file.FileName);
+                    if (doc != null) list.Add(doc);
+                    return list;
+                }
+            }
+            catch { }
+        }
+
+        // 3. Text / CSV fallback
+        string text = "";
+        try
+        {
+            string utf8Text = System.Text.Encoding.UTF8.GetString(bytes);
+            if (utf8Text.Contains("فاتور") || utf8Text.Contains("العميل") || utf8Text.Contains("السيار") || utf8Text.Contains("قطع الغيار"))
+            {
+                text = utf8Text;
+            }
+            else
+            {
+                System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+                var win1256 = System.Text.Encoding.GetEncoding(1256);
+                string winText = win1256.GetString(bytes);
+                if (winText.Contains("فاتور") || winText.Contains("العميل") || winText.Contains("السيار") || winText.Contains("قطع الغيار"))
+                {
+                    text = winText;
+                }
+                else
+                {
+                    text = utf8Text;
+                }
+            }
+        }
+        catch
+        {
+            text = System.Text.Encoding.Default.GetString(bytes);
+        }
+
+        var csvRows = new List<List<string>>();
+        using var stringReader = new StringReader(text);
+        string? line;
+        while ((line = stringReader.ReadLine()) != null)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            char delim = line.Contains('\t') ? '\t' : (line.Contains(';') && !line.Contains(',') ? ';' : ',');
+            var cells = line.Split(delim).Select(c => c.Trim().Trim('"')).ToList();
+            csvRows.Add(cells);
+        }
+
+        var csvDoc = ParseRowsToInvoice(csvRows, file.FileName);
+        if (csvDoc != null) list.Add(csvDoc);
+
+        return list;
+    }
+
+    private ParsedInvoiceDocument ParseRowsToInvoice(List<List<string>> rows, string fileName)
+    {
+        var doc = new ParsedInvoiceDocument { FileName = fileName };
+        string currentSection = "";
+
+        for (int r = 0; r < rows.Count; r++)
+        {
+            var row = rows[r];
+            if (row == null || row.Count == 0) continue;
+            var cells = row.Select(c => c?.Trim() ?? "").ToList();
+            string rowText = string.Join(" ", cells);
+            if (string.IsNullOrWhiteSpace(rowText)) continue;
+
+            // Check Metadata Cells
+            for (int c = 0; c < cells.Count; c++)
+            {
+                var cell = cells[c];
+                if (string.IsNullOrWhiteSpace(cell)) continue;
+
+                if (cell.Contains("رقم الفاتور") || cell.Contains("رقم الفاتورة"))
+                {
+                    doc.InvoiceNumber = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("كود العميل"))
+                {
+                    doc.ClientCode = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("اسم العميل") || cell.Contains("أسم العميل"))
+                {
+                    doc.ClientName = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("رقم السيار") || cell.Contains("رقم السيارة"))
+                {
+                    doc.CarPlate = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("قراءة العداد") || cell.Contains("العداد"))
+                {
+                    string odo = GetNextCell(cells, c);
+                    if (decimal.TryParse(CleanNum(odo), out var odoVal))
+                        doc.Odometer = odoVal;
+                }
+                else if (cell.Contains("تاريخ الدخول"))
+                {
+                    string dStr = GetNextCell(cells, c);
+                    doc.EntryDate = ParseFlexibleDate(dStr);
+                }
+                else if (cell.Contains("تاريخ الاصدار") || cell.Contains("تاريخ الإصدار") || cell.Contains("تاريخ الخروج"))
+                {
+                    string dStr = GetNextCell(cells, c);
+                    doc.IssueDate = ParseFlexibleDate(dStr);
+                }
+                else if (cell.Contains("ساعة الخروج") || cell.Contains("ساعه الخروج"))
+                {
+                    doc.ExitTime = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("نوع السيار") || cell.Contains("نوع السيارة"))
+                {
+                    doc.CarModel = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("اللون"))
+                {
+                    doc.CarColor = GetNextCell(cells, c);
+                }
+                else if (cell.Contains("ملحوظة") || cell.Contains("ملحوظه") || cell.Contains("ملاحظات"))
+                {
+                    doc.Notes = GetNextCell(cells, c);
+                }
+            }
+
+            // Section switches
+            if (rowText.Contains("قطع الغيار"))
+            {
+                currentSection = "spare_parts";
+                continue;
+            }
+            else if (rowText.Contains("الزيوت") || rowText.Contains("شحوم"))
+            {
+                currentSection = "oils";
+                continue;
+            }
+            else if (rowText.Contains("المصنعيات"))
+            {
+                currentSection = "labor";
+                continue;
+            }
+            else if (rowText.Contains("أعمال خارجيه") || rowText.Contains("أعمال خارجية"))
+            {
+                currentSection = "external_work";
+                continue;
+            }
+
+            // Section end / Subtotal triggers
+            if (rowText.Contains("أجمالى قطع الغيار") || rowText.Contains("إجمالي قطع الغيار"))
+            {
+                currentSection = "";
+                continue;
+            }
+            else if (rowText.Contains("أجمالى الزيوت") || rowText.Contains("إجمالي الزيوت"))
+            {
+                currentSection = "";
+                continue;
+            }
+            else if (rowText.Contains("أجمالى المصنعيات") || rowText.Contains("إجمالي المصنعيات"))
+            {
+                currentSection = "";
+                continue;
+            }
+            else if (rowText.Contains("أجمالى الأعمال الخارجيه") || rowText.Contains("إجمالي الأعمال الخارجية") || rowText.Contains("أجمالى الاعمال الخارجيه"))
+            {
+                currentSection = "";
+                continue;
+            }
+
+            // Grand Totals checks
+            if (rowText.Contains("الأجمالى العام") || rowText.Contains("الإجمالي العام") || rowText.Contains("الاجمالى العام"))
+            {
+                var nums = ExtractNumericCells(cells.Where(c => !c.Contains("إجمالي") && !c.Contains("أجمالى") && !c.Contains("العام")).ToList());
+                if (nums.Any()) doc.SubTotal = nums.Last();
+                continue;
+            }
+            if (rowText.Contains("ضرائب") || rowText.Contains("ضريبة") || rowText.Contains("14%"))
+            {
+                var nums = ExtractNumericCells(cells.Where(c => !c.Contains("ضرائب") && !c.Contains("ضريبة") && !c.Contains("مبيعات") && !c.Contains("%")).ToList());
+                if (nums.Any())
+                {
+                    doc.Tax = Math.Round(nums.Last(), 2);
+                    doc.IsCompany = true;
+                }
+                continue;
+            }
+            if (rowText.Contains("الصافى") || rowText.Contains("الصافي"))
+            {
+                var nums = ExtractNumericCells(cells.Where(c => !c.Contains("صافي") && !c.Contains("صافى")).ToList());
+                if (nums.Any()) doc.NetTotal = nums.Last();
+                continue;
+            }
+
+            // Skip table column headers
+            if (rowText.Contains("صنف") || rowText.Contains("الأعمال") || rowText.Contains("الكميه") || rowText.Contains("العدد"))
+            {
+                continue;
+            }
+
+            // Parse line items according to active section
+            if (currentSection == "spare_parts")
+            {
+                var item = ParseItemRow(cells);
+                if (item != null) doc.SpareParts.Add(item);
+            }
+            else if (currentSection == "oils")
+            {
+                var item = ParseItemRow(cells);
+                if (item != null) doc.Oils.Add(item);
+            }
+            else if (currentSection == "labor")
+            {
+                var item = ParseServiceRow(cells);
+                if (item != null) doc.LaborServices.Add(item);
+            }
+            else if (currentSection == "external_work")
+            {
+                var item = ParseServiceRow(cells);
+                if (item != null) doc.ExternalWork.Add(item);
+            }
+        }
+
+        // Auto-detect company
+        if (!doc.IsCompany && !string.IsNullOrWhiteSpace(doc.ClientName))
+        {
+            string norm = doc.ClientName.ToLowerInvariant();
+            if (norm.Contains("شرك") || norm.Contains("مؤسس") || norm.Contains("سياح") || norm.Contains("مقاول") || norm.Contains("تجارة") || norm.Contains("توكيل") || norm.Contains("نقل"))
+            {
+                doc.IsCompany = true;
+            }
+        }
+
+        // Calculate missing subtotals/totals
+        if (doc.SubTotal == 0)
+        {
+            doc.SubTotal = doc.SpareParts.Sum(p => p.TotalPrice)
+                         + doc.Oils.Sum(p => p.TotalPrice)
+                         + doc.LaborServices.Sum(s => s.TotalPrice)
+                         + doc.ExternalWork.Sum(s => s.TotalPrice);
+        }
+
+        if (doc.IsCompany && doc.Tax == 0 && doc.SubTotal > 0)
+        {
+            doc.Tax = Math.Round(doc.SubTotal * 0.14m, 2);
+        }
+
+        if (doc.NetTotal == 0)
+        {
+            doc.NetTotal = doc.SubTotal + doc.Tax;
+        }
+
+        return doc;
+    }
+
+    private static readonly string[] FieldLabelKeywords = new[]
+    {
+        "رقم", "كود", "أسم", "اسم", "تاريخ", "نوع", "ساعة", "ساعه", "قراءة", "اللون", "ملحوظة", "ملحوظه", "ملاحظات", "الصافي", "الصافى", "ضرائب", "أجمالى", "إجمالي"
+    };
+
+    private static string GetNextCell(List<string> cells, int index)
+    {
+        for (int i = index + 1; i < cells.Count; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(cells[i]))
+            {
+                string val = cells[i].Trim();
+                if (FieldLabelKeywords.Any(k => val.StartsWith(k, StringComparison.OrdinalIgnoreCase)))
+                    return string.Empty;
+                return val;
+            }
+        }
+        return string.Empty;
+    }
+
+    private static List<List<string>> ReadBiff8ExcelRows(byte[] bytes)
+    {
+        var grid = new Dictionary<(int r, int c), string>();
+        if (bytes == null || bytes.Length < 512) return new List<List<string>>();
+
+        try
+        {
+            int secSize = 512;
+            int firstDirSector = BitConverter.ToInt32(bytes, 48);
+            var msat = new List<int>();
+            for (int i = 76; i < 512; i += 4)
+            {
+                int s = BitConverter.ToInt32(bytes, i);
+                if (s >= 0) msat.Add(s);
+            }
+
+            var fat = new List<int>();
+            foreach (var sec in msat)
+            {
+                int offset = (sec + 1) * secSize;
+                if (offset + secSize > bytes.Length) break;
+                for (int j = 0; j < secSize; j += 4)
+                {
+                    fat.Add(BitConverter.ToInt32(bytes, offset + j));
+                }
+            }
+
+            int dirSec = firstDirSector;
+            int wbStreamSec = -1;
+            int wbSize = 0;
+
+            while (dirSec >= 0 && dirSec < fat.Count)
+            {
+                int dirOffset = (dirSec + 1) * secSize;
+                if (dirOffset + secSize > bytes.Length) break;
+
+                for (int e = 0; e < 4; e++)
+                {
+                    int entryOffset = dirOffset + (e * 128);
+                    short nameLen = BitConverter.ToInt16(bytes, entryOffset + 64);
+                    if (nameLen > 0)
+                    {
+                        int maxChars = Math.Min((nameLen - 2) / 2, 32);
+                        string entryName = System.Text.Encoding.Unicode.GetString(bytes, entryOffset, maxChars * 2);
+                        if (entryName.Equals("Workbook", StringComparison.OrdinalIgnoreCase) ||
+                            entryName.Equals("Book", StringComparison.OrdinalIgnoreCase))
+                        {
+                            wbStreamSec = BitConverter.ToInt32(bytes, entryOffset + 116);
+                            wbSize = BitConverter.ToInt32(bytes, entryOffset + 120);
+                            break;
+                        }
+                    }
+                }
+                if (wbStreamSec >= 0) break;
+                dirSec = fat[dirSec];
+            }
+
+            if (wbStreamSec < 0 || wbSize <= 0) return new List<List<string>>();
+
+            using var wbMs = new MemoryStream();
+            int curSec = wbStreamSec;
+            int remaining = wbSize;
+            while (curSec >= 0 && curSec < fat.Count && remaining > 0)
+            {
+                int readLen = Math.Min(secSize, remaining);
+                int offset = (curSec + 1) * secSize;
+                if (offset + readLen > bytes.Length) break;
+                wbMs.Write(bytes, offset, readLen);
+                remaining -= readLen;
+                curSec = fat[curSec];
+            }
+            byte[] wbBytes = wbMs.ToArray();
+
+            // 1. SST
+            var sst = new List<string>();
+            int pos = 0;
+            while (pos < wbBytes.Length - 4)
+            {
+                ushort recType = BitConverter.ToUInt16(wbBytes, pos);
+                ushort recLen = BitConverter.ToUInt16(wbBytes, pos + 2);
+                int recData = pos + 4;
+                if (recType == 0x00FC && recData + 8 <= wbBytes.Length)
+                {
+                    int uniqueStrings = BitConverter.ToInt32(wbBytes, recData + 4);
+                    int p = recData + 8;
+                    for (int s = 0; s < uniqueStrings && p < wbBytes.Length; s++)
+                    {
+                        if (p + 3 > wbBytes.Length) break;
+                        ushort cch = BitConverter.ToUInt16(wbBytes, p);
+                        byte flags = wbBytes[p + 2];
+                        p += 3;
+                        bool isUnicode = (flags & 1) != 0;
+                        if ((flags & 8) != 0) p += 2;
+                        if ((flags & 4) != 0) p += 4;
+                        int byteCount = isUnicode ? cch * 2 : cch;
+                        if (p + byteCount <= wbBytes.Length)
+                        {
+                            string str = isUnicode
+                                ? System.Text.Encoding.Unicode.GetString(wbBytes, p, byteCount)
+                                : System.Text.Encoding.Default.GetString(wbBytes, p, byteCount);
+                            sst.Add(str);
+                            p += byteCount;
+                        }
+                    }
+                }
+                pos += 4 + recLen;
+            }
+
+            // 2. Cells
+            pos = 0;
+            while (pos < wbBytes.Length - 4)
+            {
+                ushort recType = BitConverter.ToUInt16(wbBytes, pos);
+                ushort recLen = BitConverter.ToUInt16(wbBytes, pos + 2);
+                int recData = pos + 4;
+
+                if (recType == 0x00FD && recData + 10 <= wbBytes.Length)
+                {
+                    ushort r = BitConverter.ToUInt16(wbBytes, recData);
+                    ushort c = BitConverter.ToUInt16(wbBytes, recData + 2);
+                    int sstIdx = BitConverter.ToInt32(wbBytes, recData + 6);
+                    if (sstIdx >= 0 && sstIdx < sst.Count)
+                        grid[(r, c)] = sst[sstIdx];
+                }
+                else if (recType == 0x0203 && recData + 14 <= wbBytes.Length)
+                {
+                    ushort r = BitConverter.ToUInt16(wbBytes, recData);
+                    ushort c = BitConverter.ToUInt16(wbBytes, recData + 2);
+                    double num = BitConverter.ToDouble(wbBytes, recData + 6);
+                    grid[(r, c)] = num.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                else if (recType == 0x027E && recData + 10 <= wbBytes.Length)
+                {
+                    ushort r = BitConverter.ToUInt16(wbBytes, recData);
+                    ushort c = BitConverter.ToUInt16(wbBytes, recData + 2);
+                    int rk = BitConverter.ToInt32(wbBytes, recData + 6);
+                    grid[(r, c)] = DecodeRk(rk).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                else if (recType == 0x00BD && recData + 6 <= wbBytes.Length)
+                {
+                    ushort r = BitConverter.ToUInt16(wbBytes, recData);
+                    ushort firstCol = BitConverter.ToUInt16(wbBytes, recData + 2);
+                    ushort lastCol = BitConverter.ToUInt16(wbBytes, recData + recLen - 2);
+                    int p = recData + 4;
+                    for (int col = firstCol; col <= lastCol && p + 6 <= recData + recLen; col++)
+                    {
+                        int rk = BitConverter.ToInt32(wbBytes, p + 2);
+                        grid[(r, col)] = DecodeRk(rk).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        p += 6;
+                    }
+                }
+                else if (recType == 0x0006 && recData + 14 <= wbBytes.Length)
+                {
+                    ushort r = BitConverter.ToUInt16(wbBytes, recData);
+                    ushort c = BitConverter.ToUInt16(wbBytes, recData + 2);
+                    byte byte6 = wbBytes[recData + 12];
+                    byte byte7 = wbBytes[recData + 13];
+                    if (!(byte6 == 0xFF && byte7 == 0xFF))
+                    {
+                        double num = BitConverter.ToDouble(wbBytes, recData + 6);
+                        grid[(r, c)] = num.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                }
+                else if (recType == 0x0204 && recData + 8 <= wbBytes.Length)
+                {
+                    ushort r = BitConverter.ToUInt16(wbBytes, recData);
+                    ushort c = BitConverter.ToUInt16(wbBytes, recData + 2);
+                    ushort strLen = BitConverter.ToUInt16(wbBytes, recData + 6);
+                    if (recData + 8 + strLen <= wbBytes.Length)
+                    {
+                        string str = System.Text.Encoding.Default.GetString(wbBytes, recData + 8, strLen);
+                        grid[(r, c)] = str;
+                    }
+                }
+
+                pos += 4 + recLen;
+            }
+        }
+        catch
+        {
+            // fallback gracefully
+        }
+
+        if (!grid.Any()) return new List<List<string>>();
+
+        int maxR = grid.Keys.Max(k => k.r);
+        int maxC = grid.Keys.Max(k => k.c);
+        var resultRows = new List<List<string>>();
+
+        for (int r = 0; r <= maxR; r++)
+        {
+            var rowList = new List<string>();
+            for (int c = 0; c <= Math.Min(maxC, 30); c++)
+            {
+                rowList.Add(grid.TryGetValue((r, c), out var val) ? val : "");
+            }
+            resultRows.Add(rowList);
+        }
+
+        return resultRows;
+    }
+
+    private static double DecodeRk(int rk)
+    {
+        bool is100 = (rk & 1) != 0;
+        bool isInt = (rk & 2) != 0;
+        double val;
+        if (isInt)
+        {
+            val = rk >> 2;
+        }
+        else
+        {
+            long raw = ((long)(rk & ~3)) << 32;
+            val = BitConverter.Int64BitsToDouble(raw);
+        }
+        if (is100) val /= 100.0;
+        return val;
+    }
+
+    private static string CleanNum(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "0";
+        var norm = ArabicNormalizer.Normalize(raw).Trim();
+        var chars = norm.Where(c => char.IsDigit(c) || c == '.').ToArray();
+        return new string(chars);
+    }
+
+    private static List<decimal> ExtractNumericCells(List<string> cells)
+    {
+        var list = new List<decimal>();
+        foreach (var c in cells)
+        {
+            if (string.IsNullOrWhiteSpace(c)) continue;
+            string clean = CleanNum(c);
+            if (decimal.TryParse(clean, out var val) && val > 0)
+            {
+                list.Add(val);
+            }
+        }
+        return list;
+    }
+
+    private static ParsedInvoiceItem? ParseItemRow(List<string> cells)
+    {
+        var nonEmpties = cells.Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
+        if (nonEmpties.Count == 0) return null;
+
+        string name = "";
+        var nums = new List<decimal>();
+
+        foreach (var cell in nonEmpties)
+        {
+            string clean = CleanNum(cell);
+            if (decimal.TryParse(clean, out var nVal) && clean.Length > 0 && char.IsDigit(clean[0]))
+            {
+                nums.Add(nVal);
+            }
+            else if (string.IsNullOrEmpty(name) && !cell.Contains("صنف") && !cell.Contains("سعر") && !cell.Contains("كمية"))
+            {
+                name = cell.Trim();
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(name) || name == "0" || name == "0.0") return null;
+
+        decimal qty = 1;
+        decimal price = 0;
+        decimal total = 0;
+
+        if (nums.Count >= 3)
+        {
+            qty = nums[0];
+            price = nums[1];
+            total = nums[2];
+        }
+        else if (nums.Count == 2)
+        {
+            qty = nums[0];
+            price = nums[1];
+            total = qty * price;
+        }
+        else if (nums.Count == 1)
+        {
+            total = nums[0];
+            price = total;
+            qty = 1;
+        }
+
+        if (total == 0 && price == 0) return null;
+
+        return new ParsedInvoiceItem
+        {
+            Name = name,
+            Quantity = qty,
+            UnitPrice = price,
+            TotalPrice = total > 0 ? total : (qty * price)
+        };
+    }
+
+    private static ParsedInvoiceItem? ParseServiceRow(List<string> cells)
+    {
+        var nonEmpties = cells.Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
+        if (nonEmpties.Count == 0) return null;
+
+        string name = "";
+        decimal price = 0;
+
+        foreach (var cell in nonEmpties)
+        {
+            string clean = CleanNum(cell);
+            if (decimal.TryParse(clean, out var nVal) && clean.Length > 0 && char.IsDigit(clean[0]))
+            {
+                price = nVal;
+            }
+            else if (string.IsNullOrEmpty(name) && !cell.Contains("الأعمال") && !cell.Contains("سعر") && !cell.Contains("إجمالي") && !cell.Contains("أجمالى"))
+            {
+                name = cell.Trim();
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(name) || name == "0" || name == "0.0") return null;
+
+        return new ParsedInvoiceItem
+        {
+            Name = name,
+            Quantity = 1,
+            UnitPrice = price,
+            TotalPrice = price
+        };
+    }
+
+    private static DateTime? ParseFlexibleDate(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string clean = ArabicNormalizer.Normalize(text).Trim();
+
+        // Check Excel OADate serial (e.g. 46082 or 46082.0)
+        if (double.TryParse(clean, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double serial) && serial > 20000 && serial < 70000)
+        {
+            try
+            {
+                return DateTime.SpecifyKind(DateTime.FromOADate(serial), DateTimeKind.Utc);
+            }
+            catch { }
+        }
+
+        string[] formats = new[]
+        {
+            "d-M-yyyy", "dd-MM-yyyy", "d/M/yyyy", "dd/MM/yyyy",
+            "yyyy-MM-dd", "yyyy/MM/dd", "d-M-yy", "d/M/yy"
+        };
+
+        if (DateTime.TryParseExact(clean, formats, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt))
+        {
+            return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+        }
+
+        if (DateTime.TryParse(clean, out var generalDt))
+        {
+            return DateTime.SpecifyKind(generalDt, DateTimeKind.Utc);
+        }
+
+        return null;
+    }
+
+    #endregion
 }

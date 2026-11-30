@@ -31,12 +31,22 @@ public class JwtTokenGenerator : IJwtTokenGenerator
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
+        string roleStr = user.Role.ToString();
+        string roleInt = ((int)user.Role).ToString();
+
         var claims = new List<Claim>
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Name, user.Username),
-            new Claim(ClaimTypes.Role, user.Role.ToString()),
-            new Claim("user_id", user.Id.ToString())
+            new Claim(ClaimTypes.Role, roleStr),
+            new Claim(ClaimTypes.Role, roleInt),
+            new Claim("role", roleStr),
+            new Claim("role", roleInt),
+            new Claim("Role", roleStr),
+            new Claim("sub", user.Id.ToString()),
+            new Claim("nameid", user.Id.ToString()),
+            new Claim("user_id", user.Id.ToString()),
+            new Claim("id", user.Id.ToString())
         };
 
         if (!string.IsNullOrEmpty(user.Email))

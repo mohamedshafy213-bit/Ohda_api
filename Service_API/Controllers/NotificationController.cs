@@ -116,7 +116,11 @@ public class NotificationController : BaseController<Notification, NotificationD
 
     private long GetCurrentUserId()
     {
-        var claim = User.FindFirst(ClaimTypes.NameIdentifier) ?? User.FindFirst("sub");
+        var claim = User.FindFirst(ClaimTypes.NameIdentifier) 
+                 ?? User.FindFirst("sub")
+                 ?? User.FindFirst("nameid")
+                 ?? User.FindFirst("user_id")
+                 ?? User.FindFirst("id");
         return claim != null && long.TryParse(claim.Value, out long userId) ? userId : 0;
     }
 }
