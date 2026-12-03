@@ -14,7 +14,8 @@ public class BranchConfiguration : IEntityTypeConfiguration<Branch>
         builder.Property(b => b.Code).IsRequired().HasMaxLength(50);
         builder.Property(b => b.DefaultLanguage).IsRequired().HasMaxLength(10).HasDefaultValue("ar");
         builder.Property(b => b.Currency).IsRequired().HasMaxLength(10).HasDefaultValue("SAR");
-        builder.Property(b => b.TimeZone).IsRequired().HasMaxLength(50).HasDefaultValue("Asia/Riyadh");
+        builder.Property(b => b.TimeZone).IsRequired().HasMaxLength(50).HasDefaultValue("Africa/Cairo");
+        builder.Property(b => b.AllowOvernightShifts).HasDefaultValue(false);
         builder.Property(b => b.IndustryTemplate).IsRequired().HasMaxLength(50).HasDefaultValue("General");
 
         builder.HasIndex(b => b.Code).IsUnique();

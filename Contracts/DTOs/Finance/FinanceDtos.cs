@@ -217,6 +217,7 @@ public class OpenCashDrawerDto
     public decimal OpeningCash { get; set; } = 0;
     public decimal OpeningVisa { get; set; } = 0;
     public decimal OpeningInstaPay { get; set; } = 0;
+    public string? OpeningDifferenceReason { get; set; }
     public string? Notes { get; set; }
 }
 

@@ -7,6 +7,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
+using Contracts.Interfaces.Services;
+using Service_API.Services;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -16,11 +19,21 @@ namespace Service_API.Controllers;
 public class FinanceController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly IBranchClock _clock;
+    private readonly IBranchOperationsService _operations;
+    private readonly IAuditTrailService _auditTrail;
     private static readonly System.Threading.SemaphoreSlim _accountLock = new(1, 1);
 
-    public FinanceController(RepositoryContext context)
+    public FinanceController(
+        RepositoryContext context,
+        IBranchClock? clock = null,
+        IBranchOperationsService? operations = null,
+        IAuditTrailService? auditTrail = null)
     {
         _context = context;
+        _clock = clock ?? new BranchClock(context);
+        _operations = operations ?? new BranchOperationsService(context, _clock, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()));
+        _auditTrail = auditTrail ?? new AuditTrailService(context, _clock);
     }
 
     // ==========================================
@@ -33,7 +46,9 @@ public class FinanceController : ControllerBase
         await _accountLock.WaitAsync();
         try
         {
-            var hasCash = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+            // Only seed each default account type if it has NEVER been created for this branch
+            // (so intentionally deleted accounts are not re-created automatically).
+            var hasCash = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.CashBox);
             if (!hasCash)
             {
                 await _context.FinancialAccounts.AddAsync(new FinancialAccount
@@ -43,11 +58,11 @@ public class FinanceController : ControllerBase
                     CurrentBalance = 0,
                     IsActive = true,
                     BranchId = bId,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
 
-            var hasBank = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted);
+            var hasBank = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.BankAccount);
             if (!hasBank)
             {
                 await _context.FinancialAccounts.AddAsync(new FinancialAccount
@@ -57,11 +72,11 @@ public class FinanceController : ControllerBase
                     CurrentBalance = 0,
                     IsActive = true,
                     BranchId = bId,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
 
-            var hasInsta = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.InstaPay && !a.IsDeleted);
+            var hasInsta = await _context.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.BranchId == bId && a.AccountType == FinancialAccountType.InstaPay);
             if (!hasInsta)
             {
                 await _context.FinancialAccounts.AddAsync(new FinancialAccount
@@ -71,7 +86,7 @@ public class FinanceController : ControllerBase
                     CurrentBalance = 0,
                     IsActive = true,
                     BranchId = bId,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
 
@@ -130,7 +145,7 @@ public class FinanceController : ControllerBase
             IsActive = true,
             Notes = dto.Notes,
             BranchId = branchId,
-            InsertDate = DateTime.UtcNow
+            InsertDate = _clock.UtcNow
         };
 
         await _context.FinancialAccounts.AddAsync(account);
@@ -146,11 +161,11 @@ public class FinanceController : ControllerBase
                 Amount = dto.InitialBalance,
                 BalanceBefore = 0,
                 BalanceAfter = dto.InitialBalance,
-                TransactionDate = DateTime.UtcNow,
+                TransactionDate = _clock.UtcNow,
                 Reference = "رصيد افتتاحي للحساب",
                 Notes = "افتتاح الخزينة / الحساب المالي",
                 UserName = User.Identity?.Name ?? "Admin",
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
             await _context.FinancialTransactions.AddAsync(initialTx);
             await _context.SaveChangesAsync();
@@ -174,6 +189,7 @@ public class FinanceController : ControllerBase
     }
 
     [HttpPut("accounts/{id}")]
+    [PostingGate]
     public async Task<IActionResult> UpdateAccount(int id, [FromBody] FinancialAccountUpdateDto dto)
     {
         if (string.IsNullOrWhiteSpace(dto.Name))
@@ -191,7 +207,7 @@ public class FinanceController : ControllerBase
         account.AccountNumber = dto.AccountNumber?.Trim();
         account.IsActive = dto.IsActive;
         account.Notes = dto.Notes;
-        account.LastUpdate = DateTime.UtcNow;
+        account.LastUpdate = _clock.UtcNow;
         account.UpdateUserCode = User.Identity?.Name ?? "Admin";
 
         await _context.SaveChangesAsync();
@@ -238,7 +254,7 @@ public class FinanceController : ControllerBase
 
         // Soft delete
         account.IsDeleted = true;
-        account.DeleteDate = DateTime.UtcNow;
+        account.DeleteDate = _clock.UtcNow;
         account.DeleteUserCode = User.Identity?.Name ?? "Admin";
 
         await _context.SaveChangesAsync();
@@ -306,6 +322,85 @@ public class FinanceController : ControllerBase
         });
     }
 
+    [HttpPost("accounts/{id}/deposit")]
+    [PostingGate]
+    public async Task<IActionResult> DepositFunds(int id, [FromBody] AccountDepositDto dto)
+    {
+        if (dto == null || dto.Amount <= 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مبلغ الإيداع يجب أن يكون أكبر من صفر." });
+
+        var branchId = GetCurrentBranchId();
+        var account = await _context.FinancialAccounts
+            .FirstOrDefaultAsync(a => a.Id == id && a.BranchId == branchId && !a.IsDeleted);
+
+        if (account == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الحساب المالي غير موجود." });
+
+        var userName = User.Identity?.Name ?? "Admin";
+        var before = account.CurrentBalance;
+        account.CurrentBalance += dto.Amount;
+        account.LastUpdate = _clock.UtcNow;
+
+        var tx = new FinancialTransaction
+        {
+            BranchId = branchId,
+            AccountId = account.Id,
+            TransactionType = FinancialTransactionType.Income,
+            Amount = dto.Amount,
+            BalanceBefore = before,
+            BalanceAfter = account.CurrentBalance,
+            TransactionDate = _clock.UtcNow,
+            Reference = string.IsNullOrWhiteSpace(dto.Reference) ? "إيداع وتغذية رصيد" : dto.Reference.Trim(),
+            Notes = string.IsNullOrWhiteSpace(dto.Notes) ? $"إضافة رصيد إلى {account.Name}" : dto.Notes.Trim(),
+            UserName = userName,
+            InsertDate = _clock.UtcNow
+        };
+        await _context.FinancialTransactions.AddAsync(tx);
+
+        // Keep open cash drawer session channel totals in sync when depositing funds
+        var activeDrawer = await _context.DailyClosings
+            .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+        if (activeDrawer != null)
+        {
+            if (account.AccountType == FinancialAccountType.CashBox)
+            {
+                activeDrawer.TotalCashIn += dto.Amount;
+                activeDrawer.ExpectedCash += dto.Amount;
+            }
+            else if (account.AccountType == FinancialAccountType.BankAccount)
+            {
+                activeDrawer.TotalVisaIn += dto.Amount;
+                activeDrawer.ExpectedVisa += dto.Amount;
+            }
+            else
+            {
+                activeDrawer.TotalInstaPayIn += dto.Amount;
+                activeDrawer.ExpectedInstaPay += dto.Amount;
+            }
+            activeDrawer.LastUpdate = _clock.UtcNow;
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel<FinancialAccountDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تم إضافة {dto.Amount:N2} ج.م إلى {account.Name} بنجاح (الرصيد الجديد: {account.CurrentBalance:N2} ج.م)",
+            SingleObject = new FinancialAccountDto
+            {
+                Id = account.Id,
+                Name = account.Name,
+                AccountType = account.AccountType,
+                AccountNumber = account.AccountNumber,
+                CurrentBalance = account.CurrentBalance,
+                OpeningBalance = account.OpeningBalance,
+                IsOpeningBalanceLocked = account.IsOpeningBalanceLocked,
+                IsActive = account.IsActive,
+                Notes = account.Notes
+            }
+        });
+    }
+
     [HttpPost("transfer")]
     public async Task<IActionResult> TransferFunds([FromBody] AccountTransferDto dto)
     {
@@ -315,25 +410,37 @@ public class FinanceController : ControllerBase
         if (dto.Amount <= 0)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مبلغ التحويل يجب أن يكون أكبر من صفر." });
 
-        var fromAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FromAccountId && !a.IsDeleted);
-        var toAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.ToAccountId && !a.IsDeleted);
+        var branchId = GetCurrentBranchId();
+        var fromAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.FromAccountId && a.BranchId == branchId && !a.IsDeleted);
+        var toAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.ToAccountId && a.BranchId == branchId && !a.IsDeleted);
 
         if (fromAcc == null || toAcc == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أحد الحسابات غير موجود." });
 
+        var requiresDrawer = fromAcc.AccountType == FinancialAccountType.CashBox
+            || toAcc.AccountType == FinancialAccountType.CashBox;
+        var gate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer, HttpContext.RequestAborted);
+        if (gate != null)
+            return Conflict(new { code = gate.Code, message = gate.Message, redirectTo = gate.RedirectTo });
+
         if (fromAcc.CurrentBalance < dto.Amount)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"رصيد {fromAcc.Name} غير كافٍ لإتمام التحويل ({fromAcc.CurrentBalance:N2} ج.م)." });
 
-        var date = dto.TransferDate ?? DateTime.UtcNow;
+        var date = dto.TransferDate.HasValue
+            ? dto.TransferDate.Value.Kind == DateTimeKind.Utc
+                ? dto.TransferDate.Value
+                : await _clock.ToUtcAsync(branchId, dto.TransferDate.Value)
+            : _clock.UtcNow;
         var userName = User.Identity?.Name ?? "Admin";
 
         // From Account (Deduct)
         var fromBefore = fromAcc.CurrentBalance;
         fromAcc.CurrentBalance -= dto.Amount;
-        fromAcc.LastUpdate = DateTime.UtcNow;
+        fromAcc.LastUpdate = _clock.UtcNow;
 
         var txOut = new FinancialTransaction
         {
+            BranchId = branchId,
             AccountId = fromAcc.Id,
             TransactionType = FinancialTransactionType.Transfer,
             Amount = dto.Amount,
@@ -343,17 +450,18 @@ public class FinanceController : ControllerBase
             Reference = $"تحويل إلى {toAcc.Name}",
             Notes = dto.Notes,
             UserName = userName,
-            InsertDate = DateTime.UtcNow
+            InsertDate = _clock.UtcNow
         };
         await _context.FinancialTransactions.AddAsync(txOut);
 
         // To Account (Add)
         var toBefore = toAcc.CurrentBalance;
         toAcc.CurrentBalance += dto.Amount;
-        toAcc.LastUpdate = DateTime.UtcNow;
+        toAcc.LastUpdate = _clock.UtcNow;
 
         var txIn = new FinancialTransaction
         {
+            BranchId = branchId,
             AccountId = toAcc.Id,
             TransactionType = FinancialTransactionType.Transfer,
             Amount = dto.Amount,
@@ -363,9 +471,20 @@ public class FinanceController : ControllerBase
             Reference = $"تحويل وارد من {fromAcc.Name}",
             Notes = dto.Notes,
             UserName = userName,
-            InsertDate = DateTime.UtcNow
+            InsertDate = _clock.UtcNow
         };
         await _context.FinancialTransactions.AddAsync(txIn);
+
+        _auditTrail.Record(
+            branchId,
+            "Finance.AccountTransfer",
+            dto.Notes,
+            new { fromAccount = fromAcc.Id, fromBalance = fromBefore, toAccount = toAcc.Id, toBalance = toBefore },
+            new { fromAccount = fromAcc.Id, fromBalance = fromAcc.CurrentBalance, toAccount = toAcc.Id, toBalance = toAcc.CurrentBalance, dto.Amount },
+            null,
+            User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+            userName,
+            HttpContext.Connection.RemoteIpAddress?.ToString());
 
         await _context.SaveChangesAsync();
 
@@ -386,18 +505,21 @@ public class FinanceController : ControllerBase
         decimal InstaPayIn, decimal InstaPayOut,
         object Details)> CalculateChannelMovementsAsync(int branchId, DateTime fromDate, DateTime toDate)
     {
-        // 1. JobCard Payments
+        // 1. JobCard Payments (strictly exclude historical & cancelled/deleted invoices, filter by payment date)
         var jobPayments = await _context.JobCardPayments
-            .Where(p => !p.IsDeleted && p.BranchId == branchId && ((p.InsertDate >= fromDate && p.InsertDate <= toDate) || (p.PaymentDate >= fromDate && p.PaymentDate <= toDate)))
+            .Include(p => p.JobCard)
+            .Where(p => !p.IsDeleted && p.BranchId == branchId &&
+                        p.JobCard != null && !p.JobCard.IsDeleted && !p.JobCard.IsHistorical && p.JobCard.Status != JobCardStatus.Cancelled &&
+                        p.PaymentDate >= fromDate && p.PaymentDate <= toDate)
             .ToListAsync();
 
         var cashFromJobs = jobPayments.Where(p => p.PaymentMethod == PaymentMethod.Cash).Sum(p => p.Amount);
         var visaFromJobs = jobPayments.Where(p => p.PaymentMethod == PaymentMethod.Card || p.PaymentMethod == PaymentMethod.BankTransfer).Sum(p => p.Amount);
         var instaPayFromJobs = jobPayments.Where(p => p.PaymentMethod == PaymentMethod.InstaPay).Sum(p => p.Amount);
 
-        // 2. Client Payments
+        // 2. Client Payments (strictly filter by exact PaymentDate within window)
         var clientPayments = await _context.ClientPayments
-            .Where(p => !p.IsDeleted && p.BranchId == branchId && ((p.InsertDate >= fromDate && p.InsertDate <= toDate) || (p.PaymentDate >= fromDate && p.PaymentDate <= toDate)))
+            .Where(p => !p.IsDeleted && p.BranchId == branchId && p.PaymentDate >= fromDate && p.PaymentDate <= toDate)
             .ToListAsync();
 
         var cashFromClients = clientPayments.Where(p => p.PaymentMethod == PaymentMethod.Cash).Sum(p => p.Amount);
@@ -514,7 +636,8 @@ public class FinanceController : ControllerBase
             .FirstOrDefaultAsync();
 
         DateTime fromDate;
-        DateTime toDate = DateTime.UtcNow;
+        DateTime toDate = _clock.UtcNow;
+        DateTime closingDate;
         decimal openingCash;
         decimal openingVisa;
         decimal openingInstaPay;
@@ -522,15 +645,16 @@ public class FinanceController : ControllerBase
         if (activeSession != null)
         {
             fromDate = activeSession.OpenedAt;
+            closingDate = (await _clock.ToLocalAsync(branchId, activeSession.OpenedAt)).Date;
             openingCash = activeSession.OpeningCash > 0 ? activeSession.OpeningCash : activeSession.OpeningBalance;
             openingVisa = activeSession.OpeningVisa;
             openingInstaPay = activeSession.OpeningInstaPay;
         }
         else
         {
-            var targetDate = (date ?? DateTime.UtcNow).Date;
-            fromDate = targetDate;
-            toDate = targetDate.AddDays(1).AddTicks(-1);
+            closingDate = date?.Date ?? await _clock.GetLocalTodayAsync(branchId);
+            fromDate = await _clock.ToUtcAsync(branchId, closingDate);
+            toDate = (await _clock.ToUtcAsync(branchId, closingDate.AddDays(1))).AddTicks(-1);
 
             var cashAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
             var bankAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted);
@@ -555,7 +679,7 @@ public class FinanceController : ControllerBase
 
         var calc = new DailyClosingCalculationDto
         {
-            ClosingDate = fromDate.Date,
+            ClosingDate = closingDate,
             AccountId = activeSession?.AccountId ?? accountId ?? 1,
             AccountName = activeSession?.Account?.Name ?? "درج الكاش والخزينة الرئيسية",
             OpeningBalance = totalOpening,
@@ -653,7 +777,7 @@ public class FinanceController : ControllerBase
                 ClosingNotes = c.ClosingNotes,
                 ClosedByUserName = c.ClosedByUserName,
                 IsSettled = c.IsSettled,
-                InsertDate = c.InsertDate ?? DateTime.UtcNow
+                InsertDate = c.InsertDate ?? _clock.UtcNow
             })
             .ToListAsync();
 
@@ -718,7 +842,7 @@ public class FinanceController : ControllerBase
         }
 
         var fromDate = session.OpenedAt;
-        var toDate = DateTime.UtcNow;
+        var toDate = _clock.UtcNow;
 
         var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
         var openingVisa = session.OpeningVisa;
@@ -793,37 +917,80 @@ public class FinanceController : ControllerBase
     }
 
     [HttpPost("cash-drawer/open")]
+    [Authorize(Roles = "Cashier,Manager,Admin,SuperAdmin")]
     public async Task<IActionResult> OpenCashDrawer([FromBody] OpenCashDrawerDto dto)
     {
-        await EnsureDefaultAccountsAsync();
         var branchId = GetCurrentBranchId();
+        await EnsureDefaultAccountsAsync(branchId);
+        var localToday = await _clock.GetLocalTodayAsync(branchId);
+        var monthGate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: false);
+        if (monthGate?.Code is "MONTH_NOT_OPEN" or "MONTH_ENDED")
+            return Conflict(new { code = monthGate.Code, message = monthGate.Message, redirectTo = monthGate.RedirectTo });
+        var branchSettings = await _context.Branches.AsNoTracking()
+            .Where(branch => branch.Id == branchId)
+            .Select(branch => new { branch.AllowOvernightShifts })
+            .FirstOrDefaultAsync();
+        var previousOpen = await _context.DailyClosings
+            .FirstOrDefaultAsync(item => item.BranchId == branchId && !item.IsDeleted
+                && item.Status == CashDrawerStatus.Open && item.ClosingDate.Date < localToday);
+        if (previousOpen != null && !(branchSettings?.AllowOvernightShifts ?? false))
+        {
+            return Conflict(new
+            {
+                code = "PREVIOUS_DRAWER_OPEN",
+                message = "درج اليوم السابق ما زال مفتوحاً. سجّل النقدية المعدودة وأغلقه أولاً.",
+                redirectTo = "/ohda/finance"
+            });
+        }
+
         var userName = User.Identity?.Name ?? "Admin";
         long? userId = null;
         var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
         if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
 
         var existingSession = await _context.DailyClosings
-            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.Status == CashDrawerStatus.Open && !c.IsDeleted);
+            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.ClosingDate.Date == localToday && !c.IsDeleted);
 
         if (existingSession != null)
         {
-            return BadRequest(new SingleObjectResponseModel
+            var message = existingSession.Status == CashDrawerStatus.Open
+                ? "يوجد درج نقدية مفتوح بالفعل لهذا اليوم."
+                : "تم تقفيل خزينة اليوم بالفعل ولا يمكن فتح درج ثانٍ في التاريخ نفسه.";
+            return Conflict(new
             {
-                IsDone = false,
-                ReturnMessage = "يوجد درج نقدية مفتوح بالفعل لهذا اليوم. يرجى تقفيله أولاً لبدء يوم عمل جديد."
+                code = "DRAWER_NOT_OPEN",
+                message,
+                redirectTo = "/ohda/finance"
+            });
+        }
+
+        var previousClosed = await _context.DailyClosings.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted
+                && item.Status == CashDrawerStatus.Closed && item.ClosingDate.Date < localToday)
+            .OrderByDescending(item => item.ClosingDate)
+            .FirstOrDefaultAsync();
+        var requestedOpeningCash = dto.OpeningCash > 0 ? dto.OpeningCash : dto.OpeningBalance;
+        if (previousClosed != null && requestedOpeningCash != previousClosed.ActualCash
+            && string.IsNullOrWhiteSpace(dto.OpeningDifferenceReason))
+        {
+            return BadRequest(new
+            {
+                code = "OPENING_DIFFERENCE_REASON_REQUIRED",
+                message = $"رصيد إغلاق اليوم السابق {previousClosed.ActualCash:N2} ج.م. أدخل سبب اختلاف رصيد الافتتاح."
             });
         }
 
         var account = dto.AccountId.HasValue
-            ? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.AccountId.Value && !a.IsDeleted)
-            : await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+            ? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == dto.AccountId.Value && a.BranchId == branchId && !a.IsDeleted)
+            : await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted)
+              ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && !a.IsDeleted);
 
         if (account == null)
         {
             return NotFound(new SingleObjectResponseModel
             {
                 IsDone = false,
-                ReturnMessage = "خزينة درج النقدية غير موجودة."
+                ReturnMessage = "لا يوجد حساب مالي متاح لفتح درج النقدية."
             });
         }
 
@@ -846,13 +1013,46 @@ public class FinanceController : ControllerBase
             openingCash = dto.OpeningBalance;
         }
 
+        // If user entered a higher starting balance than the current account balance, top up the account balance & log it
+        async Task ReconcileOpeningBalanceAsync(FinancialAccount? acc, decimal targetOpening, string channelLabel, bool allowDecrease)
+        {
+            if (!allowDecrease && acc != null && targetOpening <= acc.CurrentBalance)
+                return;
+            if (acc == null || targetOpening == acc.CurrentBalance) return;
+            var before = acc.CurrentBalance;
+            acc.CurrentBalance = targetOpening;
+            acc.LastUpdate = _clock.UtcNow;
+            await _context.FinancialTransactions.AddAsync(new FinancialTransaction
+            {
+                BranchId = branchId,
+                AccountId = acc.Id,
+                TransactionType = FinancialTransactionType.Adjustment,
+                Amount = Math.Abs(targetOpening - before),
+                BalanceBefore = before,
+                BalanceAfter = acc.CurrentBalance,
+                TransactionDate = _clock.UtcNow,
+                Reference = $"تسوية رصيد افتتاح درج النقدية ({channelLabel})",
+                Notes = string.IsNullOrWhiteSpace(dto.OpeningDifferenceReason)
+                    ? (dto.Notes ?? "تسوية الرصيد الافتتاحي")
+                    : dto.OpeningDifferenceReason,
+                UserName = userName,
+                InsertDate = _clock.UtcNow
+            });
+        }
+
+        await ReconcileOpeningBalanceAsync(account, openingCash, "كاش الدرج", allowDecrease: true);
+        var bankAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted);
+        await ReconcileOpeningBalanceAsync(bankAcc, openingVisa, "الفيزا والبنك", allowDecrease: false);
+        var instaAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && (a.AccountType == FinancialAccountType.InstaPay || a.AccountType == FinancialAccountType.DigitalWallet) && !a.IsDeleted);
+        await ReconcileOpeningBalanceAsync(instaAcc, openingInstaPay, "إنستاباي", allowDecrease: false);
+
         var session = new DailyClosing
         {
             BranchId = branchId,
             AccountId = account.Id,
             Status = CashDrawerStatus.Open,
-            OpenedAt = DateTime.UtcNow,
-            ClosingDate = DateTime.UtcNow.Date,
+            OpenedAt = _clock.UtcNow,
+            ClosingDate = localToday,
             OpenedByUserId = userId,
             OpenedByUserName = userName,
             OpeningBalance = totalOpening,
@@ -868,11 +1068,23 @@ public class FinanceController : ControllerBase
             Difference = 0,
             Notes = dto.Notes,
             IsSettled = false,
-            InsertDate = DateTime.UtcNow
+            InsertDate = _clock.UtcNow
         };
 
         await _context.DailyClosings.AddAsync(session);
+        _auditTrail.Record(
+            branchId,
+            "CashDrawer.Opened",
+            dto.OpeningDifferenceReason ?? dto.Notes,
+            previousClosed == null ? null : new { openingCash = previousClosed.ActualCash },
+            new { openingCash, openingVisa, openingInstaPay, session.ClosingDate },
+            null,
+            userId?.ToString(),
+            userName,
+            HttpContext.Connection.RemoteIpAddress?.ToString());
         await _context.SaveChangesAsync();
+        _operations.Invalidate(branchId);
+        _operations.Invalidate(branchId);
 
         return Ok(new SingleObjectResponseModel<object>
         {
@@ -929,7 +1141,7 @@ public class FinanceController : ControllerBase
         }
 
         var fromDate = session.OpenedAt;
-        var toDate = DateTime.UtcNow;
+        var toDate = _clock.UtcNow;
 
         var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
         var openingVisa = session.OpeningVisa;
@@ -1034,14 +1246,14 @@ public class FinanceController : ControllerBase
                 Amount = Math.Abs(diffCash),
                 BalanceBefore = cashAccount.CurrentBalance,
                 BalanceAfter = dto.ActualCash,
-                TransactionDate = DateTime.UtcNow,
+                TransactionDate = _clock.UtcNow,
                 Reference = $"تسوية درج النقدية - {(diffCash > 0 ? "فائض / زيادة" : "عجز نقدي")}",
                 Notes = dto.Notes ?? $"تسوية تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
                 UserName = userName,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
             cashAccount.CurrentBalance = dto.ActualCash;
-            cashAccount.LastUpdate = DateTime.UtcNow;
+            cashAccount.LastUpdate = _clock.UtcNow;
             await _context.FinancialTransactions.AddAsync(adjTx);
         }
 
@@ -1056,14 +1268,14 @@ public class FinanceController : ControllerBase
                 Amount = Math.Abs(diffVisa),
                 BalanceBefore = bankAccount.CurrentBalance,
                 BalanceAfter = dto.ActualVisa,
-                TransactionDate = DateTime.UtcNow,
+                TransactionDate = _clock.UtcNow,
                 Reference = $"تسوية جهاز الفيزا / البنك - {(diffVisa > 0 ? "فائض" : "عجز")}",
                 Notes = dto.Notes ?? $"تسوية فيزا تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
                 UserName = userName,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
             bankAccount.CurrentBalance = dto.ActualVisa;
-            bankAccount.LastUpdate = DateTime.UtcNow;
+            bankAccount.LastUpdate = _clock.UtcNow;
             await _context.FinancialTransactions.AddAsync(adjTx);
         }
 
@@ -1078,18 +1290,29 @@ public class FinanceController : ControllerBase
                 Amount = Math.Abs(diffInstaPay),
                 BalanceBefore = instaPayAccount.CurrentBalance,
                 BalanceAfter = dto.ActualInstaPay,
-                TransactionDate = DateTime.UtcNow,
+                TransactionDate = _clock.UtcNow,
                 Reference = $"تسوية محفظة إنستاباي - {(diffInstaPay > 0 ? "فائض" : "عجز")}",
                 Notes = dto.Notes ?? $"تسوية إنستاباي تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
                 UserName = userName,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
             instaPayAccount.CurrentBalance = dto.ActualInstaPay;
-            instaPayAccount.LastUpdate = DateTime.UtcNow;
+            instaPayAccount.LastUpdate = _clock.UtcNow;
             await _context.FinancialTransactions.AddAsync(adjTx);
         }
 
+        _auditTrail.Record(
+            branchId,
+            "CashDrawer.Closed",
+            dto.Notes,
+            new { status = CashDrawerStatus.Open.ToString(), session.ExpectedCash },
+            new { status = CashDrawerStatus.Closed.ToString(), dto.ActualCash, session.Difference },
+            null,
+            userId?.ToString(),
+            userName,
+            HttpContext.Connection.RemoteIpAddress?.ToString());
         await _context.SaveChangesAsync();
+        _operations.Invalidate(branchId);
 
         var message = totalDiffAll == 0
             ? "تم تقفيل درج النقدية والحسابات وإنهاء يوم العمل بنجاح! كافة الأرصدة مطابقة تماماً."
@@ -1244,7 +1467,7 @@ public class FinanceController : ControllerBase
             BranchId = branchId,
             BranchName = branchName,
             OpenedAt = session.OpenedAt,
-            ClosedAt = session.ClosedAt ?? DateTime.UtcNow,
+            ClosedAt = session.ClosedAt ?? _clock.UtcNow,
             OpenedByUserName = session.OpenedByUserName ?? "المسؤول",
             ClosedByUserName = session.ClosedByUserName ?? "المسؤول",
             ClosingNotes = session.ClosingNotes,
@@ -1304,6 +1527,7 @@ public class FinanceController : ControllerBase
     }
 
     [HttpPost("opening-balance")]
+    [PostingGate]
     [Authorize(Roles = "SuperAdmin,Admin,Manager")]
     public async Task<IActionResult> SetOneTimeOpeningBalance([FromBody] SetOpeningBalanceDto dto)
     {
@@ -1356,11 +1580,11 @@ public class FinanceController : ControllerBase
                 Amount = dto.Amount,
                 BalanceBefore = before,
                 BalanceAfter = account.CurrentBalance,
-                TransactionDate = DateTime.UtcNow,
+                TransactionDate = _clock.UtcNow,
                 Reference = "OPENING-BALANCE",
                 Notes = string.IsNullOrWhiteSpace(dto.Notes) ? "رصيد افتتاحي لمرة واحدة" : dto.Notes,
                 UserName = userName,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             });
         }
         else
@@ -1374,7 +1598,7 @@ public class FinanceController : ControllerBase
             BranchId = branchId,
             Reason = userName,
             Details = $"OpeningBalance={dto.Amount:0.##}; Locked=true; Notes={dto.Notes}",
-            Timestamp = DateTime.UtcNow
+            Timestamp = _clock.UtcNow
         });
 
         await _context.SaveChangesAsync();
@@ -1394,4 +1618,11 @@ public class FinanceController : ControllerBase
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
         return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
     }
+}
+
+public class AccountDepositDto
+{
+    public decimal Amount { get; set; }
+    public string? Reference { get; set; }
+    public string? Notes { get; set; }
 }

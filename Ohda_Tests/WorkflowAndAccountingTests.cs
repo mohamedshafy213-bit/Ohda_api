@@ -3,6 +3,7 @@ using Contracts.DTOs.Branch;
 using Contracts.DTOs.Damage;
 using Contracts.DTOs.Expense;
 using Contracts.DTOs.Inventory;
+using Contracts.DTOs.JobCard;
 using Contracts.DTOs.Pos;
 using Contracts.DTOs.Purchase;
 using Contracts.DTOs.Return;
@@ -18,6 +19,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Caching.Memory;
 using Moq;
 using Repositories;
 using Entities.Models.Interfaces;
@@ -31,11 +33,24 @@ namespace Ohda_Tests;
 
 public class WorkflowAndAccountingTests
 {
-    private class FakeClock : ISystemClock
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private class FakeClock : ISystemClock, IBranchClock
     {
         public DateTime UtcNow { get; set; } = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc);
         public DateTime CairoToday => TimeZoneInfo.ConvertTimeFromUtc(UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Egypt Standard Time")).Date;
         public DateTime CairoNow => TimeZoneInfo.ConvertTimeFromUtc(UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Egypt Standard Time"));
+        public Task<DateTime> GetLocalNowAsync(int branchId, CancellationToken cancellationToken = default) => Task.FromResult(CairoNow);
+        public Task<DateTime> GetLocalTodayAsync(int branchId, CancellationToken cancellationToken = default) => Task.FromResult(CairoToday);
+        public Task<DateTime> ToLocalAsync(int branchId, DateTime utcDateTime, CancellationToken cancellationToken = default)
+            => Task.FromResult(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc), TimeZoneInfo.FindSystemTimeZoneById("Egypt Standard Time")));
+        public Task<DateTime> ToUtcAsync(int branchId, DateTime localDateTime, CancellationToken cancellationToken = default)
+            => Task.FromResult(localDateTime.Kind == DateTimeKind.Utc
+                ? localDateTime
+                : TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localDateTime, DateTimeKind.Unspecified), TimeZoneInfo.FindSystemTimeZoneById("Egypt Standard Time")));
     }
 
     private static RepositoryContext CreateInMemoryContext(string dbName)
@@ -71,6 +86,228 @@ public class WorkflowAndAccountingTests
         controller.ControllerContext = new ControllerContext { HttpContext = http };
     }
 
+    [Fact]
+    public async Task BookingDelete_SoftDeletesWithinBranch()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BookingDelete_SoftDeletesWithinBranch));
+        var booking = new Booking
+        {
+            Id = 41,
+            BranchId = 1,
+            BookingNumber = "BK-41",
+            ClientId = 1,
+            BayId = 1,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10)
+        };
+        await ctx.Bookings.AddAsync(booking);
+        await ctx.SaveChangesAsync();
+
+        var controller = new BookingsController(ctx, Mock.Of<IOutboxService>(), Mock.Of<IWhatsAppService>());
+        SetUser(controller, branchId: 1);
+
+        var result = await controller.Delete(booking.Id, CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.True(booking.IsDeleted);
+        Assert.NotNull(booking.DeleteDate);
+        Assert.Equal("1", booking.DeleteUserCode);
+        Assert.False(await ctx.Bookings.AnyAsync(item => item.BranchId == 1 && !item.IsDeleted));
+    }
+
+    [Fact]
+    public async Task BookingDelete_RejectsReservationLinkedToJobCard()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BookingDelete_RejectsReservationLinkedToJobCard));
+        var booking = new Booking
+        {
+            Id = 42,
+            BranchId = 1,
+            BookingNumber = "BK-42",
+            ClientId = 1,
+            BayId = 1,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10),
+            ConvertedJobCardId = 900
+        };
+        await ctx.Bookings.AddAsync(booking);
+        await ctx.SaveChangesAsync();
+
+        var controller = new BookingsController(ctx, Mock.Of<IOutboxService>(), Mock.Of<IWhatsAppService>());
+        SetUser(controller, branchId: 1);
+
+        var result = await controller.Delete(booking.Id, CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(result);
+        Assert.False(booking.IsDeleted);
+    }
+
+    [Fact]
+    public async Task BookingDelete_CannotDeleteAnotherBranchesReservation()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BookingDelete_CannotDeleteAnotherBranchesReservation));
+        var booking = new Booking
+        {
+            Id = 43,
+            BranchId = 2,
+            BookingNumber = "BK-43",
+            ClientId = 1,
+            BayId = 1,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10)
+        };
+        await ctx.Bookings.AddAsync(booking);
+        await ctx.SaveChangesAsync();
+
+        var controller = new BookingsController(ctx, Mock.Of<IOutboxService>(), Mock.Of<IWhatsAppService>());
+        SetUser(controller, branchId: 1);
+
+        var result = await controller.Delete(booking.Id, CancellationToken.None);
+
+        Assert.IsType<NotFoundObjectResult>(result);
+        Assert.False(booking.IsDeleted);
+    }
+
+    [Fact]
+    public async Task BranchClock_UsesConfiguredTimezoneAndInjectableUtcClock()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BranchClock_UsesConfiguredTimezoneAndInjectableUtcClock));
+        await ctx.Branches.AddAsync(new Branch
+        {
+            Id = 8,
+            Name = "فرع القاهرة",
+            Code = "B8",
+            Currency = "EGP",
+            TimeZone = "Africa/Cairo",
+            IsActive = true
+        });
+        await ctx.SaveChangesAsync();
+
+        var clock = new BranchClock(
+            ctx,
+            timeProvider: new FixedTimeProvider(new DateTimeOffset(2026, 7, 1, 21, 30, 0, TimeSpan.Zero)));
+
+        Assert.Equal(new DateTime(2026, 7, 2), await clock.GetLocalTodayAsync(8));
+        Assert.Equal(
+            new DateTime(2026, 7, 1, 21, 0, 0, DateTimeKind.Utc),
+            await clock.ToUtcAsync(8, new DateTime(2026, 7, 2, 0, 0, 0)));
+    }
+
+    [Fact]
+    public async Task BranchOperationsGate_RequiresMonthThenTodayDrawerAndBlocksOvernightDrawer()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BranchOperationsGate_RequiresMonthThenTodayDrawerAndBlocksOvernightDrawer));
+        var today = new DateTime(2026, 6, 15);
+        await ctx.Branches.AddAsync(new Branch
+        {
+            Id = 1,
+            Name = "الفرع الرئيسي",
+            Code = "MAIN",
+            Currency = "EGP",
+            TimeZone = "Africa/Cairo",
+            IsActive = true
+        });
+        await ctx.SaveChangesAsync();
+
+        var clock = new FakeClock();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var operations = new BranchOperationsService(ctx, clock, cache);
+
+        Assert.Equal("MONTH_NOT_OPEN", (await operations.CheckPostingGateAsync(1, true))?.Code);
+
+        await ctx.Periods.AddAsync(new Period
+        {
+            BranchId = 1,
+            Year = today.Year,
+            Month = today.Month,
+            StartDate = new DateTime(today.Year, today.Month, 1),
+            EndDate = new DateTime(today.Year, today.Month, DateTime.DaysInMonth(today.Year, today.Month)),
+            Status = AccountingPeriodStatus.Open,
+            OpenedAt = clock.UtcNow
+        });
+        await ctx.SaveChangesAsync();
+        operations.Invalidate(1);
+        Assert.Equal("DRAWER_NOT_OPEN", (await operations.CheckPostingGateAsync(1, true))?.Code);
+
+        await ctx.DailyClosings.AddAsync(new DailyClosing
+        {
+            BranchId = 1,
+            ClosingDate = today.AddDays(-1),
+            Status = CashDrawerStatus.Open,
+            OpenedAt = clock.UtcNow,
+            OpeningBalance = 100
+        });
+        await ctx.SaveChangesAsync();
+        operations.Invalidate(1);
+        Assert.Equal("PREVIOUS_DRAWER_OPEN", (await operations.CheckPostingGateAsync(1, true))?.Code);
+
+        var branch = await ctx.Branches.SingleAsync(item => item.Id == 1);
+        branch.AllowOvernightShifts = true;
+        await ctx.DailyClosings.AddAsync(new DailyClosing
+        {
+            BranchId = 1,
+            ClosingDate = today,
+            Status = CashDrawerStatus.Open,
+            OpenedAt = clock.UtcNow,
+            OpeningBalance = 100
+        });
+        await ctx.SaveChangesAsync();
+        operations.Invalidate(1);
+        Assert.Null(await operations.CheckPostingGateAsync(1, true));
+    }
+
+    [Fact]
+    public async Task LegacyPeriodInitialization_DeduplicatesClosingsAndCreatesOnlyOneCurrentPeriod()
+    {
+        using var ctx = CreateInMemoryContext(nameof(LegacyPeriodInitialization_DeduplicatesClosingsAndCreatesOnlyOneCurrentPeriod));
+        await ctx.Branches.AddAsync(new Branch
+        {
+            Id = 1,
+            Name = "الفرع الرئيسي",
+            Code = "MAIN",
+            Currency = "EGP",
+            TimeZone = "Africa/Cairo",
+            IsActive = true
+        });
+        await ctx.MonthClosings.AddRangeAsync(
+            new MonthClosing
+            {
+                BranchId = 1,
+                Year = 2026,
+                Month = 6,
+                ClosedAt = new DateTime(2026, 6, 1, 8, 0, 0, DateTimeKind.Utc)
+            },
+            new MonthClosing
+            {
+                BranchId = 1,
+                Year = 2026,
+                Month = 6,
+                ClosedAt = new DateTime(2026, 6, 2, 8, 0, 0, DateTimeKind.Utc)
+            });
+        await ctx.SaveChangesAsync();
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new BranchOperationsService(ctx, new FakeClock(), cache);
+
+        await service.InitializeLegacyPeriodsAsync();
+
+        var periods = await ctx.Periods.IgnoreQueryFilters()
+            .Where(period => period.BranchId == 1)
+            .ToListAsync();
+        var period = Assert.Single(periods);
+        Assert.Equal(2026, period.Year);
+        Assert.Equal(6, period.Month);
+        Assert.Equal(AccountingPeriodStatus.Open, period.Status);
+
+        await service.InitializeLegacyPeriodsAsync();
+        Assert.Single(await ctx.Periods.IgnoreQueryFilters()
+            .Where(item => item.BranchId == 1)
+            .ToListAsync());
+    }
+
     private static IWebHostEnvironment MockEnv()
     {
         var m = new Mock<IWebHostEnvironment>();
@@ -102,19 +339,486 @@ public class WorkflowAndAccountingTests
         await ctx.FinancialAccounts.AddAsync(cash);
         await ctx.Clients.AddAsync(client);
         await ctx.SaveChangesAsync();
+        var clock = new BranchClock(ctx, timeProvider: new FixedTimeProvider(DateTimeOffset.UtcNow));
+        var today = await clock.GetLocalTodayAsync(id);
+        await ctx.Periods.AddAsync(new Period
+        {
+            BranchId = id,
+            Year = today.Year,
+            Month = today.Month,
+            StartDate = new DateTime(today.Year, today.Month, 1),
+            EndDate = new DateTime(today.Year, today.Month, DateTime.DaysInMonth(today.Year, today.Month)),
+            Status = AccountingPeriodStatus.Open,
+            OpenedAt = clock.UtcNow
+        });
         await ctx.DailyClosings.AddAsync(new DailyClosing
         {
             BranchId = id,
             AccountId = cash.Id,
-            ClosingDate = DateTime.UtcNow.Date,
+            ClosingDate = today,
             Status = CashDrawerStatus.Open,
             OpeningBalance = initialCash,
             ExpectedCash = initialCash,
-            OpenedAt = DateTime.UtcNow,
+            OpenedAt = clock.UtcNow,
             OpenedByUserName = "tester"
         });
         await ctx.SaveChangesAsync();
         return (branch, cat, sup, cash, client);
+    }
+
+    [Fact]
+    public async Task JobCard_DoneThenPayment_DeductsStockExactlyOnce()
+    {
+        using var ctx = CreateInMemoryContext(nameof(JobCard_DoneThenPayment_DeductsStockExactlyOnce));
+        var (branch, category, _, _, client) = await SeedBranchAsync(ctx);
+        var bay = new Bay { BranchId = branch.Id, Name = "رافعة 1" };
+        var product = new Product
+        {
+            BranchId = branch.Id,
+            Name = "فلتر زيت",
+            SKU = "FILTER-1",
+            CategoryId = category.Id,
+            Unit = "قطعة",
+            UnitPrice = 100m,
+            PurchasePrice = 60m,
+            CurrentQuantity = 1m
+        };
+        var batch = new ProductBatch
+        {
+            BranchId = branch.Id,
+            Product = product,
+            BatchCode = "FIFO-1",
+            QuantityReceived = 1m,
+            QuantityRemaining = 1m,
+            CostPerBaseUnit = 60m,
+            ReceivedDate = new DateTime(2026, 6, 1)
+        };
+        await ctx.AddRangeAsync(bay, product, batch);
+        await ctx.SaveChangesAsync();
+
+        var booking = new Booking
+        {
+            BranchId = branch.Id,
+            BookingNumber = "B-TEST-1",
+            ClientId = client.Id,
+            BayId = bay.Id,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10),
+            DurationMinutes = 60,
+            Status = BookingStatus.InProgress,
+            Source = BookingSource.WalkIn
+        };
+        var job = new JobCard
+        {
+            BranchId = branch.Id,
+            Booking = booking,
+            JobNumber = "J-TEST-1",
+            ClientId = client.Id,
+            CustomerName = client.Name,
+            CustomerPhone = client.Phone,
+            CarPlate = "TEST-1",
+            CarModel = "Test",
+            Status = JobCardStatus.Open,
+            TotalAmount = 100m,
+            RemainingBalance = 100m,
+            Products =
+            {
+                new JobCardProduct
+                {
+                    BranchId = branch.Id,
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    ProductSKU = product.SKU,
+                    Quantity = 1m,
+                    UnitPrice = 100m,
+                    CostPrice = 60m,
+                    TotalPrice = 100m
+                }
+            }
+        };
+        await ctx.JobCards.AddAsync(job);
+        await ctx.SaveChangesAsync();
+
+        var whatsApp = new Mock<IWhatsAppService>();
+        whatsApp.Setup(service => service.NormalizePhone(It.IsAny<string>())).Returns("201011111111");
+        whatsApp.Setup(service => service.SendCarReadyNotificationAsync(job.Id, branch.Id))
+            .ReturnsAsync(new Contracts.DTOs.WhatsApp.WhatsAppSendResult());
+        whatsApp.Setup(service => service.SendInvoiceNotificationAsync(job.Id, branch.Id, It.IsAny<string>()))
+            .ReturnsAsync(new Contracts.DTOs.WhatsApp.WhatsAppSendResult());
+        var clock = new Mock<IBranchClock>();
+        clock.SetupGet(service => service.UtcNow).Returns(new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc));
+        var controller = new JobCardController(
+            ctx,
+            new InventoryAllocationService(ctx, new FakeClock()),
+            whatsApp.Object,
+            clock.Object);
+        SetUser(controller, branch.Id);
+
+        var doneResult = await controller.UpdateStatus(new JobCardStatusUpdateDto { Id = job.Id, Status = JobCardStatus.Done });
+        var repeatedDoneResult = await controller.UpdateStatus(new JobCardStatusUpdateDto { Id = job.Id, Status = JobCardStatus.Done });
+        var paidWithoutPayment = await controller.UpdateStatus(new JobCardStatusUpdateDto { Id = job.Id, Status = JobCardStatus.Paid });
+        var paymentResult = await controller.AddPayment(new JobCardAddPaymentDto
+        {
+            JobCardId = job.Id,
+            Amount = 100m,
+            PaymentMethod = PaymentMethod.Cash
+        });
+
+        Assert.IsType<OkObjectResult>(doneResult);
+        Assert.IsType<OkObjectResult>(repeatedDoneResult);
+        Assert.IsType<ConflictObjectResult>(paidWithoutPayment);
+        Assert.IsType<OkObjectResult>(paymentResult);
+        Assert.Equal(JobCardStatus.Paid, (await ctx.JobCards.SingleAsync(card => card.Id == job.Id)).Status);
+        Assert.True((await ctx.JobCards.SingleAsync(card => card.Id == job.Id)).IsStockDeducted);
+        Assert.Equal(0m, (await ctx.ProductBatches.SingleAsync(item => item.Id == batch.Id)).QuantityRemaining);
+        Assert.Equal(0m, (await ctx.Products.SingleAsync(item => item.Id == product.Id)).CurrentQuantity);
+        Assert.Equal(1, await ctx.StockMovements.CountAsync(m =>
+            m.DocumentType == "JobCard" && m.DocumentId == job.Id && m.MovementType == StockMovementType.SaleOut));
+    }
+
+    [Fact]
+    public async Task JobCard_ReopensAndAddsRevisionOnSameInvoiceWithoutRedeductingExistingStock()
+    {
+        using var ctx = CreateInMemoryContext(nameof(JobCard_ReopensAndAddsRevisionOnSameInvoiceWithoutRedeductingExistingStock));
+        var (branch, category, _, _, client) = await SeedBranchAsync(ctx);
+        var period = await ctx.Periods.SingleAsync();
+        period.Year = 2026;
+        period.Month = 6;
+        period.StartDate = new DateTime(2026, 6, 1);
+        period.EndDate = new DateTime(2026, 6, 30);
+        var bay = new Bay { BranchId = branch.Id, Name = "رافعة التعديل" };
+        await ctx.Bays.AddAsync(bay);
+        await ctx.SaveChangesAsync();
+        var booking = new Booking
+        {
+            BranchId = branch.Id,
+            BookingNumber = "B-REVISION-1",
+            ClientId = client.Id,
+            BayId = bay.Id,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10),
+            DurationMinutes = 60,
+            Status = BookingStatus.InProgress,
+            Source = BookingSource.WalkIn
+        };
+        await ctx.Bookings.AddAsync(booking);
+        await ctx.SaveChangesAsync();
+
+        var product = new Product
+        {
+            BranchId = branch.Id,
+            Name = "قطعة التعديل",
+            SKU = "REV-PART",
+            CategoryId = category.Id,
+            Unit = "قطعة",
+            UnitPrice = 100m,
+            PurchasePrice = 60m,
+            CurrentQuantity = 4m
+        };
+        var batch = new ProductBatch
+        {
+            BranchId = branch.Id,
+            Product = product,
+            BatchCode = "REV-FIFO-1",
+            QuantityReceived = 5m,
+            QuantityRemaining = 4m,
+            CostPerBaseUnit = 60m,
+            ReceivedDate = new DateTime(2026, 6, 1)
+        };
+        await ctx.AddRangeAsync(product, batch);
+        await ctx.SaveChangesAsync();
+
+        var job = new JobCard
+        {
+            BranchId = branch.Id,
+            BookingId = booking.Id,
+            Booking = booking,
+            JobNumber = "J-REVISION-1",
+            ClientId = client.Id,
+            CustomerName = client.Name,
+            CustomerPhone = client.Phone,
+            CarPlate = "TEST-REV",
+            CarModel = "Test",
+            Status = JobCardStatus.Paid,
+            SubTotal = 200m,
+            TotalAmount = 200m,
+            PaidAmount = 200m,
+            RemainingBalance = 0m,
+            IsStockDeducted = true,
+            InsertDate = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc),
+            ClosedDate = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc),
+            Services =
+            {
+                new JobCardService
+                {
+                    BranchId = branch.Id,
+                    ServiceName = "فحص",
+                    Category = "ميكانيكا",
+                    Price = 100m
+                }
+            },
+            Products =
+            {
+                new JobCardProduct
+                {
+                    BranchId = branch.Id,
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    ProductSKU = product.SKU,
+                    Unit = product.Unit,
+                    Quantity = 1m,
+                    UnitPrice = 100m,
+                    CostPrice = 60m,
+                    TotalPrice = 100m
+                }
+            }
+        };
+        await ctx.JobCards.AddAsync(job);
+        await ctx.SaveChangesAsync();
+        await ctx.StockMovements.AddAsync(new StockMovement
+        {
+            BranchId = branch.Id,
+            ProductId = product.Id,
+            BatchId = batch.Id,
+            DocumentType = "JobCard",
+            DocumentId = job.Id,
+            MovementType = StockMovementType.SaleOut,
+            Quantity = 1m,
+            QuantityBefore = 5m,
+            QuantityAfter = 4m,
+            CostPrice = 60m,
+            UnitPrice = 100m,
+            MovementDate = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc)
+        });
+        await ctx.SaveChangesAsync();
+
+        var clock = new FakeClock { UtcNow = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc) };
+        var controller = new JobCardController(
+            ctx,
+            new InventoryAllocationService(ctx, clock),
+            new Mock<IWhatsAppService>().Object,
+            clock);
+        SetUser(controller, branch.Id, "Manager");
+
+        var reopenResult = await controller.UpdateStatus(new JobCardStatusUpdateDto
+        {
+            Id = job.Id,
+            Status = JobCardStatus.Open,
+            Reason = "عودة السيارة لنفس العطل"
+        });
+        var revisionResult = await controller.Update(job.Id, new JobCardUpdateDto
+        {
+            Id = job.Id,
+            CustomerName = job.CustomerName,
+            CustomerPhone = job.CustomerPhone,
+            CarPlate = job.CarPlate,
+            CarModel = job.CarModel,
+            Discount = 0m,
+            Tax = 0m,
+            RevisionReason = "إضافة خدمة بعد عودة السيارة",
+            Services =
+            [
+                new JobCardServiceItemDto
+                {
+                    ServiceName = "فحص",
+                    Category = "ميكانيكا",
+                    Price = 150m
+                },
+                new JobCardServiceItemDto
+                {
+                    ServiceName = "إصلاح إضافي",
+                    Category = "ميكانيكا",
+                    Price = 200m
+                }
+            ],
+            Products =
+            [
+                new JobCardProductItemDto
+                {
+                    ProductId = product.Id,
+                    ProductName = product.Name,
+                    Unit = product.Unit,
+                    Quantity = 2m,
+                    UnitPrice = 100m
+                }
+            ]
+        });
+
+        Assert.IsType<OkObjectResult>(reopenResult);
+        Assert.IsType<OkObjectResult>(revisionResult);
+        var revisedJob = await ctx.JobCards
+            .Include(card => card.Services)
+            .SingleAsync(card => card.Id == job.Id);
+        Assert.Equal("J-REVISION-1", revisedJob.JobNumber);
+        Assert.Equal(JobCardStatus.Done, revisedJob.Status);
+        Assert.True(revisedJob.IsStockDeducted);
+        Assert.Equal(550m, revisedJob.TotalAmount);
+        Assert.Equal(200m, revisedJob.PaidAmount);
+        Assert.Equal(350m, revisedJob.RemainingBalance);
+        Assert.Equal(3, revisedJob.Services.Count(service => !service.IsDeleted));
+        Assert.Equal(2m, revisedJob.Products.Where(item => !item.IsDeleted).Sum(item => item.Quantity));
+        Assert.Equal(3m, (await ctx.ProductBatches.SingleAsync(item => item.Id == batch.Id)).QuantityRemaining);
+        Assert.Equal(3m, (await ctx.Products.SingleAsync(item => item.Id == product.Id)).CurrentQuantity);
+        Assert.Equal(BookingStatus.Completed, (await ctx.Bookings.SingleAsync(item => item.Id == booking.Id)).Status);
+        Assert.Equal(2, await ctx.StockMovements.CountAsync(m =>
+            m.DocumentType == "JobCard" && m.DocumentId == job.Id && m.MovementType == StockMovementType.SaleOut));
+        Assert.Contains(await ctx.PlatformAuditLogs.ToListAsync(), entry => entry.Action == "JobCard.Revised");
+
+        var paymentResult = await controller.AddPayment(new JobCardAddPaymentDto
+        {
+            JobCardId = job.Id,
+            Amount = 350m,
+            PaymentMethod = PaymentMethod.Cash,
+            Notes = "سداد فرق تعديل الفاتورة"
+        });
+        Assert.IsType<OkObjectResult>(paymentResult);
+        revisedJob = await ctx.JobCards.SingleAsync(card => card.Id == job.Id);
+        Assert.Equal(JobCardStatus.Paid, revisedJob.Status);
+        Assert.Equal(550m, revisedJob.PaidAmount);
+        Assert.Equal(0m, revisedJob.RemainingBalance);
+    }
+
+    [Fact]
+    public async Task JobCard_CustomerDetailsEdit_RequiresReasonAndWritesAudit()
+    {
+        using var ctx = CreateInMemoryContext(nameof(JobCard_CustomerDetailsEdit_RequiresReasonAndWritesAudit));
+        var (branch, _, _, _, client) = await SeedBranchAsync(ctx);
+        var bay = new Bay { BranchId = branch.Id, Name = "رافعة اختبار" };
+        await ctx.Bays.AddAsync(bay);
+        await ctx.SaveChangesAsync();
+
+        var booking = new Booking
+        {
+            BranchId = branch.Id,
+            BookingNumber = "B-CUSTOMER-EDIT",
+            ClientId = client.Id,
+            BayId = bay.Id,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10),
+            DurationMinutes = 60,
+            Status = BookingStatus.InProgress,
+            Source = BookingSource.WalkIn
+        };
+        var job = new JobCard
+        {
+            BranchId = branch.Id,
+            Booking = booking,
+            JobNumber = "J-CUSTOMER-EDIT",
+            ClientId = client.Id,
+            CustomerName = client.Name,
+            CustomerPhone = client.Phone,
+            CarPlate = "OLD-PLATE",
+            CarModel = "Old model"
+        };
+        await ctx.JobCards.AddAsync(job);
+        await ctx.SaveChangesAsync();
+
+        var clock = new Mock<IBranchClock>();
+        clock.SetupGet(service => service.UtcNow).Returns(new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc));
+        var controller = new JobCardController(
+            ctx,
+            new InventoryAllocationService(ctx, new FakeClock()),
+            new Mock<IWhatsAppService>().Object,
+            clock.Object);
+        SetUser(controller, branch.Id);
+
+        var missingReason = await controller.UpdateCustomerDetails(job.Id, new JobCardCustomerDetailsUpdateDto
+        {
+            CustomerName = "عميل بعد التصحيح",
+            CarPlate = "NEW-PLATE"
+        });
+        Assert.IsType<BadRequestObjectResult>(missingReason);
+
+        var result = await controller.UpdateCustomerDetails(job.Id, new JobCardCustomerDetailsUpdateDto
+        {
+            CustomerName = "عميل بعد التصحيح",
+            CustomerPhone = "01011112222",
+            CarPlate = "NEW-PLATE",
+            CarModel = "Updated model",
+            Odometer = 50000,
+            Reason = "تصحيح بيانات العميل"
+        });
+
+        Assert.IsType<OkObjectResult>(result);
+        var savedJob = await ctx.JobCards.SingleAsync(card => card.Id == job.Id);
+        Assert.Equal("عميل بعد التصحيح", savedJob.CustomerName);
+        Assert.Equal("NEW-PLATE", savedJob.CarPlate);
+        var audit = await ctx.PlatformAuditLogs.SingleAsync();
+        Assert.Equal("JobCard.CustomerDetailsEdited", audit.Action);
+        Assert.Equal("تصحيح بيانات العميل", audit.Reason);
+        Assert.Contains("OLD-PLATE", audit.Details);
+        Assert.Contains("NEW-PLATE", audit.Details);
+    }
+
+    [Fact]
+    public async Task HistoricalInvoiceImport_RequiresDateAndRejectsOverwrite()
+    {
+        using var ctx = CreateInMemoryContext(nameof(HistoricalInvoiceImport_RequiresDateAndRejectsOverwrite));
+        await SeedBranchAsync(ctx);
+        var controller = new UniversalImportController(ctx, MockRepoWrapper());
+        SetUser(controller, 1);
+
+        var result = await controller.CommitHistoricalInvoices(new UniversalImportController.HistoricalCommitRequestDto
+        {
+            Items =
+            {
+                new HistoricalStagingItem
+                {
+                    LineType = HistoricalLineType.Invoice,
+                    InvoiceNumber = "OLD-2020-1",
+                    ClientName = "عميل أرشيف",
+                    CarPlate = "OLD-PLATE",
+                    Amount = 500m
+                }
+            }
+        });
+
+        Assert.IsType<BadRequestObjectResult>(result);
+
+        var historicalDate = new DateTime(2020, 3, 2);
+        var importResult = await controller.CommitHistoricalInvoices(new UniversalImportController.HistoricalCommitRequestDto
+        {
+            Items =
+            {
+                new HistoricalStagingItem
+                {
+                    LineType = HistoricalLineType.Invoice,
+                    InvoiceNumber = "OLD-2020-1",
+                    Date = historicalDate,
+                    ClientName = "عميل أرشيف",
+                    CarPlate = "OLD-PLATE",
+                    Amount = 500m
+                }
+            }
+        });
+        Assert.IsType<OkObjectResult>(importResult);
+
+        var importedJob = await ctx.JobCards.SingleAsync(card => card.JobNumber == "OLD-2020-1");
+        Assert.Equal(historicalDate.Date, importedJob.InsertDate?.Date);
+        Assert.Equal(historicalDate.Date, importedJob.ClosedDate?.Date);
+
+        var overwriteResult = await controller.CommitHistoricalInvoices(new UniversalImportController.HistoricalCommitRequestDto
+        {
+            DuplicateStrategy = "update",
+            Items =
+            {
+                new HistoricalStagingItem
+                {
+                    LineType = HistoricalLineType.Invoice,
+                    InvoiceNumber = "OLD-2020-1",
+                    Date = new DateTime(2020, 3, 2),
+                    ClientName = "عميل أرشيف",
+                    CarPlate = "OLD-PLATE",
+                    Amount = 500m
+                }
+            }
+        });
+
+        Assert.IsType<BadRequestObjectResult>(overwriteResult);
+        Assert.Equal(1, await ctx.JobCards.CountAsync());
     }
 
     [Fact]
@@ -506,15 +1210,10 @@ public class WorkflowAndAccountingTests
     }
 
     [Fact]
-    public async Task StockMovementsLocked_And_UniversalExcelImport_ImportsDraftOnlyAndZeroProductStock()
+    public async Task UniversalExcelImport_ImportsDraftOnlyAndZeroProductStock()
     {
-        using var ctx = CreateInMemoryContext(nameof(StockMovementsLocked_And_UniversalExcelImport_ImportsDraftOnlyAndZeroProductStock));
+        using var ctx = CreateInMemoryContext(nameof(UniversalExcelImport_ImportsDraftOnlyAndZeroProductStock));
         var (_, _, sup, _, _) = await SeedBranchAsync(ctx, 1, 5000m);
-
-        var prodCtrl = new ProductController(MockRepoWrapper(), ctx);
-        SetUser(prodCtrl, 1);
-        var blockedMove = await prodCtrl.RecordStockMovement(new Contracts.DTOs.Product.StockMovementCreateDto { ProductId = 1, Quantity = 5 });
-        Assert.IsType<BadRequestObjectResult>(blockedMove);
 
         // Test UniversalImport products -> zero stock
         var impCtrl = new UniversalImportController(ctx, MockRepoWrapper());

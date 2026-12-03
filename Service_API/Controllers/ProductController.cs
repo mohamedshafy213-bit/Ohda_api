@@ -530,16 +530,6 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         });
     }
 
-    [HttpPost("stock-movement")]
-    public Task<IActionResult> RecordStockMovement([FromBody] StockMovementCreateDto dto)
-    {
-        return Task.FromResult<IActionResult>(BadRequest(new SingleObjectResponseModel
-        {
-            IsDone = false,
-            ReturnMessage = "تم إلغاء تسوية الجرد اليدوية نهائياً. يتغير رصيد المخزون حصراً عبر المستندات المعتمدة: فاتورة شراء، فاتورة بيع/أمر شغل، مرتجع عميل، مرتجع مورد، أو سند تالف."
-        }));
-    }
-
     [HttpGet("{id}/movements")]
     public async Task<IActionResult> GetProductMovements([FromRoute] int id)
     {

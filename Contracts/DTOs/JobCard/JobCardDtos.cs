@@ -7,7 +7,7 @@ public class JobCardDto
 {
     public int Id { get; set; }
     public string JobNumber { get; set; } = string.Empty;
-    public int BookingId { get; set; }
+    public int? BookingId { get; set; }
     public string? BookingNumber { get; set; }
     public int? ClientId { get; set; }
     public int? VehicleId { get; set; }
@@ -16,6 +16,7 @@ public class JobCardDto
     public string CarPlate { get; set; } = string.Empty;
     public string CarModel { get; set; } = string.Empty;
     public int? Odometer { get; set; }
+    public bool ConfirmLowerMileage { get; set; } = false;
     public string? Notes { get; set; }
 
     public JobCardStatus Status { get; set; }
@@ -41,6 +42,9 @@ public class JobCardDto
     public string? WhatsAppInvoiceUrl { get; set; }
 
     public bool IsStockDeducted { get; set; }
+    public bool IsHistorical { get; set; }
+    public string? Source { get; set; }
+    public string? RawImportedText { get; set; }
     public DateTime? ClosedDate { get; set; }
     public DateTime? InsertDate { get; set; }
 
@@ -62,6 +66,7 @@ public class JobCardCreateDto
     public string CarPlate { get; set; } = string.Empty;
     public string CarModel { get; set; } = string.Empty;
     public int? Odometer { get; set; }
+    public bool ConfirmLowerMileage { get; set; } = false;
     public string? Notes { get; set; }
 
     public decimal Discount { get; set; } = 0;
@@ -79,6 +84,7 @@ public class JobCardCreateDto
 public class JobCardUpdateDto
 {
     public int Id { get; set; }
+    public string? RevisionReason { get; set; }
     public int? ClientId { get; set; }
     public int? VehicleId { get; set; }
     public string CustomerName { get; set; } = string.Empty;
@@ -86,6 +92,7 @@ public class JobCardUpdateDto
     public string CarPlate { get; set; } = string.Empty;
     public string CarModel { get; set; } = string.Empty;
     public int? Odometer { get; set; }
+    public bool ConfirmLowerMileage { get; set; } = false;
     public string? Notes { get; set; }
 
     public decimal Discount { get; set; }
@@ -108,8 +115,9 @@ public class JobCardServiceItemDto
 
 public class JobCardProductItemDto
 {
-    public int ProductId { get; set; }
+    public int? ProductId { get; set; }
     public string? ProductName { get; set; }
+    public string? Unit { get; set; }
     public decimal Quantity { get; set; } = 1;
     public decimal UnitPrice { get; set; }
     public List<string>? SerialNumbers { get; set; }
@@ -131,7 +139,7 @@ public class JobCardServiceDto
 public class JobCardProductDto
 {
     public int Id { get; set; }
-    public int ProductId { get; set; }
+    public int? ProductId { get; set; }
     public string ProductName { get; set; } = string.Empty;
     public string ProductSKU { get; set; } = string.Empty;
     public string Unit { get; set; } = "قطعة";
@@ -176,4 +184,15 @@ public class JobCardStatusUpdateDto
 {
     public int Id { get; set; }
     public JobCardStatus Status { get; set; }
+    public string? Reason { get; set; }
+}
+
+public class JobCardCustomerDetailsUpdateDto
+{
+    public string CustomerName { get; set; } = string.Empty;
+    public string CustomerPhone { get; set; } = string.Empty;
+    public string CarPlate { get; set; } = string.Empty;
+    public string CarModel { get; set; } = string.Empty;
+    public int? Odometer { get; set; }
+    public string Reason { get; set; } = string.Empty;
 }

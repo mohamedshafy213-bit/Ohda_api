@@ -28,10 +28,3 @@ public class InventoryUpdateDto : BaseUpdateDto
     public decimal MinStock { get; set; }
     public decimal MaxStock { get; set; }
 }
-
-public class AdjustStockDto
-{
-    public int ProductId { get; set; }
-    public decimal NewQuantity { get; set; }
-    public string? Reason { get; set; }
-}

@@ -46,7 +46,7 @@ public class ReportsController : ControllerBase
             .CountAsync(v => v.BranchId == branchId && !v.IsDeleted);
 
         var totalRevenue = await _context.JobCards
-            .Where(j => j.BranchId == branchId && !j.IsDeleted && j.Status != JobCardStatus.Cancelled)
+            .Where(j => j.BranchId == branchId && !j.IsDeleted && !j.IsHistorical && j.Status != JobCardStatus.Cancelled)
             .SumAsync(j => (decimal?)j.TotalAmount) ?? 0m;
 
         var totalReceivables = await _context.Clients
@@ -94,7 +94,7 @@ public class ReportsController : ControllerBase
         var now = DateTime.UtcNow;
 
         var query = _context.Clients
-            .Include(c => c.JobCards.Where(j => !j.IsDeleted && j.Status != JobCardStatus.Cancelled))
+            .Include(c => c.JobCards.Where(j => !j.IsDeleted && !j.IsHistorical && j.Status != JobCardStatus.Cancelled))
             .Where(c => c.BranchId == branchId && !c.IsDeleted);
 
         if (!string.IsNullOrWhiteSpace(search))

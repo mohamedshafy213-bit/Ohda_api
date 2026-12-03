@@ -6,6 +6,7 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -459,6 +460,7 @@ public class EmployeeController : ControllerBase
     }
 
     [HttpPost("payroll/pay")]
+    [PostingGate]
     public async Task<IActionResult> PaySalary([FromBody] PayrollPayDto dto)
     {
         var payroll = await _context.Payrolls
@@ -574,6 +576,7 @@ public class EmployeeController : ControllerBase
     }
 
     [HttpPost("quick-pay")]
+    [PostingGate]
     public async Task<IActionResult> QuickPayEmployee([FromBody] EmployeeQuickPayDto dto)
     {
         var emp = await _context.Employees.FirstOrDefaultAsync(e => e.Id == dto.EmployeeId && !e.IsDeleted);

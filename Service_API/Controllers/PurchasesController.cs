@@ -1,4 +1,5 @@
 using Contracts.DTOs.Purchase;
+using Contracts.Interfaces.Services;
 using Contracts.enums;
 using Contracts.interfaces.Repository;
 using Contracts.Responses;
@@ -10,6 +11,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Service_API.Filters;
+using Service_API.Services;
 using System.Text.Json;
 
 namespace Service_API.Controllers;
@@ -22,12 +26,31 @@ public class PurchasesController : ControllerBase
     private readonly RepositoryContext _context;
     private readonly IWebHostEnvironment _env;
     private readonly IRepositoryWrapper _repositoryWrapper;
+    private readonly IBranchClock _clock;
+    private readonly IBranchOperationsService _operations;
 
-    public PurchasesController(RepositoryContext context, IWebHostEnvironment env, IRepositoryWrapper repositoryWrapper)
+    public PurchasesController(
+        RepositoryContext context,
+        IWebHostEnvironment env,
+        IRepositoryWrapper repositoryWrapper,
+        IBranchClock clock,
+        IBranchOperationsService operations)
     {
         _context = context;
         _env = env;
         _repositoryWrapper = repositoryWrapper;
+        _clock = clock;
+        _operations = operations;
+    }
+
+    public PurchasesController(RepositoryContext context, IWebHostEnvironment env, IRepositoryWrapper repositoryWrapper)
+        : this(
+            context,
+            env,
+            repositoryWrapper,
+            new BranchClock(context),
+            new BranchOperationsService(context, new BranchClock(context), new MemoryCache(new MemoryCacheOptions())))
+    {
     }
 
     private int GetUserBranchId()
@@ -172,14 +195,28 @@ public class PurchasesController : ControllerBase
             paidAmount = 0;
 
         decimal remainingBalance = totalAmount - paidAmount;
+        if (!dto.IsDraft)
+        {
+            var gate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: paidAmount > 0, cancellationToken: HttpContext.RequestAborted);
+            if (gate != null) return Conflict(new { code = gate.Code, message = gate.Message, redirectTo = gate.RedirectTo });
+        }
 
         var invoiceNumber = !string.IsNullOrWhiteSpace(dto.InvoiceNumber)
             ? dto.InvoiceNumber.Trim()
-            : $"PUR-{DateTime.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            : $"PUR-{_clock.UtcNow:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
 
-        var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc ? dto.PurchaseDate : DateTime.SpecifyKind(dto.PurchaseDate, DateTimeKind.Utc);
+        var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc
+            ? dto.PurchaseDate
+            : await _clock.ToUtcAsync(branchId, dto.PurchaseDate);
         var receivedDate = (dto.ReceivedDate ?? dto.PurchaseDate);
-        receivedDate = receivedDate.Kind == DateTimeKind.Utc ? receivedDate : DateTime.SpecifyKind(receivedDate, DateTimeKind.Utc);
+        receivedDate = receivedDate.Kind == DateTimeKind.Utc
+            ? receivedDate
+            : await _clock.ToUtcAsync(branchId, receivedDate);
+        var dueDate = dto.DueDate.HasValue
+            ? dto.DueDate.Value.Kind == DateTimeKind.Utc
+                ? dto.DueDate.Value
+                : await _clock.ToUtcAsync(branchId, dto.DueDate.Value)
+            : (DateTime?)null;
 
         // If Save As Draft: save without touching inventory, batches, or financials
         if (dto.IsDraft)
@@ -191,7 +228,7 @@ public class PurchasesController : ControllerBase
                 SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim(),
                 PurchaseDate = purchaseDate,
                 ReceivedDate = receivedDate,
-                DueDate = dto.DueDate.HasValue ? DateTime.SpecifyKind(dto.DueDate.Value, DateTimeKind.Utc) : null,
+                DueDate = dueDate,
                 SupplierId = dto.SupplierId,
                 SubTotal = subTotal,
                 DiscountAmount = discount,
@@ -206,7 +243,7 @@ public class PurchasesController : ControllerBase
                 IsDraft = true,
                 DraftPayloadJson = JsonSerializer.Serialize(dto),
                 CreatedByUserName = currentUserName,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
 
             await _context.Purchases.AddAsync(draft);
@@ -221,7 +258,7 @@ public class PurchasesController : ControllerBase
         }
 
         // Full atomic posting
-        return await ExecutePostPurchaseAsync(null, dto, branchId, supplier, invoiceNumber, purchaseDate, receivedDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
+        return await ExecutePostPurchaseAsync(null, dto, branchId, supplier, invoiceNumber, purchaseDate, receivedDate, dueDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
     }
 
     [HttpPost("{id}/post")]
@@ -254,12 +291,23 @@ public class PurchasesController : ControllerBase
         decimal totalAmount = Math.Max(0, subTotal - discount);
         decimal paidAmount = dto.PaymentType == PurchasePaymentType.PaidNow ? totalAmount : (dto.PaymentType == PurchasePaymentType.OnCredit ? 0 : Math.Clamp(dto.PaidAmount, 0, totalAmount));
         decimal remainingBalance = totalAmount - paidAmount;
+        var gate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: paidAmount > 0, cancellationToken: HttpContext.RequestAborted);
+        if (gate != null) return Conflict(new { code = gate.Code, message = gate.Message, redirectTo = gate.RedirectTo });
 
-        var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc ? dto.PurchaseDate : DateTime.SpecifyKind(dto.PurchaseDate, DateTimeKind.Utc);
+        var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc
+            ? dto.PurchaseDate
+            : await _clock.ToUtcAsync(branchId, dto.PurchaseDate);
         var receivedDate = dto.ReceivedDate ?? dto.PurchaseDate;
-        receivedDate = receivedDate.Kind == DateTimeKind.Utc ? receivedDate : DateTime.SpecifyKind(receivedDate, DateTimeKind.Utc);
+        receivedDate = receivedDate.Kind == DateTimeKind.Utc
+            ? receivedDate
+            : await _clock.ToUtcAsync(branchId, receivedDate);
+        var dueDate = dto.DueDate.HasValue
+            ? dto.DueDate.Value.Kind == DateTimeKind.Utc
+                ? dto.DueDate.Value
+                : await _clock.ToUtcAsync(branchId, dto.DueDate.Value)
+            : (DateTime?)null;
 
-        return await ExecutePostPurchaseAsync(draft, dto, branchId, supplier, draft.InvoiceNumber, purchaseDate, receivedDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
+        return await ExecutePostPurchaseAsync(draft, dto, branchId, supplier, draft.InvoiceNumber, purchaseDate, receivedDate, dueDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
     }
 
     [HttpDelete("{id}")]
@@ -274,7 +322,7 @@ public class PurchasesController : ControllerBase
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفواتير المرحلة والمعتمدة غير قابلة للحذف أو التعديل. يمكنك عمل مرتجع للمورد بدلاً من ذلك." });
 
         purchase.IsDeleted = true;
-        purchase.DeleteDate = DateTime.UtcNow;
+        purchase.DeleteDate = _clock.UtcNow;
         await _context.SaveChangesAsync();
 
         return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حذف المسودة بنجاح." });
@@ -288,6 +336,7 @@ public class PurchasesController : ControllerBase
         string invoiceNumber,
         DateTime purchaseDate,
         DateTime receivedDate,
+        DateTime? dueDate,
         decimal subTotal,
         decimal discount,
         decimal totalAmount,
@@ -307,7 +356,7 @@ public class PurchasesController : ControllerBase
                 purchase.SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim();
                 purchase.PurchaseDate = purchaseDate;
                 purchase.ReceivedDate = receivedDate;
-                purchase.DueDate = dto.DueDate.HasValue ? DateTime.SpecifyKind(dto.DueDate.Value, DateTimeKind.Utc) : null;
+                purchase.DueDate = dueDate;
                 purchase.SupplierId = dto.SupplierId;
                 purchase.SubTotal = subTotal;
                 purchase.DiscountAmount = discount;
@@ -319,9 +368,9 @@ public class PurchasesController : ControllerBase
                 purchase.InvoiceImageUrl = dto.InvoiceImageUrl;
                 purchase.Notes = dto.Notes;
                 purchase.IsDraft = false;
-                purchase.PostedDate = DateTime.UtcNow;
+                purchase.PostedDate = _clock.UtcNow;
                 purchase.DraftPayloadJson = null;
-                purchase.LastUpdate = DateTime.UtcNow;
+                purchase.LastUpdate = _clock.UtcNow;
             }
             else
             {
@@ -332,7 +381,7 @@ public class PurchasesController : ControllerBase
                     SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim(),
                     PurchaseDate = purchaseDate,
                     ReceivedDate = receivedDate,
-                    DueDate = dto.DueDate.HasValue ? DateTime.SpecifyKind(dto.DueDate.Value, DateTimeKind.Utc) : null,
+                    DueDate = dueDate,
                     SupplierId = dto.SupplierId,
                     SubTotal = subTotal,
                     DiscountAmount = discount,
@@ -345,9 +394,9 @@ public class PurchasesController : ControllerBase
                     InvoiceImageUrl = dto.InvoiceImageUrl,
                     Notes = dto.Notes,
                     IsDraft = false,
-                    PostedDate = DateTime.UtcNow,
+                    PostedDate = _clock.UtcNow,
                     CreatedByUserName = currentUserName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 };
                 await _context.Purchases.AddAsync(purchase);
             }
@@ -387,7 +436,7 @@ public class PurchasesController : ControllerBase
                         TrackSerialNumbers = item.NewProductTrackSerials,
                         HasExpiryDate = item.NewProductHasExpiry,
                         BranchId = branchId,
-                        InsertDate = DateTime.UtcNow,
+                        InsertDate = _clock.UtcNow,
                         DefaultShelfLocation = item.ShelfLocation?.Trim()
                     };
 
@@ -401,7 +450,7 @@ public class PurchasesController : ControllerBase
                         Quantity = 0,
                         MinStock = 5,
                         MaxStock = 500,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     });
                     await _context.SaveChangesAsync();
 
@@ -413,7 +462,7 @@ public class PurchasesController : ControllerBase
                             BranchId = branchId,
                             Name = item.PurchaseUnitName.Trim(),
                             Multiplier = item.PackageMultiplier,
-                            InsertDate = DateTime.UtcNow
+                            InsertDate = _clock.UtcNow
                         });
                         await _context.SaveChangesAsync();
                     }
@@ -484,7 +533,7 @@ public class PurchasesController : ControllerBase
                     QuantityRemaining = baseQuantity,
                     ShelfLocation = shelf,
                     Notes = $"فاتورة شراء #{purchase.InvoiceNumber}",
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 };
                 await _context.ProductBatches.AddAsync(batch);
                 await _context.SaveChangesAsync();
@@ -502,7 +551,7 @@ public class PurchasesController : ControllerBase
                     PurchaseUnit = item.PurchaseUnitName ?? product.Unit,
                     TotalCost = itemTotal,
                     Notes = item.Notes,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 };
                 await _context.PurchaseItems.AddAsync(purchaseItem);
                 await _context.SaveChangesAsync();
@@ -522,7 +571,7 @@ public class PurchasesController : ControllerBase
                             QRCode = sn,
                             Status = ProductItemStatus.InStock,
                             Notes = $"توريد فاتورة شراء #{purchase.InvoiceNumber}",
-                            InsertDate = DateTime.UtcNow,
+                            InsertDate = _clock.UtcNow,
                             InsertUserCode = currentUserName
                         });
                     }
@@ -542,7 +591,7 @@ public class PurchasesController : ControllerBase
                 if (inventory != null)
                 {
                     inventory.Quantity = product.CurrentQuantity;
-                    inventory.LastUpdate = DateTime.UtcNow;
+                    inventory.LastUpdate = _clock.UtcNow;
                 }
 
                 await _context.StockMovements.AddAsync(new StockMovement
@@ -560,9 +609,9 @@ public class PurchasesController : ControllerBase
                     UnitPrice = product.SellingPrice,
                     Reference = $"فاتورة شراء #{purchase.InvoiceNumber}",
                     Notes = $"توريد من المورد: {supplier.CompanyName}",
-                    MovementDate = DateTime.UtcNow,
+                    MovementDate = _clock.UtcNow,
                     UserName = currentUserName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
 
                 createdBatchesInfo.Add(new { ProductId = product.Id, ProductName = product.Name, BatchId = batch.Id, BatchCode = batch.BatchCode, Quantity = baseQuantity });
@@ -619,12 +668,12 @@ public class PurchasesController : ControllerBase
                             Amount = split.Amount,
                             BalanceBefore = balanceBefore,
                             BalanceAfter = account.CurrentBalance,
-                            TransactionDate = DateTime.UtcNow,
+                            TransactionDate = _clock.UtcNow,
                             Reference = $"سداد فاتورة مشتريات #{purchase.InvoiceNumber}",
                             PurchaseId = purchase.Id,
                             Notes = $"شراء أصناف من المورد: {supplier.CompanyName} (طريقة السداد: {split.Method})",
                             UserName = currentUserName,
-                            InsertDate = DateTime.UtcNow
+                            InsertDate = _clock.UtcNow
                         });
                     }
 
@@ -640,14 +689,14 @@ public class PurchasesController : ControllerBase
                         InvoiceNumber = purchase.InvoiceNumber,
                         Notes = $"فاتورة شراء بضاعة ومخزون #{purchase.InvoiceNumber} - المورد: {supplier.CompanyName} ({split.Method})",
                         UserName = currentUserName,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     });
 
                     if (split.Method == PaymentMethod.Cash && activeDrawer != null)
                     {
                         activeDrawer.TotalCashOut += split.Amount;
                         activeDrawer.ExpectedCash -= split.Amount;
-                        activeDrawer.LastUpdate = DateTime.UtcNow;
+                        activeDrawer.LastUpdate = _clock.UtcNow;
                     }
                 }
             }

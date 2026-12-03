@@ -36,6 +36,7 @@ public class Program
                 });
 
             builder.Services.AddMemoryCache();
+            builder.Services.AddSingleton(TimeProvider.System);
 
             builder.Services.ConfigureSwaggerGen();
             builder.Services.ConfigureAutoMapper();
@@ -45,6 +46,10 @@ public class Program
             builder.Services.ConfigureRepositoryWrapper();
             builder.Services.ConfigureJwtBearer(builder.Configuration);
             builder.Services.AddSingleton<Contracts.Interfaces.Services.ISystemClock, Service_API.Services.EgyptSystemClock>();
+            builder.Services.AddScoped<Contracts.Interfaces.Services.IBranchClock, Service_API.Services.BranchClock>();
+            builder.Services.AddScoped<Contracts.Interfaces.Services.IBranchOperationsService, Service_API.Services.BranchOperationsService>();
+            builder.Services.AddScoped<Contracts.Interfaces.Services.IAuditTrailService, Service_API.Services.AuditTrailService>();
+            builder.Services.AddSingleton<Contracts.Interfaces.Services.IManagerOverrideService, Service_API.Services.ManagerOverrideService>();
             builder.Services.AddSingleton<Service_API.Services.PdfRenderService>();
             builder.Services.AddScoped<Service_API.Services.ExpiryWriteOffService>();
             builder.Services.AddHostedService<Service_API.Services.ExpiryBackgroundWorker>();
@@ -108,6 +113,18 @@ public class Program
                     Console.ResetColor();
                 }
 
+                try
+                {
+                    var operations = scope.ServiceProvider.GetRequiredService<Contracts.Interfaces.Services.IBranchOperationsService>();
+                    await operations.InitializeLegacyPeriodsAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.ForegroundColor = ConsoleColor.Yellow;
+                    Console.WriteLine($"[Operational Period Initialization Warning]: {ex.Message}");
+                    Console.ResetColor();
+                }
+
                 // Step 3: Run data seeders
                 try
                 {
@@ -164,4 +181,3 @@ public class Program
         }
     }
 }
-

@@ -68,6 +68,8 @@ public class CreateBookingDto
     public string? NewVehiclePlate { get; set; }
     public string? NewVehicleBrand { get; set; }
     public string? NewVehicleModel { get; set; }
+    public int? Odometer { get; set; }
+    public bool ConfirmLowerMileage { get; set; } = false;
 
     public int BayId { get; set; }
     public int? TechnicianEmployeeId { get; set; }
@@ -141,6 +143,8 @@ public class InstantWalkInRequestDto
     public string CarModel { get; set; } = string.Empty;
     public int? BayId { get; set; }
     public int? TechnicianId { get; set; }
+    public int? Odometer { get; set; }
+    public bool ConfirmLowerMileage { get; set; } = false;
     public List<int>? ServiceIds { get; set; }
     public string? Notes { get; set; }
 }

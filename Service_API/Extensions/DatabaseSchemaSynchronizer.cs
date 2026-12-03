@@ -14,11 +14,52 @@ public static class DatabaseSchemaSynchronizer
         {
             await EnsurePostgresSchemaAsync(context);
             await AutoSyncAllEntitiesAsync(context);
+            await EnsureOperationalIndexesAsync(context);
         }
         else if (context.Database.IsSqlServer())
         {
             await EnsureSqlServerSchemaAsync(context);
             await AutoSyncAllEntitiesAsync(context);
+            await EnsureOperationalIndexesAsync(context);
+        }
+    }
+
+    private static async Task EnsureOperationalIndexesAsync(RepositoryContext context)
+    {
+        if (context.Database.IsNpgsql())
+        {
+            await ExecuteSqlSafeAsync(context, "CREATE UNIQUE INDEX IF NOT EXISTS ix_periods_branch_id_year_month ON periods (branch_id, year, month);", "Period month uniqueness index");
+            await ExecuteSqlSafeAsync(context, "CREATE INDEX IF NOT EXISTS ix_periods_branch_id_status ON periods (branch_id, status);", "Period status index");
+            await ExecuteSqlSafeAsync(context, "CREATE INDEX IF NOT EXISTS ix_periods_branch_id_start_date_end_date ON periods (branch_id, start_date, end_date);", "Period date index");
+            await ExecuteSqlSafeAsync(context, "CREATE UNIQUE INDEX IF NOT EXISTS ix_periods_one_open_per_branch ON periods (branch_id) WHERE status = 1 AND is_deleted = false;", "Single open period index");
+            await ExecuteSqlSafeAsync(context, "CREATE INDEX IF NOT EXISTS ix_daily_closings_branch_id_closing_date ON daily_closings (branch_id, closing_date);", "Daily drawer date index");
+            await ExecuteSqlSafeAsync(context, "CREATE INDEX IF NOT EXISTS ix_daily_closings_branch_id_status ON daily_closings (branch_id, status);", "Daily drawer status index");
+            await ExecuteSqlSafeAsync(context, @"
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_periods_branches_branch_id') THEN
+                        ALTER TABLE periods ADD CONSTRAINT fk_periods_branches_branch_id FOREIGN KEY (branch_id) REFERENCES branches(id);
+                    END IF;
+                END $$;",
+                "Period branch foreign key");
+        }
+        else if (context.Database.IsSqlServer())
+        {
+            await ExecuteSqlSafeAsync(context, @"
+                IF OBJECT_ID(N'[Periods]', N'U') IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_Periods_OneOpenPerBranch')
+                    CREATE UNIQUE INDEX [IX_Periods_OneOpenPerBranch] ON [Periods] ([BranchId]) WHERE [Status] = 1;",
+                "Single open period index");
+            await ExecuteSqlSafeAsync(context, @"
+                IF OBJECT_ID(N'[DailyClosings]', N'U') IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_DailyClosings_BranchId_ClosingDate')
+                    CREATE INDEX [IX_DailyClosings_BranchId_ClosingDate] ON [DailyClosings] ([BranchId], [ClosingDate]);",
+                "Daily drawer date index");
+            await ExecuteSqlSafeAsync(context, @"
+                IF OBJECT_ID(N'[DailyClosings]', N'U') IS NOT NULL AND NOT EXISTS
+                    (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_DailyClosings_BranchId_Status')
+                    CREATE INDEX [IX_DailyClosings_BranchId_Status] ON [DailyClosings] ([BranchId], [Status]);",
+                "Daily drawer status index");
         }
     }
 
@@ -73,7 +114,31 @@ public static class DatabaseSchemaSynchronizer
                 ) THEN
                     ALTER TABLE employee_attendances ALTER COLUMN check_out_time TYPE varchar(20) USING check_out_time::text;
                 END IF;
+
+                -- Widen job_card_services and job_cards columns to prevent character varying length errors
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_card_services' AND column_name = 'service_name') THEN
+                    ALTER TABLE job_card_services ALTER COLUMN service_name TYPE text;
+                END IF;
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_card_services' AND column_name = 'notes') THEN
+                    ALTER TABLE job_card_services ALTER COLUMN notes TYPE text;
+                END IF;
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_card_products' AND column_name = 'product_name') THEN
+                    ALTER TABLE job_card_products ALTER COLUMN product_name TYPE text;
+                END IF;
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_card_products' AND column_name = 'notes') THEN
+                    ALTER TABLE job_card_products ALTER COLUMN notes TYPE text;
+                END IF;
+                IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'job_cards' AND column_name = 'raw_imported_text') THEN
+                    ALTER TABLE job_cards ALTER COLUMN raw_imported_text TYPE text;
+                END IF;
             END $$;", "Safe column renames and type fixes");
+
+        await ExecuteSqlSafeAsync(context, @"
+            ALTER TABLE IF EXISTS branches ALTER COLUMN time_zone SET DEFAULT 'Africa/Cairo';
+            UPDATE branches
+            SET time_zone = 'Africa/Cairo'
+            WHERE time_zone IS NULL OR BTRIM(time_zone) = '' OR time_zone = 'Asia/Riyadh';",
+            "Set Cairo as the default branch time zone");
 
         // 2. Ensure legacy constraints on lookups do not block inserts
         await ExecuteSqlSafeAsync(context, @"
@@ -1378,6 +1443,29 @@ public static class DatabaseSchemaSynchronizer
             WHERE c.is_deleted = false AND (c.current_balance < 0 OR c.current_balance IS NULL);
         ", "Clean legacy pages & normalize vehicles columns & reconcile client balances");
 
+        await ExecuteSqlSafeAsync(context, @"
+            -- Make booking_id optional on job_cards for historical/imported jobs
+            DO $$ BEGIN
+                ALTER TABLE job_cards ALTER COLUMN booking_id DROP NOT NULL;
+            EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+            -- Add historical tracking columns to job_cards
+            ALTER TABLE job_cards ADD COLUMN IF NOT EXISTS is_historical boolean NOT NULL DEFAULT false;
+            ALTER TABLE job_cards ADD COLUMN IF NOT EXISTS source text DEFAULT 'System';
+            ALTER TABLE job_cards ADD COLUMN IF NOT EXISTS raw_imported_text text;
+
+            -- Make product_id optional on job_card_products for historical/free-text parts & oils
+            DO $$ BEGIN
+                ALTER TABLE job_card_products ALTER COLUMN product_id DROP NOT NULL;
+            EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+            -- Add normalized plate column to vehicles
+            ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS normalized_plate text;
+            UPDATE vehicles 
+            SET normalized_plate = regexp_replace(regexp_replace(plate_number, '\s+', '', 'g'), '[أإآ]', 'ا', 'g') 
+            WHERE normalized_plate IS NULL;
+        ", "Allow optional booking_id & product_id for historical records and add normalized_plate");
+
         // 4. Reset sequences for all tables
         await SyncPostgresSequencesAsync(context);
 
@@ -1405,7 +1493,17 @@ public static class DatabaseSchemaSynchronizer
             "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('bays') AND name = 'bay_type_lookup_id') ALTER TABLE bays ADD bay_type_lookup_id int NULL;",
             "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('vehicles') AND name = 'color_lookup_id') ALTER TABLE vehicles ADD color_lookup_id int NULL;",
             "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('vehicles') AND name = 'brand_lookup_id') ALTER TABLE vehicles ADD brand_lookup_id int NULL;",
-            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('clients') AND name = 'source_lookup_id') ALTER TABLE clients ADD source_lookup_id int NULL;"
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('clients') AND name = 'source_lookup_id') ALTER TABLE clients ADD source_lookup_id int NULL;",
+            "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_cards') AND name = 'booking_id' AND is_nullable = 0) ALTER TABLE job_cards ALTER COLUMN booking_id int NULL;",
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_cards') AND name = 'is_historical') ALTER TABLE job_cards ADD is_historical bit NOT NULL DEFAULT 0;",
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_cards') AND name = 'source') ALTER TABLE job_cards ADD source nvarchar(50) NULL DEFAULT 'System';",
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_cards') AND name = 'raw_imported_text') ALTER TABLE job_cards ADD raw_imported_text nvarchar(max) NULL;",
+            "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_card_services') AND name = 'service_name') ALTER TABLE job_card_services ALTER COLUMN service_name nvarchar(max) NOT NULL;",
+            "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_card_services') AND name = 'notes') ALTER TABLE job_card_services ALTER COLUMN notes nvarchar(max) NULL;",
+            "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_card_products') AND name = 'product_name') ALTER TABLE job_card_products ALTER COLUMN product_name nvarchar(max) NOT NULL;",
+            "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_card_products') AND name = 'notes') ALTER TABLE job_card_products ALTER COLUMN notes nvarchar(max) NULL;",
+            "IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('job_card_products') AND name = 'product_id' AND is_nullable = 0) ALTER TABLE job_card_products ALTER COLUMN product_id int NULL;",
+            "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('vehicles') AND name = 'normalized_plate') ALTER TABLE vehicles ADD normalized_plate nvarchar(100) NULL;"
         };
 
         foreach (var sql in sqlServerAlterations)

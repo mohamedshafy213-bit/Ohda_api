@@ -905,6 +905,8 @@ public class DailyClosingConfiguration : IEntityTypeConfiguration<DailyClosing>
         builder.HasKey(c => c.Id);
         builder.HasIndex(c => c.AccountId);
         builder.HasIndex(c => c.ClosingDate);
+        builder.HasIndex(c => new { c.BranchId, c.ClosingDate });
+        builder.HasIndex(c => new { c.BranchId, c.Status });
 
         builder.Property(c => c.OpeningBalance).HasPrecision(18, 2);
         builder.Property(c => c.TotalCashIn).HasPrecision(18, 2);
@@ -942,6 +944,17 @@ public class MonthClosingConfiguration : IEntityTypeConfiguration<MonthClosing>
         builder.Property(c => c.ClosedByUserName).HasMaxLength(100);
         builder.Property(c => c.ReopenedByUserName).HasMaxLength(100);
         builder.Property(c => c.Notes).HasMaxLength(500);
+    }
+
+    public sealed class PeriodConfiguration : IEntityTypeConfiguration<Period>
+    {
+        public void Configure(EntityTypeBuilder<Period> builder)
+        {
+            builder.HasKey(period => period.Id);
+            builder.HasIndex(period => new { period.BranchId, period.Year, period.Month }).IsUnique();
+            builder.HasIndex(period => new { period.BranchId, period.Status });
+            builder.HasIndex(period => new { period.BranchId, period.StartDate, period.EndDate });
+        }
     }
 }
 
@@ -1559,8 +1572,6 @@ public class ProductPackageConfiguration : IEntityTypeConfiguration<ProductPacka
             .OnDelete(DeleteBehavior.Cascade);
     }
 }
-
-
 
 
 

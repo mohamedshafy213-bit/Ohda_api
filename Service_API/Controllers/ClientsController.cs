@@ -1,5 +1,6 @@
 using Contracts.DTOs.Client;
 using Contracts.enums;
+using Contracts.Interfaces.Services;
 using Contracts.Responses;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
@@ -7,6 +8,8 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Service_API.Filters;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -16,10 +19,14 @@ namespace Service_API.Controllers;
 public class ClientsController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly IBranchClock _clock;
+    private readonly IAuditTrailService _auditTrail;
 
-    public ClientsController(RepositoryContext context)
+    public ClientsController(RepositoryContext context, IBranchClock clock, IAuditTrailService auditTrail)
     {
         _context = context;
+        _clock = clock;
+        _auditTrail = auditTrail;
     }
 
     private int GetUserBranchId()
@@ -689,6 +696,7 @@ public class ClientsController : ControllerBase
             BranchId = branchId,
             ClientId = id,
             PlateNumber = dto.PlateNumber.Trim(),
+            NormalizedPlate = HistoricalCashbookParser.NormalizePlate(dto.PlateNumber),
             Brand = string.IsNullOrWhiteSpace(dto.Brand) ? "غير محدد" : dto.Brand.Trim(),
             BrandLookupId = dto.BrandLookupId,
             Model = dto.Model?.Trim() ?? "",
@@ -734,6 +742,7 @@ public class ClientsController : ControllerBase
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المركبة غير موجودة." });
 
         vehicle.PlateNumber = dto.PlateNumber.Trim();
+        vehicle.NormalizedPlate = HistoricalCashbookParser.NormalizePlate(dto.PlateNumber);
         vehicle.Brand = dto.Brand?.Trim();
         vehicle.BrandLookupId = dto.BrandLookupId;
         vehicle.Model = dto.Model?.Trim();
@@ -771,6 +780,216 @@ public class ClientsController : ControllerBase
         await _context.SaveChangesAsync();
 
         return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حذف المركبة بنجاح" });
+    }
+
+    [HttpGet("vehicles/{vehicleId}/history")]
+    public async Task<IActionResult> GetVehicleHistory(int vehicleId)
+    {
+        var branchId = GetUserBranchId();
+        var vehicle = await _context.Vehicles
+            .Include(v => v.Client)
+            .FirstOrDefaultAsync(v => v.Id == vehicleId && v.BranchId == branchId && !v.IsDeleted);
+
+        if (vehicle == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المركبة غير موجودة." });
+
+        var jobs = await _context.JobCards
+            .Include(j => j.Services)
+            .Include(j => j.Products)
+            .Where(j => j.BranchId == branchId && !j.IsDeleted && 
+                (j.VehicleId == vehicleId || 
+                 (!string.IsNullOrEmpty(vehicle.NormalizedPlate) && j.CarPlate != null && j.CarPlate != "—" &&
+                  (j.CarPlate == vehicle.PlateNumber || j.CarPlate.Replace(" ", "").ToLower() == vehicle.NormalizedPlate))))
+            .OrderByDescending(j => j.ClosedDate ?? j.InsertDate)
+            .ToListAsync();
+
+        var historyItems = jobs.Select(j => new
+        {
+            j.Id,
+            j.JobNumber,
+            Date = j.ClosedDate ?? j.InsertDate,
+            j.CustomerName,
+            j.CustomerPhone,
+            CarPlate = j.CarPlate,
+            CarModel = j.CarModel,
+            Odometer = j.Odometer,
+            Status = j.Status.ToString(),
+            StatusText = j.Status switch
+            {
+                JobCardStatus.Open => "قيد العمل",
+                JobCardStatus.Done => "مكتمل",
+                JobCardStatus.Paid => "مدفوع ومغلق",
+                JobCardStatus.Cancelled => "ملغي",
+                _ => "غير محدد"
+            },
+            Amount = j.TotalAmount,
+            PaidAmount = j.PaidAmount,
+            RemainingBalance = j.RemainingBalance,
+            IsHistorical = j.IsHistorical,
+            Source = j.Source ?? (j.IsHistorical ? "Imported" : "System"),
+            RawImportedText = j.RawImportedText,
+            Notes = j.Notes,
+            Services = j.Services.Where(s => !s.IsDeleted).Select(s => new { s.Id, s.ServiceName, s.Price, s.Category }).ToList(),
+            Products = j.Products.Where(p => !p.IsDeleted).Select(p => new { p.Id, p.ProductName, p.Quantity, p.UnitPrice, p.TotalPrice }).ToList()
+        }).ToList();
+
+        var result = new
+        {
+            vehicle = new
+            {
+                vehicle.Id,
+                vehicle.PlateNumber,
+                vehicle.NormalizedPlate,
+                vehicle.Brand,
+                vehicle.Model,
+                vehicle.Year,
+                vehicle.Color,
+                vehicle.CurrentMileage,
+                vehicle.ClientId,
+                ClientName = vehicle.Client?.Name ?? "غير محدد",
+                ClientPhone = vehicle.Client?.Phone ?? "—"
+            },
+            totalVisits = historyItems.Count,
+            totalSpent = historyItems.Sum(h => h.Amount),
+            lastRecordedMileage = historyItems.Where(h => h.Odometer.HasValue).Select(h => h.Odometer!.Value).DefaultIfEmpty(vehicle.CurrentMileage ?? 0).Max(),
+            history = historyItems
+        };
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = "تم جلب سجل صيانة المركبة بنجاح",
+            SingleObject = result
+        });
+    }
+
+    [HttpGet("vehicles/by-plate/{plate}/lookup")]
+    public async Task<IActionResult> LookupVehicleByPlate(string plate)
+    {
+        if (string.IsNullOrWhiteSpace(plate))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "يرجى إدخال رقم اللوحة للبحث." });
+
+        var branchId = GetUserBranchId();
+        string cleanPlate = plate.Trim();
+        string normPlate = HistoricalCashbookParser.NormalizePlate(cleanPlate);
+
+        var vehicle = await _context.Vehicles
+            .Include(v => v.Client)
+            .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted &&
+                (v.PlateNumber == cleanPlate || (v.NormalizedPlate != null && v.NormalizedPlate == normPlate) ||
+                 v.PlateNumber.Replace(" ", "").ToLower() == normPlate));
+
+        Client? client = vehicle?.Client;
+        if (client == null)
+        {
+            client = await _context.Clients
+                .FirstOrDefaultAsync(c => c.BranchId == branchId && !c.IsDeleted &&
+                    (c.CarPlate == cleanPlate || (c.CarPlate != null && c.CarPlate.Replace(" ", "").ToLower() == normPlate)));
+        }
+
+        List<JobCard> lastJobs = new();
+        if (vehicle != null || client != null)
+        {
+            int? vId = vehicle?.Id;
+            int? cId = client?.Id;
+
+            lastJobs = await _context.JobCards
+                .Include(j => j.Services)
+                .Include(j => j.Products)
+                .Where(j => j.BranchId == branchId && !j.IsDeleted &&
+                    ((vId.HasValue && j.VehicleId == vId.Value) ||
+                     (cId.HasValue && j.ClientId == cId.Value) ||
+                     j.CarPlate == cleanPlate ||
+                     (normPlate != "" && j.CarPlate != null && j.CarPlate.Replace(" ", "").ToLower() == normPlate)))
+                .OrderByDescending(j => j.ClosedDate ?? j.InsertDate)
+                .Take(5)
+                .ToListAsync();
+        }
+
+        var recentVisits = lastJobs.Select(j => new
+        {
+            j.Id,
+            j.JobNumber,
+            Date = j.ClosedDate ?? j.InsertDate,
+            j.Odometer,
+            Amount = j.TotalAmount,
+            IsHistorical = j.IsHistorical,
+            Services = j.Services.Where(s => !s.IsDeleted).Select(s => s.ServiceName).ToList(),
+            Products = j.Products.Where(p => !p.IsDeleted).Select(p => p.ProductName).ToList(),
+            Notes = j.Notes
+        }).ToList();
+
+        int? maxKm = recentVisits.Where(v => v.Odometer.HasValue).Select(v => v.Odometer!.Value).DefaultIfEmpty(vehicle?.CurrentMileage ?? 0).Max();
+        if (maxKm == 0 && (vehicle?.CurrentMileage ?? 0) > 0) maxKm = vehicle?.CurrentMileage;
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = vehicle != null || client != null ? "تم العثور على بيانات المركبة" : "لم يتم العثور على مركبة بهذه اللوحة مسبقاً",
+            SingleObject = new
+            {
+                found = vehicle != null || client != null,
+                vehicle = vehicle != null ? new
+                {
+                    vehicle.Id,
+                    vehicle.PlateNumber,
+                    vehicle.Brand,
+                    vehicle.Model,
+                    vehicle.Color,
+                    vehicle.CurrentMileage,
+                    vehicle.ClientId
+                } : null,
+                client = client != null ? new
+                {
+                    client.Id,
+                    client.Name,
+                    client.Phone,
+                    client.CarPlate,
+                    client.CarModel
+                } : null,
+                lastOdometer = maxKm,
+                lastVisits = recentVisits
+            }
+        });
+    }
+
+    public class ChangeVehicleOwnerDto
+    {
+        public int NewClientId { get; set; }
+    }
+
+    [HttpPut("vehicles/{vehicleId}/change-owner")]
+    public async Task<IActionResult> ChangeVehicleOwner(int vehicleId, [FromBody] ChangeVehicleOwnerDto dto)
+    {
+        var branchId = GetUserBranchId();
+        var vehicle = await _context.Vehicles
+            .FirstOrDefaultAsync(v => v.Id == vehicleId && v.BranchId == branchId && !v.IsDeleted);
+
+        if (vehicle == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المركبة غير موجودة." });
+
+        var newClient = await _context.Clients
+            .FirstOrDefaultAsync(c => c.Id == dto.NewClientId && c.BranchId == branchId && !c.IsDeleted);
+
+        if (newClient == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل الجديد غير موجود." });
+
+        vehicle.ClientId = dto.NewClientId;
+        vehicle.LastUpdate = DateTime.UtcNow;
+
+        if (string.IsNullOrWhiteSpace(newClient.CarPlate))
+        {
+            newClient.CarPlate = vehicle.PlateNumber;
+            newClient.CarModel = $"{vehicle.Brand} {vehicle.Model}".Trim();
+        }
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = $"تم نقل ملكية المركبة {vehicle.PlateNumber} بنجاح إلى العميل {newClient.Name} مع الحفاظ على كامل سجل الصيانات السابق."
+        });
     }
 
     // ==========================================
@@ -866,6 +1085,7 @@ public class ClientsController : ControllerBase
     }
 
     [HttpPost("record-payment")]
+    [PostingGate]
     public async Task<IActionResult> RecordPayment([FromBody] ClientPaymentCreateDto dto)
     {
         if (dto.ClientId <= 0 || dto.Amount <= 0)
@@ -882,6 +1102,7 @@ public class ClientsController : ControllerBase
 
             if (client == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "العميل غير موجود." });
+            var clientBalanceBefore = client.CurrentBalance;
 
             if (dto.JobCardId.HasValue && dto.JobCardId.Value > 0)
             {
@@ -923,8 +1144,8 @@ public class ClientsController : ControllerBase
                     Reference = dto.Reference ?? split.Reference ?? $"سند قبض دفعة عميل",
                     Notes = dto.Notes,
                     CreatedByUserName = currentUserName,
-                    PaymentDate = DateTime.UtcNow,
-                    InsertDate = DateTime.UtcNow
+                    PaymentDate = _clock.UtcNow,
+                    InsertDate = _clock.UtcNow
                 };
                 await _context.ClientPayments.AddAsync(payment);
 
@@ -958,12 +1179,12 @@ public class ClientsController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
+                        TransactionDate = _clock.UtcNow,
                         Reference = $"تحصيل من العميل: {client.Name}",
                         JobCardId = dto.JobCardId,
                         Notes = dto.Notes ?? $"سداد دفعة لحساب العميل ({split.Method})",
                         UserName = currentUserName,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     };
                     await _context.FinancialTransactions.AddAsync(finTx);
                 }
@@ -985,12 +1206,23 @@ public class ClientsController : ControllerBase
                         activeDrawer.TotalInstaPayIn += split.Amount;
                         activeDrawer.ExpectedInstaPay += split.Amount;
                     }
-                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                    activeDrawer.LastUpdate = _clock.UtcNow;
                 }
             }
 
             await _context.SaveChangesAsync();
             await RecalculateClientBalanceInternalAsync(_context, client.Id, branchId);
+            _auditTrail.Record(
+                branchId,
+                "ClientPayment.Created",
+                dto.Notes ?? dto.Reference,
+                new { balance = clientBalanceBefore },
+                new { client.Id, amount = dto.Amount, balance = client.CurrentBalance, dto.JobCardId },
+                null,
+                User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+                currentUserName,
+                HttpContext.Connection.RemoteIpAddress?.ToString());
+            await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
             return Ok(new SingleObjectResponseModel<object>

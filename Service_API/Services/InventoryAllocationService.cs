@@ -1,5 +1,6 @@
 using Contracts.DTOs.Inventory;
 using Contracts.Interfaces.Services;
+using Contracts.Interfaces.Services;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
 using Entities.Models.Tables;
@@ -10,12 +11,12 @@ namespace Service_API.Services;
 public class InventoryAllocationService : IInventoryAllocationService
 {
     private readonly RepositoryContext _context;
-    private readonly ISystemClock _clock;
+    private readonly IBranchClock _clock;
 
-    public InventoryAllocationService(RepositoryContext context, ISystemClock? clock = null)
+    public InventoryAllocationService(RepositoryContext context, IBranchClock? clock = null)
     {
         _context = context;
-        _clock = clock ?? new EgyptSystemClock();
+        _clock = clock ?? new BranchClock(context);
     }
 
     public async Task<SalePostingResult> AllocateAndDeductSaleAsync(
@@ -27,6 +28,7 @@ public class InventoryAllocationService : IInventoryAllocationService
         string? customerInfo,
         string userName)
     {
+        var branchToday = await _clock.GetLocalTodayAsync(branchId);
         if (items == null || !items.Any())
         {
             return new SalePostingResult { Success = true };
@@ -107,7 +109,7 @@ public class InventoryAllocationService : IInventoryAllocationService
 
                 foreach (var pi in matchedSerialItems)
                 {
-                    if (pi.Batch != null && pi.Batch.ExpiryDate.HasValue && pi.Batch.ExpiryDate.Value.Date <= _clock.CairoToday)
+                    if (pi.Batch != null && pi.Batch.ExpiryDate.HasValue && pi.Batch.ExpiryDate.Value.Date <= branchToday)
                     {
                         return new SalePostingResult
                         {
@@ -118,20 +120,19 @@ public class InventoryAllocationService : IInventoryAllocationService
                 }
             }
 
-            var cairoToday = _clock.CairoToday;
             var allBatchesWithStock = await _context.ProductBatches
                 .Where(b => b.ProductId == req.ProductId && b.BranchId == branchId && b.QuantityRemaining > 0 && !b.IsDeleted)
                 .ToListAsync();
 
             var totalAvailableInBatches = allBatchesWithStock
-                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday)
+                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > branchToday)
                 .Sum(b => b.QuantityRemaining);
 
             if (totalAvailableInBatches < req.TotalBaseQuantity)
             {
                 string unitLabel = string.IsNullOrWhiteSpace(product.Unit) ? "وحدة" : product.Unit;
                 decimal expiredQty = allBatchesWithStock
-                    .Where(b => b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= cairoToday)
+                    .Where(b => b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= branchToday)
                     .Sum(b => b.QuantityRemaining);
                 string expiredNote = expiredQty > 0 ? $" (تنبيه: يوجد {expiredQty:G29} {unitLabel} منتهي الصلاحية لا يمكن بيعه ويجب تكهينه كتالف)" : "";
                 return new SalePostingResult
@@ -145,7 +146,7 @@ public class InventoryAllocationService : IInventoryAllocationService
         // Step 2: Allocate from non-expired batches (FEFO if product has expiry, otherwise FIFO)
         var allocations = new List<AllocatedBatchItem>();
         decimal totalCogs = 0m;
-        var allocationToday = _clock.CairoToday;
+        var allocationToday = branchToday;
 
         foreach (var req in productTotals)
         {
@@ -262,7 +263,7 @@ public class InventoryAllocationService : IInventoryAllocationService
 
                 decimal take = Math.Min(remainingToDeduct, batch.QuantityRemaining);
                 batch.QuantityRemaining -= take;
-                batch.LastUpdate = DateTime.UtcNow;
+                batch.LastUpdate = _clock.UtcNow;
 
                 decimal itemCogs = take * batch.CostPerBaseUnit;
                 totalCogs += itemCogs;
@@ -296,7 +297,7 @@ public class InventoryAllocationService : IInventoryAllocationService
                     DocumentType = documentType,
                     DocumentId = documentId,
                     Reference = $"{documentNumber} - دفعة {batch.BatchCode} (رف {batch.ShelfLocation ?? "افتراضي"}) {(string.IsNullOrWhiteSpace(customerInfo) ? "" : $"للعميل {customerInfo}")}",
-                    MovementDate = DateTime.UtcNow,
+                    MovementDate = _clock.UtcNow,
                     UserName = userName
                 });
 
@@ -309,7 +310,7 @@ public class InventoryAllocationService : IInventoryAllocationService
             if (inv != null)
             {
                 inv.Quantity = product.CurrentQuantity;
-                inv.LastUpdate = DateTime.UtcNow;
+                inv.LastUpdate = _clock.UtcNow;
             }
         }
 
@@ -357,7 +358,7 @@ public class InventoryAllocationService : IInventoryAllocationService
         if (targetBatch != null)
         {
             targetBatch.QuantityRemaining += quantity;
-            targetBatch.LastUpdate = DateTime.UtcNow;
+            targetBatch.LastUpdate = _clock.UtcNow;
         }
 
         await _context.StockMovements.AddAsync(new StockMovement
@@ -374,7 +375,7 @@ public class InventoryAllocationService : IInventoryAllocationService
             DocumentType = "CustomerReturn",
             DocumentId = returnDocumentId,
             Reference = $"{returnDocumentNumber} - إرجاع من عميل إلى دفعة {(targetBatch != null ? targetBatch.BatchCode : "مخزن عام")}",
-            MovementDate = DateTime.UtcNow,
+            MovementDate = _clock.UtcNow,
             UserName = userName
         });
 
@@ -383,7 +384,7 @@ public class InventoryAllocationService : IInventoryAllocationService
         if (inv != null)
         {
             inv.Quantity = product.CurrentQuantity;
-            inv.LastUpdate = DateTime.UtcNow;
+            inv.LastUpdate = _clock.UtcNow;
         }
 
         await _context.SaveChangesAsync();
@@ -420,7 +421,7 @@ public class InventoryAllocationService : IInventoryAllocationService
         if (targetBatch != null)
         {
             targetBatch.QuantityRemaining = Math.Max(0, targetBatch.QuantityRemaining - quantity);
-            targetBatch.LastUpdate = DateTime.UtcNow;
+            targetBatch.LastUpdate = _clock.UtcNow;
         }
 
         decimal qtyBefore = product.CurrentQuantity;
@@ -440,7 +441,7 @@ public class InventoryAllocationService : IInventoryAllocationService
             DocumentType = "SupplierReturn",
             DocumentId = returnDocumentId,
             Reference = $"{returnDocumentNumber} - مرتجع مورد من دفعة {(targetBatch != null ? targetBatch.BatchCode : "مخزن عام")}",
-            MovementDate = DateTime.UtcNow,
+            MovementDate = _clock.UtcNow,
             UserName = userName
         });
 
@@ -449,7 +450,7 @@ public class InventoryAllocationService : IInventoryAllocationService
         if (inv != null)
         {
             inv.Quantity = product.CurrentQuantity;
-            inv.LastUpdate = DateTime.UtcNow;
+            inv.LastUpdate = _clock.UtcNow;
         }
 
         await _context.SaveChangesAsync();

@@ -54,6 +54,7 @@ public class RepositoryContext : DbContext
     public virtual DbSet<FinancialTransaction> FinancialTransactions { get; set; } = null!;
     public virtual DbSet<DailyClosing> DailyClosings { get; set; } = null!;
     public virtual DbSet<MonthClosing> MonthClosings { get; set; } = null!;
+    public virtual DbSet<Period> Periods { get; set; } = null!;
     public virtual DbSet<Client> Clients { get; set; } = null!;
     public virtual DbSet<Purchase> Purchases { get; set; } = null!;
     public virtual DbSet<PurchaseItem> PurchaseItems { get; set; } = null!;
@@ -226,6 +227,33 @@ public class RepositoryContext : DbContext
                 .WithMany(p => p.Packages)
                 .HasForeignKey(pk => pk.ProductId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<JobCard>(entity =>
+        {
+            entity.HasOne(j => j.Booking)
+                .WithMany()
+                .HasForeignKey(j => j.BookingId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(j => new { j.BranchId, j.JobNumber });
+            entity.HasIndex(j => new { j.BranchId, j.BookingId }).IsUnique();
+            entity.HasIndex(j => j.IsHistorical);
+        });
+
+        modelBuilder.Entity<JobCardProduct>(entity =>
+        {
+            entity.HasOne(jp => jp.Product)
+                .WithMany()
+                .HasForeignKey(jp => jp.ProductId)
+                .IsRequired(false)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<Vehicle>(entity =>
+        {
+            entity.HasIndex(v => new { v.BranchId, v.NormalizedPlate });
         });
     }
 

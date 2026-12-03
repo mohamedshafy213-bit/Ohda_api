@@ -6,6 +6,7 @@ using Entities.Models.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -17,15 +18,18 @@ public class SystemHealthController : ControllerBase
     private readonly RepositoryContext _context;
     private readonly IInventoryAllocationService _allocationService;
     private readonly Contracts.interfaces.Repository.IRepositoryWrapper _repositoryWrapper;
+    private readonly IBranchClock _clock;
 
     public SystemHealthController(
         RepositoryContext context,
         IInventoryAllocationService allocationService,
-        Contracts.interfaces.Repository.IRepositoryWrapper repositoryWrapper)
+        Contracts.interfaces.Repository.IRepositoryWrapper repositoryWrapper,
+        IBranchClock? clock = null)
     {
         _context = context;
         _allocationService = allocationService;
         _repositoryWrapper = repositoryWrapper;
+        _clock = clock ?? new BranchClock(context);
     }
 
     private int GetCurrentBranchId()
@@ -40,7 +44,7 @@ public class SystemHealthController : ControllerBase
     public async Task<IActionResult> RunDiagnostics([FromQuery] int draftDaysThreshold = 3)
     {
         var branchId = GetCurrentBranchId();
-        var cairoToday = DateTime.UtcNow.AddHours(2).Date;
+        var branchToday = await _clock.GetLocalTodayAsync(branchId);
         var checks = new List<object>();
 
         var products = await _context.Products
@@ -65,7 +69,7 @@ public class SystemHealthController : ControllerBase
                 posHiddenReasons.Add($"{p.Name} (بدون تصنيف نشط)");
             else if (!p.UnitPrice.HasValue || p.UnitPrice.Value <= 0)
                 posHiddenReasons.Add($"{p.Name} (بدون سعر بيع)");
-            else if (p.HasExpiryDate && p.Batches.Any(b => b.QuantityRemaining > 0) && p.Batches.All(b => b.QuantityRemaining <= 0 || (b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= cairoToday)))
+            else if (p.HasExpiryDate && p.Batches.Any(b => b.QuantityRemaining > 0) && p.Batches.All(b => b.QuantityRemaining <= 0 || (b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= branchToday)))
                 posHiddenReasons.Add($"{p.Name} (كافة الدفعات منتهية الصلاحية)");
         }
         checks.Add(new
@@ -122,7 +126,7 @@ public class SystemHealthController : ControllerBase
         });
 
         // 5. Expired batches not yet written off
-        var expiredBatches = products.SelectMany(p => p.Batches.Where(b => b.QuantityRemaining > 0 && b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= cairoToday)
+        var expiredBatches = products.SelectMany(p => p.Batches.Where(b => b.QuantityRemaining > 0 && b.ExpiryDate.HasValue && b.ExpiryDate.Value.Date <= branchToday)
             .Select(b => $"{p.Name} - دفعة {b.BatchCode} (كمية: {b.QuantityRemaining})"))
             .ToList();
         checks.Add(new
@@ -173,7 +177,7 @@ public class SystemHealthController : ControllerBase
         // 8. Open drafts older than N days (or previous open drawers)
         var oldDrawers = await _context.DailyClosings
             .AsNoTracking()
-            .Where(d => d.BranchId == branchId && !d.IsDeleted && d.Status == CashDrawerStatus.Open && d.ClosingDate.Date < cairoToday)
+            .Where(d => d.BranchId == branchId && !d.IsDeleted && d.Status == CashDrawerStatus.Open && d.ClosingDate.Date < branchToday)
             .Select(d => $"وردية مفتوحة منذ {d.ClosingDate:yyyy-MM-dd} (بواسطة: {d.OpenedByUserName})")
             .ToListAsync();
         checks.Add(new
@@ -191,7 +195,7 @@ public class SystemHealthController : ControllerBase
         var staleBookings = await _context.Bookings
             .AsNoTracking()
             .Include(b => b.Client)
-            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.BookingDate.Date < cairoToday &&
+            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.BookingDate.Date < branchToday &&
                         (b.Status == BookingStatus.Pending || b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.Arrived) &&
                         !_context.JobCards.Any(j => j.BookingId == b.Id && !j.IsDeleted))
             .Select(b => $"حجز #{b.BookingNumber} بتاريخ {b.BookingDate:yyyy-MM-dd} - {b.Client!.Name}")
@@ -213,7 +217,7 @@ public class SystemHealthController : ControllerBase
             ReturnMessage = "اكتمل فحص سلامة النظام.",
             SingleObject = new
             {
-                CheckedAt = DateTime.UtcNow,
+                CheckedAt = _clock.UtcNow,
                 TotalChecks = checks.Count,
                 PassedChecks = checks.Count(c => ((dynamic)c).Status == "ok"),
                 Checks = checks
@@ -237,12 +241,12 @@ public class SystemHealthController : ControllerBase
             if (Math.Abs(p.CurrentQuantity - batchSum) > 0.001m)
             {
                 p.CurrentQuantity = batchSum;
-                p.LastUpdate = DateTime.UtcNow;
+                p.LastUpdate = _clock.UtcNow;
                 var inv = await _context.Inventories.FirstOrDefaultAsync(i => i.ProductId == p.Id && i.BranchId == branchId && !i.IsDeleted);
                 if (inv != null)
                 {
                     inv.Quantity = batchSum;
-                    inv.LastUpdate = DateTime.UtcNow;
+                    inv.LastUpdate = _clock.UtcNow;
                 }
                 fixedCount++;
             }

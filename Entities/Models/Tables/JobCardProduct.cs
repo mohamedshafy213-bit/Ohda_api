@@ -7,7 +7,7 @@ public class JobCardProduct : TenantBaseTable
     public int JobCardId { get; set; }
     public JobCard? JobCard { get; set; }
 
-    public int ProductId { get; set; }
+    public int? ProductId { get; set; }
     public Product? Product { get; set; }
 
     public string ProductName { get; set; } = string.Empty;

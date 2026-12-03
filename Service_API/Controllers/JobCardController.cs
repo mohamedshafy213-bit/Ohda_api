@@ -6,7 +6,10 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Service_API.Services;
+using Contracts.Interfaces.Services;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -18,15 +21,24 @@ public class JobCardController : ControllerBase
     private readonly RepositoryContext _context;
     private readonly Contracts.Interfaces.Services.IInventoryAllocationService _allocationService;
     private readonly IWhatsAppService _whatsAppService;
+    private readonly IBranchClock _clock;
+    private readonly IAuditTrailService _auditTrail;
+    private readonly IBranchOperationsService _operations;
 
     public JobCardController(
         RepositoryContext context, 
         Contracts.Interfaces.Services.IInventoryAllocationService allocationService,
-        IWhatsAppService whatsAppService)
+        IWhatsAppService whatsAppService,
+        IBranchClock? clock = null,
+        IAuditTrailService? auditTrail = null,
+        IBranchOperationsService? operations = null)
     {
         _context = context;
         _allocationService = allocationService;
         _whatsAppService = whatsAppService;
+        _clock = clock ?? new BranchClock(context);
+        _auditTrail = auditTrail ?? new AuditTrailService(context, _clock);
+        _operations = operations ?? new BranchOperationsService(context, _clock, new MemoryCache(new MemoryCacheOptions()));
     }
 
     private int GetBranchId()
@@ -39,6 +51,25 @@ public class JobCardController : ControllerBase
         if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
             return hId;
         return 1;
+    }
+
+    private int? GetResolvedBranchId()
+    {
+        if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+            return _context.CurrentBranchId.Value;
+
+        var claim = User.FindFirst("branch_id")?.Value ??
+                    User.FindFirst("BranchId")?.Value ??
+                    User.FindFirst("branchId")?.Value;
+        if (int.TryParse(claim, out var branchId) && branchId > 0)
+            return branchId;
+
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var header) &&
+            int.TryParse(header, out branchId) &&
+            branchId > 0)
+            return branchId;
+
+        return null;
     }
 
     [HttpGet]
@@ -57,7 +88,7 @@ public class JobCardController : ControllerBase
         }
 
         var entities = await query
-            .OrderByDescending(j => j.InsertDate)
+            .OrderByDescending(j => j.ClosedDate ?? j.InsertDate)
             .ToListAsync();
 
         var list = entities
@@ -93,9 +124,91 @@ public class JobCardController : ControllerBase
         });
     }
 
+    [HttpPut("{id}/customer-details")]
+    public async Task<IActionResult> UpdateCustomerDetails(
+        [FromRoute] int id,
+        [FromBody] JobCardCustomerDetailsUpdateDto dto)
+    {
+        var resolvedBranchId = GetResolvedBranchId();
+        if (!resolvedBranchId.HasValue)
+            return Forbid();
+        var branchId = resolvedBranchId.Value;
+        if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان."
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.Reason) ||
+            dto.CustomerName.Trim().Length > 150 ||
+            (dto.CustomerPhone?.Trim().Length ?? 0) > 50 ||
+            dto.CarPlate.Trim().Length > 50 ||
+            (dto.CarModel?.Trim().Length ?? 0) > 100 ||
+            dto.Reason.Trim().Length > 500 ||
+            dto.Odometer < 0)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "تحقق من بيانات العميل والسيارة وسبب التعديل؛ الحقول المطلوبة أو أطوالها غير صحيحة."
+            });
+        }
+
+        var job = await _context.JobCards.FirstOrDefaultAsync(
+            j => j.Id == id && j.BranchId == branchId && !j.IsDeleted);
+        if (job == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفاتورة غير موجودة." });
+
+        var before = new
+        {
+            job.CustomerName,
+            job.CustomerPhone,
+            job.CarPlate,
+            job.CarModel,
+            job.Odometer
+        };
+
+        job.CustomerName = dto.CustomerName.Trim();
+        job.CustomerPhone = dto.CustomerPhone?.Trim() ?? string.Empty;
+        job.CarPlate = dto.CarPlate.Trim();
+        job.CarModel = dto.CarModel?.Trim() ?? string.Empty;
+        job.Odometer = dto.Odometer;
+        job.LastUpdate = _clock.UtcNow;
+
+        _auditTrail.Record(
+            branchId,
+            "JobCard.CustomerDetailsEdited",
+            dto.Reason.Trim(),
+            before,
+            new
+            {
+                job.CustomerName,
+                job.CustomerPhone,
+                job.CarPlate,
+                job.CarModel,
+                job.Odometer
+            },
+            null,
+            User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+            User.Identity?.Name,
+            HttpContext.Connection.RemoteIpAddress?.ToString());
+
+        await _context.SaveChangesAsync();
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تعديل بيانات العميل الظاهرة في الفاتورة وتسجيل التعديل.",
+            SingleObject = MapToDto(job)
+        });
+    }
+
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] JobCardCreateDto dto)
     {
+        var currentBranchId = GetBranchId();
         if (dto.BookingId <= 0)
         {
             return BadRequest(new SingleObjectResponseModel
@@ -107,7 +220,8 @@ public class JobCardController : ControllerBase
 
         try
         {
-            var booking = await _context.Bookings.FirstOrDefaultAsync(b => b.Id == dto.BookingId && !b.IsDeleted);
+            var booking = await _context.Bookings.FirstOrDefaultAsync(
+                b => b.Id == dto.BookingId && b.BranchId == currentBranchId && !b.IsDeleted);
         if (booking == null)
         {
             return BadRequest(new SingleObjectResponseModel
@@ -127,6 +241,16 @@ public class JobCardController : ControllerBase
             });
         }
 
+        if (dto.InitialPaidAmount is > 0)
+        {
+            var gate = await _operations.CheckPostingGateAsync(
+                currentBranchId,
+                requiresDrawer: true,
+                cancellationToken: HttpContext.RequestAborted);
+            if (gate != null)
+                return Conflict(new { code = gate.Code, message = gate.Message, redirectTo = gate.RedirectTo });
+        }
+
         if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان." });
 
@@ -136,7 +260,8 @@ public class JobCardController : ControllerBase
         if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
 
         // Generate Job Number: JOB-YYMM-XXXX
-        var datePrefix = $"JOB-{DateTime.UtcNow:yyMM}";
+        var localNow = await _clock.GetLocalNowAsync(booking.BranchId > 0 ? booking.BranchId : GetBranchId());
+        var datePrefix = $"JOB-{localNow:yyMM}";
         var countThisMonth = await _context.JobCards.IgnoreQueryFilters().CountAsync(j => j.JobNumber.StartsWith(datePrefix));
         var jobNumber = $"{datePrefix}-{(countThisMonth + 1):D4}";
 
@@ -158,7 +283,7 @@ public class JobCardController : ControllerBase
             Tax = dto.Tax,
             UserId = userId,
             UserName = userName,
-            InsertDate = DateTime.UtcNow
+            InsertDate = _clock.UtcNow
         };
 
         decimal subTotal = 0;
@@ -186,40 +311,20 @@ public class JobCardController : ControllerBase
                     TechnicianId = techId,
                     CommissionAmount = comm,
                     Notes = s.Notes,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
                 subTotal += s.Price;
             }
         }
 
-        // 2. Add Products
+        // 2. Add Products (supports both inventory-linked and manual free-text spare parts)
         if (dto.Products != null && dto.Products.Any())
         {
-            var productIds = dto.Products.Select(p => p.ProductId).Distinct().ToList();
-            var productsDb = await _context.Products.Where(p => productIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id);
-
-            foreach (var p in dto.Products.Where(x => x.ProductId > 0 && x.Quantity > 0))
+            var builtProducts = await BuildJobCardProductsAsync(job.BranchId, dto.Products);
+            foreach (var jp in builtProducts)
             {
-                productsDb.TryGetValue(p.ProductId, out var prod);
-                var unitPrice = p.UnitPrice > 0 ? p.UnitPrice : (prod?.UnitPrice ?? 0);
-                var costPrice = prod?.PurchasePrice ?? 0;
-                var total = p.Quantity * unitPrice;
-
-                job.Products.Add(new JobCardProduct
-                {
-                    ProductId = p.ProductId,
-                    ProductName = prod?.Name ?? p.ProductName ?? "صنف",
-                    ProductSKU = prod?.SKU ?? "",
-                    Unit = prod?.Unit ?? "قطعة",
-                    Quantity = p.Quantity,
-                    UnitPrice = unitPrice,
-                    CostPrice = costPrice,
-                    TotalPrice = total,
-                    SerialNumbersCsv = p.SerialNumbers != null && p.SerialNumbers.Any() ? string.Join(",", p.SerialNumbers.Select(s => s.Trim()).Where(s => !string.IsNullOrEmpty(s))) : null,
-                    Notes = p.Notes,
-                    InsertDate = DateTime.UtcNow
-                });
-                subTotal += total;
+                job.Products.Add(jp);
+                subTotal += jp.TotalPrice;
             }
         }
 
@@ -238,11 +343,11 @@ public class JobCardController : ControllerBase
             {
                 Amount = paid,
                 PaymentMethod = job.PaymentMethod.Value,
-                PaymentDate = DateTime.UtcNow,
+                PaymentDate = _clock.UtcNow,
                 Reference = "دفعة أولى عند فتح أمر الشغل",
                 UserId = userId,
                 UserName = userName,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             });
 
             if (job.RemainingBalance == 0)
@@ -278,7 +383,7 @@ public class JobCardController : ControllerBase
                 CarPlate = dto.CarPlate?.Trim(),
                 CarModel = dto.CarModel?.Trim(),
                 CurrentBalance = 0,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
             await _context.Clients.AddAsync(client);
             await _context.SaveChangesAsync();
@@ -289,6 +394,38 @@ public class JobCardController : ControllerBase
             job.ClientId = client.Id;
             await _context.SaveChangesAsync();
             await ClientsController.RecalculateClientBalanceInternalAsync(_context, client.Id, branchId);
+        }
+
+        // Link or update Vehicle and Odometer
+        Vehicle? vehicle = null;
+        if (dto.VehicleId.HasValue && dto.VehicleId.Value > 0)
+        {
+            vehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.Id == dto.VehicleId.Value && v.BranchId == branchId && !v.IsDeleted);
+        }
+        if (vehicle == null && !string.IsNullOrWhiteSpace(dto.CarPlate))
+        {
+            string cleanPlate = dto.CarPlate.Trim();
+            string normPlate = HistoricalCashbookParser.NormalizePlate(cleanPlate);
+            vehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted &&
+                (v.PlateNumber == cleanPlate || (v.NormalizedPlate != null && v.NormalizedPlate == normPlate)));
+        }
+
+        if (vehicle != null)
+        {
+            job.VehicleId = vehicle.Id;
+            if (dto.Odometer.HasValue && dto.Odometer.Value > 0)
+            {
+                if (vehicle.CurrentMileage.HasValue && dto.Odometer.Value < vehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
+                {
+                    return BadRequest(new SingleObjectResponseModel
+                    {
+                        IsDone = false,
+                        ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({vehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
+                    });
+                }
+                vehicle.CurrentMileage = Math.Max(vehicle.CurrentMileage ?? 0, dto.Odometer.Value);
+                vehicle.LastUpdate = _clock.UtcNow;
+            }
         }
 
         // Handle financial income if initial payment made
@@ -325,7 +462,7 @@ public class JobCardController : ControllerBase
                 {
                     var balanceBefore = account.CurrentBalance;
                     account.CurrentBalance += split.Amount;
-                    account.LastUpdate = DateTime.UtcNow;
+                    account.LastUpdate = _clock.UtcNow;
 
                     var finTx = new FinancialTransaction
                     {
@@ -335,12 +472,12 @@ public class JobCardController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
+                        TransactionDate = _clock.UtcNow,
                         Reference = $"تحصيل دفعة أولى لأمر الشغل #{job.JobNumber}",
                         JobCardId = job.Id,
                         Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
                         UserName = userName,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     };
                     await _context.FinancialTransactions.AddAsync(finTx);
                 }
@@ -362,7 +499,7 @@ public class JobCardController : ControllerBase
                         activeDrawer.TotalInstaPayIn += split.Amount;
                         activeDrawer.ExpectedInstaPay += split.Amount;
                     }
-                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                    activeDrawer.LastUpdate = _clock.UtcNow;
                 }
             }
         }
@@ -406,6 +543,7 @@ public class JobCardController : ControllerBase
         try
         {
             var job = await _context.JobCards
+                .Include(j => j.Booking)
                 .Include(j => j.Services)
                 .Include(j => j.Products)
                 .Include(j => j.Payments)
@@ -414,9 +552,12 @@ public class JobCardController : ControllerBase
             if (job == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
 
-            if (job.Status == JobCardStatus.Paid && job.IsStockDeducted)
+            if (job.IsStockDeducted
+                || job.Status == JobCardStatus.Done
+                || job.Status == JobCardStatus.Paid
+                || job.Payments.Any(payment => !payment.IsDeleted))
             {
-                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن تعديل بنود أمر شغل مغلق ومدفوع بالكامل." });
+                return await UpdatePostedRevisionAsync(job, dto);
             }
 
             job.CustomerName = dto.CustomerName.Trim();
@@ -427,7 +568,35 @@ public class JobCardController : ControllerBase
             job.Notes = dto.Notes;
             job.Discount = dto.Discount;
             job.Tax = dto.Tax;
-            job.LastUpdate = DateTime.UtcNow;
+            job.LastUpdate = _clock.UtcNow;
+
+            if (dto.Odometer.HasValue && dto.Odometer.Value > 0)
+            {
+                var vId = job.VehicleId ?? dto.VehicleId;
+                var vehicle = vId.HasValue ? await _context.Vehicles.FirstOrDefaultAsync(v => v.Id == vId.Value && !v.IsDeleted) : null;
+                if (vehicle == null && !string.IsNullOrWhiteSpace(job.CarPlate))
+                {
+                    string cleanPlate = job.CarPlate.Trim();
+                    string normPlate = HistoricalCashbookParser.NormalizePlate(cleanPlate);
+                    vehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.BranchId == job.BranchId && !v.IsDeleted &&
+                        (v.PlateNumber == cleanPlate || (v.NormalizedPlate != null && v.NormalizedPlate == normPlate)));
+                }
+
+                if (vehicle != null)
+                {
+                    job.VehicleId = vehicle.Id;
+                    if (vehicle.CurrentMileage.HasValue && dto.Odometer.Value < vehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
+                    {
+                        return BadRequest(new SingleObjectResponseModel
+                        {
+                            IsDone = false,
+                            ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({vehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
+                        });
+                    }
+                    vehicle.CurrentMileage = Math.Max(vehicle.CurrentMileage ?? 0, dto.Odometer.Value);
+                    vehicle.LastUpdate = _clock.UtcNow;
+                }
+            }
 
             // Replace Services
             if (dto.Services != null)
@@ -435,7 +604,7 @@ public class JobCardController : ControllerBase
                 foreach (var s in job.Services.Where(x => !x.IsDeleted))
                 {
                     s.IsDeleted = true;
-                    s.DeleteDate = DateTime.UtcNow;
+                    s.DeleteDate = _clock.UtcNow;
                 }
                 foreach (var s in dto.Services.Where(x => !string.IsNullOrWhiteSpace(x.ServiceName)))
                 {
@@ -449,44 +618,24 @@ public class JobCardController : ControllerBase
                         TechnicianId = s.TechnicianId,
                         CommissionAmount = s.CommissionAmount ?? 0m,
                         Notes = s.Notes,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     });
                 }
             }
 
-            // Replace Products
+            // Replace Products (supports both inventory-linked and manual free-text spare parts)
             if (dto.Products != null)
             {
                 foreach (var p in job.Products.Where(x => !x.IsDeleted))
                 {
                     p.IsDeleted = true;
-                    p.DeleteDate = DateTime.UtcNow;
+                    p.DeleteDate = _clock.UtcNow;
                 }
 
-                var productIds = dto.Products.Select(p => p.ProductId).Distinct().ToList();
-                var productsDb = await _context.Products.Where(p => productIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id);
-
-                foreach (var p in dto.Products.Where(x => x.ProductId > 0 && x.Quantity > 0))
+                var builtProducts = await BuildJobCardProductsAsync(job.BranchId, dto.Products, job.Id);
+                foreach (var jp in builtProducts)
                 {
-                    productsDb.TryGetValue(p.ProductId, out var prod);
-                    var unitPrice = p.UnitPrice > 0 ? p.UnitPrice : (prod?.UnitPrice ?? 0);
-                    var costPrice = prod?.PurchasePrice ?? 0;
-
-                    job.Products.Add(new JobCardProduct
-                    {
-                        JobCardId = job.Id,
-                        ProductId = p.ProductId,
-                        ProductName = prod?.Name ?? p.ProductName ?? "صنف",
-                        ProductSKU = prod?.SKU ?? "",
-                        Unit = prod?.Unit ?? "قطعة",
-                        Quantity = p.Quantity,
-                        UnitPrice = unitPrice,
-                        CostPrice = costPrice,
-                        TotalPrice = p.Quantity * unitPrice,
-                        SerialNumbersCsv = p.SerialNumbers != null && p.SerialNumbers.Any() ? string.Join(",", p.SerialNumbers.Select(s => s.Trim()).Where(s => !string.IsNullOrEmpty(s))) : null,
-                        Notes = p.Notes,
-                        InsertDate = DateTime.UtcNow
-                    });
+                    job.Products.Add(jp);
                 }
             }
 
@@ -536,12 +685,402 @@ public class JobCardController : ControllerBase
         }
     }
 
+    private async Task<IActionResult> UpdatePostedRevisionAsync(JobCard job, JobCardUpdateDto dto)
+    {
+        if (!User.IsInRole("Admin") && !User.IsInRole("SuperAdmin") && !User.IsInRole("Manager"))
+            return Forbid();
+
+        var gateFailure = await _operations.CheckPostingGateAsync(
+            job.BranchId,
+            requiresDrawer: false,
+            HttpContext.RequestAborted);
+        if (gateFailure != null)
+        {
+            return Conflict(new
+            {
+                code = gateFailure.Code,
+                message = gateFailure.Message,
+                redirectTo = gateFailure.RedirectTo
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.RevisionReason))
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "سبب تعديل الفاتورة مطلوب."
+            });
+        }
+
+        if (dto.Discount != job.Discount || dto.Tax != job.Tax)
+        {
+            return Conflict(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "تغيير الخصم أو الضريبة يحتاج مسار اعتماد تعديل السعر."
+            });
+        }
+
+        var localToday = await _clock.GetLocalTodayAsync(job.BranchId, HttpContext.RequestAborted);
+        var openPeriod = await _context.Periods
+            .AsNoTracking()
+            .FirstOrDefaultAsync(period =>
+                period.BranchId == job.BranchId &&
+                period.Status == AccountingPeriodStatus.Open &&
+                !period.IsDeleted,
+                HttpContext.RequestAborted);
+        var invoiceDate = await _clock.ToLocalAsync(
+            job.BranchId,
+            job.ClosedDate ?? job.InsertDate ?? _clock.UtcNow,
+            HttpContext.RequestAborted);
+
+        if (openPeriod == null ||
+            localToday < openPeriod.StartDate.Date ||
+            localToday > openPeriod.EndDate.Date ||
+            invoiceDate.Date < openPeriod.StartDate.Date ||
+            invoiceDate.Date > openPeriod.EndDate.Date)
+        {
+            return Conflict(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن تعديل فاتورة من شهر مغلق. يجب أن يكون تاريخ الفاتورة ضمن الشهر المفتوح."
+            });
+        }
+
+        var activeServices = job.Services.Where(service => !service.IsDeleted).ToList();
+        var activeProducts = job.Products.Where(product => !product.IsDeleted).ToList();
+        var requestedServices = (dto.Services ?? []).Where(service => !string.IsNullOrWhiteSpace(service.ServiceName)).ToList();
+        var requestedProducts = (dto.Products ?? []).Where(product => product.Quantity > 0).ToList();
+        var addedServices = new List<JobCardServiceItemDto>();
+        var addedProducts = new List<JobCardProductItemDto>();
+
+        foreach (var requested in requestedServices)
+        {
+            var existingIndex = activeServices.FindIndex(existing =>
+                existing.WorkshopServiceId == requested.WorkshopServiceId &&
+                string.Equals(existing.ServiceName, requested.ServiceName.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.Category ?? "", requested.Category ?? "", StringComparison.OrdinalIgnoreCase));
+            if (existingIndex >= 0)
+            {
+                var existing = activeServices[existingIndex];
+                if (requested.Price < existing.Price)
+                {
+                    return Conflict(new SingleObjectResponseModel
+                    {
+                        IsDone = false,
+                        ReturnMessage = "لا يمكن تخفيض قيمة بند مرحّل من شاشة التعديل؛ استخدم مرتجع الفاتورة لتسوية المبلغ."
+                    });
+                }
+                if (requested.Price > existing.Price)
+                {
+                    addedServices.Add(new JobCardServiceItemDto
+                    {
+                        ServiceName = $"تعديل سعر خدمة: {existing.ServiceName}",
+                        Category = "تعديل فاتورة",
+                        Price = requested.Price - existing.Price,
+                        TechnicianId = existing.TechnicianId,
+                        CommissionAmount = Math.Max(0, (requested.CommissionAmount ?? existing.CommissionAmount) - existing.CommissionAmount),
+                        Notes = $"تعديل على الفاتورة #{job.JobNumber}"
+                    });
+                }
+                activeServices.RemoveAt(existingIndex);
+            }
+            else
+                addedServices.Add(requested);
+        }
+
+        foreach (var requested in requestedProducts)
+        {
+            var requestedSerials = (requested.SerialNumbers ?? [])
+                .Where(serial => !string.IsNullOrWhiteSpace(serial))
+                .Select(serial => serial.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var existingIndex = activeProducts.FindIndex(existing =>
+                existing.ProductId == requested.ProductId &&
+                string.Equals(existing.ProductName, requested.ProductName?.Trim() ?? "", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.Unit, requested.Unit ?? "", StringComparison.OrdinalIgnoreCase));
+            if (existingIndex >= 0)
+            {
+                var existing = activeProducts[existingIndex];
+                var existingSerials = (existing.SerialNumbersCsv ?? "")
+                    .Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (requested.Quantity < existing.Quantity ||
+                    requested.UnitPrice < existing.UnitPrice ||
+                    existingSerials.Except(requestedSerials, StringComparer.OrdinalIgnoreCase).Any())
+                {
+                    return Conflict(new SingleObjectResponseModel
+                    {
+                        IsDone = false,
+                        ReturnMessage = "لا يمكن تخفيض كمية أو سعر بند مرحّل أو إزالة سيريال منه مباشرة؛ استخدم مرتجع الفاتورة لتسوية التخفيض."
+                    });
+                }
+
+                var extraQuantity = requested.Quantity - existing.Quantity;
+                var extraSerials = requestedSerials
+                    .Except(existingSerials, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (requested.UnitPrice > existing.UnitPrice)
+                {
+                    addedServices.Add(new JobCardServiceItemDto
+                    {
+                        ServiceName = $"تعديل سعر قطعة: {existing.ProductName}",
+                        Category = "تعديل فاتورة",
+                        Price = (requested.UnitPrice - existing.UnitPrice) * existing.Quantity,
+                        Notes = $"تعديل على الفاتورة #{job.JobNumber}"
+                    });
+                }
+                if (extraQuantity > 0)
+                {
+                    addedProducts.Add(new JobCardProductItemDto
+                    {
+                        ProductId = requested.ProductId,
+                        ProductName = requested.ProductName,
+                        Unit = requested.Unit,
+                        Quantity = extraQuantity,
+                        UnitPrice = requested.UnitPrice,
+                        SerialNumbers = extraSerials,
+                        Notes = requested.Notes
+                    });
+                }
+                activeProducts.RemoveAt(existingIndex);
+            }
+            else
+                addedProducts.Add(new JobCardProductItemDto
+                {
+                    ProductId = requested.ProductId,
+                    ProductName = requested.ProductName,
+                    Unit = requested.Unit,
+                    Quantity = requested.Quantity,
+                    UnitPrice = requested.UnitPrice,
+                    SerialNumbers = requestedSerials,
+                    Notes = requested.Notes
+                });
+        }
+
+        if (activeServices.Count > 0 || activeProducts.Count > 0)
+        {
+            return Conflict(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "التعديل المرحّل يسمح بإضافة بنود فقط. تخفيض أو حذف بند يجب أن يتم كمرتجع من الفاتورة الأصلية."
+            });
+        }
+
+        if (addedServices.Count == 0 && addedProducts.Count == 0)
+        {
+            return Conflict(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لم يتم تغيير أي بند في الفاتورة."
+            });
+        }
+
+        var beforeServices = job.Services
+            .Where(service => !service.IsDeleted)
+            .Select(service => new { service.Id, service.ServiceName, service.Price, service.CommissionAmount })
+            .ToList();
+        var beforeProducts = job.Products
+            .Where(product => !product.IsDeleted)
+            .Select(product => new { product.Id, product.ProductName, product.Quantity, product.UnitPrice, product.TotalPrice })
+            .ToList();
+        await using var transaction = await _context.Database.BeginTransactionAsync(HttpContext.RequestAborted);
+        var before = new
+        {
+            job.TotalAmount,
+            job.PaidAmount,
+            job.RemainingBalance,
+            Services = beforeServices,
+            Products = beforeProducts
+        };
+        var revisionDate = _clock.UtcNow;
+
+        job.CustomerName = dto.CustomerName.Trim();
+        job.CustomerPhone = dto.CustomerPhone?.Trim() ?? "";
+        job.CarPlate = dto.CarPlate.Trim();
+        job.CarModel = dto.CarModel?.Trim() ?? "";
+        job.Odometer = dto.Odometer;
+        job.Notes = dto.Notes;
+
+        foreach (var service in addedServices)
+        {
+            job.Services.Add(new JobCardService
+            {
+                BranchId = job.BranchId,
+                JobCardId = job.Id,
+                WorkshopServiceId = service.WorkshopServiceId,
+                ServiceName = service.ServiceName.Trim(),
+                Category = service.Category ?? "ميكانيكا",
+                Price = service.Price,
+                TechnicianId = service.TechnicianId,
+                CommissionAmount = service.CommissionAmount ?? 0m,
+                Notes = service.Notes,
+                InsertDate = revisionDate
+            });
+        }
+
+        var newProductEntities = await BuildJobCardProductsAsync(job.BranchId, addedProducts, job.Id);
+        foreach (var product in newProductEntities)
+            job.Products.Add(product);
+
+        var allocationRequests = addedProducts
+            .Where(product => product.ProductId.HasValue && product.ProductId.Value > 0)
+            .Select(product => new Contracts.DTOs.Inventory.SalePostingItemRequest
+            {
+                ProductId = product.ProductId!.Value,
+                Quantity = product.Quantity,
+                PackageMultiplier = 1m,
+                SerialNumbers = product.SerialNumbers
+            })
+            .ToList();
+
+        var addedWorkshopServiceIds = addedServices
+            .Where(service => service.WorkshopServiceId.HasValue)
+            .Select(service => service.WorkshopServiceId!.Value)
+            .Distinct()
+            .ToList();
+        if (addedWorkshopServiceIds.Count > 0)
+        {
+            var consumptions = await _context.WorkshopServiceConsumptions
+                .Where(consumption => addedWorkshopServiceIds.Contains(consumption.WorkshopServiceId) && !consumption.IsDeleted)
+                .ToListAsync(HttpContext.RequestAborted);
+            allocationRequests.AddRange(consumptions.Select(consumption =>
+                new Contracts.DTOs.Inventory.SalePostingItemRequest
+                {
+                    ProductId = consumption.ProductId,
+                    Quantity = consumption.Quantity,
+                    PackageMultiplier = 1m
+                }));
+        }
+
+        if (allocationRequests.Count > 0)
+        {
+            var allocation = await _allocationService.AllocateAndDeductSaleAsync(
+                job.BranchId,
+                allocationRequests,
+                "JobCard",
+                job.Id,
+                $"أمر شغل #{job.JobNumber} - تعديل",
+                $"تعديل فاتورة #{job.JobNumber}",
+                User.Identity?.Name ?? "Admin");
+            if (!allocation.Success)
+            {
+                await transaction.RollbackAsync(HttpContext.RequestAborted);
+                return Conflict(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = allocation.ErrorMessage ?? "تعذر صرف البنود الجديدة من المخزون."
+                });
+            }
+        }
+
+        var subTotal = job.Services.Where(service => !service.IsDeleted).Sum(service => service.Price) +
+                       job.Products.Where(product => !product.IsDeleted).Sum(product => product.TotalPrice);
+        job.SubTotal = subTotal;
+        job.TotalAmount = Math.Max(0, subTotal - job.Discount + job.Tax);
+        job.PaidAmount = Math.Max(
+            job.PaidAmount,
+            job.Payments.Where(payment => !payment.IsDeleted).Sum(payment => payment.Amount));
+        job.RemainingBalance = Math.Max(0, job.TotalAmount - job.PaidAmount);
+        if (job.TotalAmount < before.TotalAmount)
+        {
+            await transaction.RollbackAsync(HttpContext.RequestAborted);
+            return Conflict(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "التعديل سيخفض إجمالي الفاتورة؛ استخدم مسار المرتجعات وتعديل السعر المعتمد."
+            });
+        }
+        job.Status = job.RemainingBalance == 0 ? JobCardStatus.Paid : JobCardStatus.Done;
+        job.LastUpdate = revisionDate;
+        if (job.Booking != null)
+        {
+            job.Booking.Status = BookingStatus.Completed;
+            job.Booking.LastUpdate = revisionDate;
+        }
+
+        await _context.SaveChangesAsync(HttpContext.RequestAborted);
+
+        foreach (var addedProduct in newProductEntities.Where(product => !string.IsNullOrWhiteSpace(product.SerialNumbersCsv)))
+        {
+            var serials = addedProduct.SerialNumbersCsv!
+                .Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var serializedItems = await _context.ProductItems
+                .Where(item => item.BranchId == job.BranchId && serials.Contains(item.SerialNumber) && !item.IsDeleted)
+                .ToListAsync(HttpContext.RequestAborted);
+            foreach (var item in serializedItems)
+                item.JobCardProductId = addedProduct.Id;
+        }
+
+        _auditTrail.Record(
+            job.BranchId,
+            "JobCard.Revised",
+            dto.RevisionReason.Trim(),
+            before,
+            new
+            {
+                job.TotalAmount,
+                job.PaidAmount,
+                job.RemainingBalance,
+                Services = job.Services
+                    .Where(service => !service.IsDeleted)
+                    .Select(service => new { service.Id, service.ServiceName, service.Price, service.CommissionAmount })
+                    .ToList(),
+                Products = job.Products
+                    .Where(product => !product.IsDeleted)
+                    .Select(product => new { product.Id, product.ProductName, product.Quantity, product.UnitPrice, product.TotalPrice })
+                    .ToList(),
+                job.Status
+            },
+            "Approved by Manager/Admin",
+            User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+            User.Identity?.Name,
+            HttpContext.Connection.RemoteIpAddress?.ToString());
+
+        await _context.SaveChangesAsync(HttpContext.RequestAborted);
+        if (job.ClientId.HasValue)
+            await ClientsController.RecalculateClientBalanceInternalAsync(_context, job.ClientId.Value, job.BranchId);
+        await transaction.CommitAsync(HttpContext.RequestAborted);
+
+        return Ok(new SingleObjectResponseModel<JobCardDto>
+        {
+            IsDone = true,
+            ReturnMessage = $"تمت إضافة التعديل إلى الفاتورة نفسها. الإجمالي الجديد {job.TotalAmount:N2} ج.م، والمتبقي {job.RemainingBalance:N2} ج.م.",
+            SingleObject = MapToDto(job)
+        });
+    }
+
+    private async Task<bool> IsInvoiceInOpenPeriodAsync(JobCard job, CancellationToken cancellationToken)
+    {
+        var localToday = await _clock.GetLocalTodayAsync(job.BranchId, cancellationToken);
+        var period = await _context.Periods
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate =>
+                candidate.BranchId == job.BranchId &&
+                candidate.Status == AccountingPeriodStatus.Open &&
+                !candidate.IsDeleted,
+                cancellationToken);
+        if (period == null || localToday < period.StartDate.Date || localToday > period.EndDate.Date)
+            return false;
+
+        var invoiceDate = await _clock.ToLocalAsync(
+            job.BranchId,
+            job.ClosedDate ?? job.InsertDate ?? _clock.UtcNow,
+            cancellationToken);
+        return invoiceDate.Date >= period.StartDate.Date && invoiceDate.Date <= period.EndDate.Date;
+    }
+
     [HttpPost("status")]
+    [PostingGate(requiresDrawer: false)]
     public async Task<IActionResult> UpdateStatus([FromBody] JobCardStatusUpdateDto dto)
     {
         try
         {
             var job = await _context.JobCards
+                .Include(j => j.Booking)
                 .Include(j => j.Services.Where(s => !s.IsDeleted))
                 .Include(j => j.Products.Where(p => !p.IsDeleted))
                 .Include(j => j.Payments.Where(p => !p.IsDeleted))
@@ -551,8 +1090,69 @@ public class JobCardController : ControllerBase
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
 
             var previousStatus = job.Status;
+            var stockWasDeducted = job.IsStockDeducted;
+            var isReopeningPostedJob =
+                (previousStatus == JobCardStatus.Done || previousStatus == JobCardStatus.Paid) &&
+                dto.Status == JobCardStatus.Open;
+            var isAllowedTransition =
+                (previousStatus == JobCardStatus.Open && dto.Status == JobCardStatus.Done) ||
+                (previousStatus == JobCardStatus.Done &&
+                 dto.Status == JobCardStatus.Paid &&
+                 job.RemainingBalance <= 0) ||
+                isReopeningPostedJob;
+
+            if (isReopeningPostedJob &&
+                (!User.IsInRole("Admin") && !User.IsInRole("SuperAdmin") && !User.IsInRole("Manager")))
+            {
+                return Forbid();
+            }
+
+            if (isReopeningPostedJob &&
+                (string.IsNullOrWhiteSpace(dto.Reason) || !await IsInvoiceInOpenPeriodAsync(job, HttpContext.RequestAborted)))
+            {
+                return Conflict(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = string.IsNullOrWhiteSpace(dto.Reason)
+                        ? "سبب إعادة فتح الفاتورة مطلوب."
+                        : "لا يمكن إعادة فتح فاتورة من شهر مغلق. يجب أن يكون تاريخها ضمن الشهر المفتوح."
+                });
+            }
+
+            if (!Enum.IsDefined(typeof(JobCardStatus), dto.Status) ||
+                (previousStatus != dto.Status && !isAllowedTransition))
+            {
+                return Conflict(new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = "تغيير الحالة غير مسموح. استخدم إعادة الفتح المعتمدة للفواتير المكتملة، وسجّل السداد من شاشة الدفعات."
+                });
+            }
+
+            if (previousStatus == dto.Status)
+            {
+                return Ok(new SingleObjectResponseModel<JobCardDto>
+                {
+                    IsDone = true,
+                    ReturnMessage = "الحالة لم تتغير.",
+                    SingleObject = MapToDto(job)
+                });
+            }
+
             job.Status = dto.Status;
-            job.LastUpdate = DateTime.UtcNow;
+            job.LastUpdate = _clock.UtcNow;
+            if (isReopeningPostedJob && job.Booking != null)
+            {
+                job.Booking.Status = BookingStatus.InProgress;
+                job.Booking.LastUpdate = _clock.UtcNow;
+            }
+            else if (dto.Status == JobCardStatus.Done && job.Booking != null)
+            {
+                job.Booking.Status = BookingStatus.Completed;
+                job.Booking.LastUpdate = _clock.UtcNow;
+                if (job.RemainingBalance <= 0)
+                    job.Status = JobCardStatus.Paid;
+            }
 
             // Stock Deduction Trigger: When status moves to Done or Paid
             if (dto.Status == JobCardStatus.Done || dto.Status == JobCardStatus.Paid)
@@ -569,10 +1169,21 @@ public class JobCardController : ControllerBase
                         });
                     }
                     job.IsStockDeducted = true;
-                    job.ClosedDate = DateTime.UtcNow;
+                    job.ClosedDate = _clock.UtcNow;
                 }
                 await CreateServiceRemindersForJobCardAsync(job);
             }
+
+            _auditTrail.Record(
+                job.BranchId,
+                "JobCard.StatusChanged",
+                isReopeningPostedJob ? dto.Reason?.Trim() : null,
+                new { status = previousStatus.ToString(), stockDeducted = stockWasDeducted },
+                new { status = job.Status.ToString(), stockDeducted = job.IsStockDeducted },
+                null,
+                User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+                User.Identity?.Name,
+                HttpContext.Connection.RemoteIpAddress?.ToString());
 
             await _context.SaveChangesAsync();
 
@@ -606,7 +1217,7 @@ public class JobCardController : ControllerBase
             return Ok(new SingleObjectResponseModel<JobCardDto>
             {
                 IsDone = true,
-                ReturnMessage = $"تم تحديث حالة أمر الشغل إلى: {MapStatusText(dto.Status)}",
+                ReturnMessage = $"تم تحديث حالة أمر الشغل إلى: {MapStatusText(job.Status)}",
                 SingleObject = MapToDto(job)
             });
         }
@@ -630,6 +1241,7 @@ public class JobCardController : ControllerBase
     }
 
     [HttpPost("payment")]
+    [PostingGate]
     public async Task<IActionResult> AddPayment([FromBody] JobCardAddPaymentDto dto)
     {
         if (dto.Amount <= 0)
@@ -667,12 +1279,12 @@ public class JobCardController : ControllerBase
                     JobCardId = job.Id,
                     Amount = split.Amount,
                     PaymentMethod = split.Method,
-                    PaymentDate = DateTime.UtcNow,
+                    PaymentDate = _clock.UtcNow,
                     Reference = dto.Reference ?? split.Reference,
                     Notes = dto.Notes,
                     UserId = userId,
                     UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 };
                 job.Payments.Add(payment);
 
@@ -691,7 +1303,7 @@ public class JobCardController : ControllerBase
                 {
                     var balanceBefore = account.CurrentBalance;
                     account.CurrentBalance += split.Amount;
-                    account.LastUpdate = DateTime.UtcNow;
+                    account.LastUpdate = _clock.UtcNow;
 
                     var finTx = new FinancialTransaction
                     {
@@ -701,12 +1313,12 @@ public class JobCardController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
+                        TransactionDate = _clock.UtcNow,
                         Reference = $"تحصيل دفعة لأمر الشغل #{job.JobNumber}",
                         JobCardId = job.Id,
                         Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
                         UserName = userName,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     };
                     await _context.FinancialTransactions.AddAsync(finTx);
                 }
@@ -728,10 +1340,13 @@ public class JobCardController : ControllerBase
                         activeDrawer.TotalInstaPayIn += split.Amount;
                         activeDrawer.ExpectedInstaPay += split.Amount;
                     }
-                    activeDrawer.LastUpdate = DateTime.UtcNow;
+                    activeDrawer.LastUpdate = _clock.UtcNow;
                 }
             }
 
+            var paidBefore = job.PaidAmount;
+            var remainingBefore = job.RemainingBalance;
+            var statusBefore = job.Status;
             job.PaidAmount += totalPaidThisBatch;
             job.RemainingBalance = Math.Max(0, job.TotalAmount - job.PaidAmount);
             job.PaymentMethod = splitList.Count == 1 ? splitList[0].Method : PaymentMethod.Other;
@@ -752,7 +1367,7 @@ public class JobCardController : ControllerBase
                         });
                     }
                     job.IsStockDeducted = true;
-                    job.ClosedDate = DateTime.UtcNow;
+                    job.ClosedDate = _clock.UtcNow;
                 }
                 await CreateServiceRemindersForJobCardAsync(job);
             }
@@ -764,7 +1379,17 @@ public class JobCardController : ControllerBase
                 await ClientsController.RecalculateClientBalanceInternalAsync(_context, job.ClientId.Value, job.BranchId);
             }
 
-            job.LastUpdate = DateTime.UtcNow;
+            job.LastUpdate = _clock.UtcNow;
+            _auditTrail.Record(
+                job.BranchId,
+                "JobCard.PaymentCollected",
+                dto.Notes,
+                new { paidAmount = paidBefore, remainingBalance = remainingBefore, status = statusBefore.ToString() },
+                new { paidAmount = job.PaidAmount, remainingBalance = job.RemainingBalance, status = job.Status.ToString(), amount = totalPaidThisBatch },
+                null,
+                User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+                User.Identity?.Name,
+                HttpContext.Connection.RemoteIpAddress?.ToString());
             await _context.SaveChangesAsync();
 
             // Auto-send WhatsApp Invoice when paid in full
@@ -807,49 +1432,64 @@ public class JobCardController : ControllerBase
         }
     }
 
-    [HttpDelete("{id}")]
-    public async Task<IActionResult> Delete([FromRoute] int id)
+    private async Task<List<JobCardProduct>> BuildJobCardProductsAsync(int branchId, List<JobCardProductItemDto> dtoProducts, int jobCardId = 0)
     {
-        try
+        var result = new List<JobCardProduct>();
+        var productIds = dtoProducts
+            .Where(p => p.ProductId.HasValue && p.ProductId.Value > 0)
+            .Select(p => p.ProductId!.Value)
+            .Distinct()
+            .ToList();
+
+        var productsDb = productIds.Any()
+            ? await _context.Products.Where(p => productIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id)
+            : new Dictionary<int, Product>();
+
+        foreach (var p in dtoProducts.Where(x => x.Quantity > 0))
         {
-            var job = await _context.JobCards
-                .Include(j => j.Services)
-                .Include(j => j.Products)
-                .Include(j => j.Payments)
-                .FirstOrDefaultAsync(j => j.Id == id && !j.IsDeleted);
-
-            if (job == null)
-                return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
-
-            job.IsDeleted = true;
-            job.DeleteDate = DateTime.UtcNow;
-            job.Status = JobCardStatus.Cancelled;
-
-            await _context.SaveChangesAsync();
-
-            return Ok(new SingleObjectResponseModel
+            bool isInventoryItem = p.ProductId.HasValue && p.ProductId.Value > 0;
+            if (!isInventoryItem && string.IsNullOrWhiteSpace(p.ProductName))
             {
-                IsDone = true,
-                ReturnMessage = "تم حذف / إلغاء أمر الشغل بنجاح."
-            });
-        }
-        catch (DbUpdateException dbEx)
-        {
-            var innerMsg = dbEx.InnerException?.InnerException?.Message ?? dbEx.InnerException?.Message ?? dbEx.Message;
-            return BadRequest(new SingleObjectResponseModel
+                continue;
+            }
+
+            Product? prod = null;
+            if (isInventoryItem)
             {
-                IsDone = false,
-                ReturnMessage = $"تعذر إلغاء أمر الشغل: {innerMsg}"
-            });
-        }
-        catch (Exception ex)
-        {
-            return BadRequest(new SingleObjectResponseModel
+                productsDb.TryGetValue(p.ProductId!.Value, out prod);
+            }
+
+            var unitPrice = isInventoryItem
+                ? (p.UnitPrice > 0 ? p.UnitPrice : (prod?.UnitPrice ?? 0))
+                : Math.Max(0, p.UnitPrice);
+            var costPrice = prod?.PurchasePrice ?? 0;
+            var total = p.Quantity * unitPrice;
+
+            var entity = new JobCardProduct
             {
-                IsDone = false,
-                ReturnMessage = $"حدث خطأ أثناء إلغاء أمر الشغل: {ex.Message}"
-            });
+                BranchId = branchId,
+                ProductId = isInventoryItem ? p.ProductId : null,
+                ProductName = isInventoryItem ? (prod?.Name ?? p.ProductName?.Trim() ?? "صنف") : p.ProductName!.Trim(),
+                ProductSKU = isInventoryItem ? (prod?.SKU ?? "") : "MANUAL",
+                Unit = isInventoryItem ? (prod?.Unit ?? p.Unit ?? "قطعة") : (string.IsNullOrWhiteSpace(p.Unit) ? "قطعة" : p.Unit.Trim()),
+                Quantity = p.Quantity,
+                UnitPrice = unitPrice,
+                CostPrice = costPrice,
+                TotalPrice = total,
+                SerialNumbersCsv = isInventoryItem && p.SerialNumbers != null && p.SerialNumbers.Any()
+                    ? string.Join(",", p.SerialNumbers.Select(s => s.Trim()).Where(s => !string.IsNullOrEmpty(s)))
+                    : null,
+                Notes = p.Notes,
+                InsertDate = _clock.UtcNow
+            };
+            if (jobCardId > 0)
+            {
+                entity.JobCardId = jobCardId;
+            }
+            result.Add(entity);
         }
+
+        return result;
     }
 
     private async Task<Contracts.DTOs.Inventory.SalePostingResult> DeductStockForJobCardAsync(JobCard job)
@@ -858,7 +1498,7 @@ public class JobCardController : ControllerBase
         var itemsToDeduct = new List<Contracts.DTOs.Inventory.SalePostingItemRequest>();
 
         // 1. Deduct directly added spare parts (passing SerialNumbers if recorded)
-        foreach (var item in job.Products.Where(p => !p.IsDeleted))
+        foreach (var item in job.Products.Where(p => !p.IsDeleted && p.ProductId.HasValue && p.ProductId.Value > 0))
         {
             var serials = string.IsNullOrWhiteSpace(item.SerialNumbersCsv)
                 ? null
@@ -866,7 +1506,7 @@ public class JobCardController : ControllerBase
 
             itemsToDeduct.Add(new Contracts.DTOs.Inventory.SalePostingItemRequest
             {
-                ProductId = item.ProductId,
+                ProductId = item.ProductId.Value,
                 Quantity = item.Quantity,
                 PackageMultiplier = 1m,
                 SerialNumbers = serials
@@ -938,6 +1578,9 @@ public class JobCardController : ControllerBase
             WhatsAppCarReadyUrl = string.IsNullOrWhiteSpace(normPhone) ? null : _whatsAppService.BuildWhatsAppUrl(normPhone, $"عزيزنا العميل {j.CustomerName} ✨\nتم الانتهاء من صيانة وفحص سيارتكم ({j.CarPlate} - {j.CarModel}) بنجاح بأمر شغل #{j.JobNumber}، وسيارتكم جاهزة للاستلام الآن.\nإجمالي الحساب: {j.TotalAmount:0.00} ج.م\nالمتبقي: {j.RemainingBalance:0.00} ج.م\nنسعد بزيارتكم!"),
             WhatsAppInvoiceUrl = string.IsNullOrWhiteSpace(normPhone) ? null : _whatsAppService.BuildWhatsAppUrl(normPhone, $"عزيزنا العميل {j.CustomerName} 🧾\nفاتورة صيانة سيارتكم ({j.CarPlate} - {j.CarModel})\nرقم الفاتورة: #{j.JobNumber}\nالإجمالي: {j.TotalAmount:0.00} ج.م\nالمدفوع: {j.PaidAmount:0.00} ج.م\nالمتبقي: {j.RemainingBalance:0.00} ج.م\nشكراً لاختياركم مركزنا!"),
             IsStockDeducted = j.IsStockDeducted,
+            IsHistorical = j.IsHistorical,
+            Source = j.Source,
+            RawImportedText = j.RawImportedText,
             ClosedDate = j.ClosedDate,
             InsertDate = j.InsertDate,
             UserId = j.UserId,
@@ -1030,7 +1673,7 @@ public class JobCardController : ControllerBase
 
             if (!vehicleId.HasValue || !job.ClientId.HasValue) return;
 
-            var baseDate = job.ClosedDate ?? DateTime.UtcNow;
+            var baseDate = job.ClosedDate ?? _clock.UtcNow;
 
             foreach (var ws in servicesWithIntervals)
             {
@@ -1053,7 +1696,7 @@ public class JobCardController : ControllerBase
                     existingReminder.DueDate = dueDate;
                     existingReminder.DueMileage = dueMileage;
                     existingReminder.SourceJobCardId = job.Id;
-                    existingReminder.LastUpdate = DateTime.UtcNow;
+                    existingReminder.LastUpdate = _clock.UtcNow;
                 }
                 else
                 {
@@ -1066,7 +1709,7 @@ public class JobCardController : ControllerBase
                         DueDate = dueDate,
                         DueMileage = dueMileage,
                         Status = ReminderStatus.Pending,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = _clock.UtcNow
                     });
                 }
             }

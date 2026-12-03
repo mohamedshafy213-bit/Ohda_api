@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Service_API.BaseControllers;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -214,6 +215,7 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
     }
 
     [HttpPost("record-payment")]
+    [PostingGate]
     public async Task<IActionResult> RecordPayment([FromBody] SupplierPaymentCreateDto dto)
     {
         if (dto.SupplierId <= 0 || dto.Amount <= 0)

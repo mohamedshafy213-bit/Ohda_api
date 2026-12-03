@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -197,7 +198,7 @@ public class ReturnsController : ControllerBase
                 Service_API.Helpers.ArabicNormalizer.Normalize(j.CustomerName).Contains(normTerm) ||
                 (j.CustomerPhone != null && j.CustomerPhone.Contains(term)) ||
                 Service_API.Helpers.ArabicNormalizer.Normalize(j.CarPlate).Contains(normTerm) ||
-                (matchedBarcodeProductIds.Any() && j.Products.Any(jp => matchedBarcodeProductIds.Contains(jp.ProductId)))
+                (matchedBarcodeProductIds.Any() && j.Products.Any(jp => jp.ProductId.HasValue && matchedBarcodeProductIds.Contains(jp.ProductId.Value)))
             ).Take(15).ToList();
 
             var matchedPos = posList.Where(p =>
@@ -294,6 +295,7 @@ public class ReturnsController : ControllerBase
     }
 
     [HttpPost]
+    [PostingGate]
     public async Task<IActionResult> Create([FromBody] ProductReturnCreateDto dto)
     {
         if (dto.Items == null || !dto.Items.Any())
@@ -604,7 +606,7 @@ public class ReturnsController : ControllerBase
                                 ? jobCard.Products.FirstOrDefault(p => p.Id == item.JobCardProductId.Value && !p.IsDeleted)
                                 : jobCard.Products.FirstOrDefault(p => p.ProductId == item.ProductId && !p.IsDeleted);
                             if (jProd == null) throw new Exception("الصنف المحدد غير موجود في أمر الشغل.");
-                            productId = jProd.ProductId;
+                            productId = jProd.ProductId ?? item.ProductId ?? 0;
                             soldQty = jProd.Quantity;
                             alreadyRetQty = jProd.ReturnedQuantity;
                             soldUnitPrice = jProd.UnitPrice;

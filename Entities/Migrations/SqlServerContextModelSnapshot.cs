@@ -176,7 +176,7 @@ namespace Entities.Migrations
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)")
-                        .HasDefaultValue("Asia/Riyadh");
+                        .HasDefaultValue("Africa/Cairo");
 
                     b.Property<string>("UpdateUserCode")
                         .HasColumnType("nvarchar(max)");

@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Service_API.Helpers;
+using Service_API.Services;
 using System.Text.Json;
 
 namespace Service_API.Controllers;
@@ -147,6 +148,15 @@ public class UniversalImportController : ControllerBase
                 new[] { "اسم أو كود الصنف *", "الكمية *", "وحدة الشراء", "تكلفة الوحدة *", "سعر البيع", "موقع الرف", "تاريخ الصلاحية (YYYY-MM-DD)", "السيريالات (مفصولة بفاصلة)" },
                 new[] { "ProductCodeOrName", "Quantity", "Unit", "UnitCost", "SellingPrice", "Shelf", "ExpiryDate", "Serials" },
                 new[] { "زيت توتال 10W-40", "10", "زجاجة", "140", "180", "الرف الرئيسي", "2027-12-31", "" });
+        }
+        else if (type == "historical_invoices" || type == "car_history")
+        {
+            BuildSheet(wb, "أرشيف الفواتير وتاريخ السيارات",
+                new[] { "رقم اللوحة *", "نوع / موديل السيارة *", "اسم العميل *", "رقم الهاتف", "تاريخ الفاتورة (YYYY-MM-DD)", "رقم الفاتورة", "قراءة العداد (كم)", "المبلغ (ج.م) *", "البيان / تفاصيل الصيانة", "ملاحظات" },
+                new[] { "Plate", "Model", "ClientName", "Phone", "Date", "InvoiceNumber", "Odometer", "Amount", "Description", "Notes" },
+                new[] { "ص ج هـ 189", "تويوتا كورولا", "محمد الحلواني", "01012345678", "2020-03-02", "185", "145000", "850", "صيانة دورية وتغيير زيت وفلتر", "أرشيف يدوي" },
+                new[] { "ل ب ج 7828", "هيونداي النترا", "اسلام", "01234567890", "2020-03-02", "152", "98000", "1250", "تيل فرامل أمامي وطنابير", "أرشيف يدوي" },
+                new[] { "ري 8142", "كيا ريو", "سمرايز", "", "2020-03-02", "59", "62000", "450", "صيانة ميكانيكا وفحص", "" });
         }
         else
         {
@@ -828,6 +838,69 @@ public class UniversalImportController : ControllerBase
         }
     }
 
+    private async Task AttachHistoricalBookingAsync(JobCard job, int branchId)
+    {
+        if (job.BookingId > 0)
+            return;
+
+        var client = job.ClientId.HasValue
+            ? await _context.Clients.FirstOrDefaultAsync(c => c.Id == job.ClientId.Value && c.BranchId == branchId && !c.IsDeleted)
+            : null;
+
+        if (client == null)
+        {
+            client = new Client
+            {
+                BranchId = branchId,
+                Name = string.IsNullOrWhiteSpace(job.CustomerName) ? "عميل مستورد" : job.CustomerName[..Math.Min(job.CustomerName.Length, 150)],
+                Phone = string.IsNullOrWhiteSpace(job.CustomerPhone) ? "—" : job.CustomerPhone[..Math.Min(job.CustomerPhone.Length, 50)]
+            };
+            await _context.Clients.AddAsync(client);
+            job.Client = client;
+        }
+
+        var bay = await _context.Bays
+            .FirstOrDefaultAsync(b => b.BranchId == branchId && !b.IsDeleted);
+        if (bay == null)
+        {
+            bay = new Bay
+            {
+                BranchId = branchId,
+                Name = "مورد ترحيل تاريخي",
+                IsActive = false,
+                Notes = "سجل غير تشغيلي لربط أوامر الشغل التاريخية المستوردة"
+            };
+            await _context.Bays.AddAsync(bay);
+        }
+
+        var importedAt = job.InsertDate ?? DateTime.UtcNow;
+        var bookingNumber = $"MIG-{branchId}-{job.JobNumber}";
+        if (bookingNumber.Length > 100)
+            bookingNumber = bookingNumber[..100];
+
+        var booking = new Booking
+        {
+            BranchId = branchId,
+            BookingNumber = bookingNumber,
+            ClientId = client.Id > 0 ? client.Id : 0,
+            Client = client,
+            VehicleId = job.VehicleId,
+            BayId = bay.Id > 0 ? bay.Id : 0,
+            Bay = bay,
+            BookingDate = importedAt.Date,
+            StartTime = TimeSpan.Zero,
+            EndTime = TimeSpan.FromMinutes(1),
+            DurationMinutes = 1,
+            Status = BookingStatus.Cancelled,
+            Source = BookingSource.Other,
+            Notes = $"حجز ترحيل غير تشغيلي للفاتورة التاريخية {job.JobNumber}",
+            InsertDate = importedAt
+        };
+
+        await _context.Bookings.AddAsync(booking);
+        job.Booking = booking;
+    }
+
     private async Task<List<ImportRowPreview>> ParseAndValidateWorkbookAsync(XLWorkbook wb, string type, int branchId)
     {
         var results = new List<ImportRowPreview>();
@@ -1012,6 +1085,28 @@ public class UniversalImportController : ControllerBase
         public decimal Tax { get; set; }
         public decimal NetTotal { get; set; }
         public bool IsCompany { get; set; }
+        public string? RawText { get; set; }
+    }
+
+    public class HistoricalCommitRequestDto
+    {
+        public List<HistoricalStagingItem> Items { get; set; } = new();
+        public bool ImportCashSales { get; set; } = false;
+        public string DuplicateStrategy { get; set; } = "skip"; // "skip" or "overwrite"
+    }
+
+    public class HistoricalStagingResponseDto
+    {
+        public int TotalFiles { get; set; }
+        public int TotalParsed { get; set; }
+        public int ReadyCount { get; set; }
+        public int NeedsReviewCount { get; set; }
+        public int IgnoredCount { get; set; }
+        public int DuplicatesCount { get; set; }
+        public List<HistoricalStagingItem> Ready { get; set; } = new();
+        public List<HistoricalStagingItem> NeedsReview { get; set; } = new();
+        public List<HistoricalStagingItem> Ignored { get; set; } = new();
+        public List<HistoricalStagingItem> Duplicates { get; set; } = new();
     }
 
     public class ParsedInvoiceItem
@@ -1035,6 +1130,415 @@ public class UniversalImportController : ControllerBase
         public string Message { get; set; } = string.Empty;
     }
 
+    [HttpPost("invoices/stage")]
+    [RequestFormLimits(MultipartBodyLengthLimit = 524288000, ValueCountLimit = 10000)]
+    [RequestSizeLimit(524288000)]
+    public async Task<IActionResult> StageInvoices([FromForm] List<IFormFile> files, [FromForm] string? clientType = null)
+    {
+        if (files == null || files.Count == 0)
+            return BadRequest(new JsonResponseModel { StatusCode = 404, ReturnMessage = "يرجى تحديد ملف أو ملفات الفواتير السابقة (.xlsx أو .csv)" });
+
+        int branchId = GetBranchId();
+        var allStagingItems = new List<HistoricalStagingItem>();
+
+        bool forceCompany = string.Equals(clientType, "company", StringComparison.OrdinalIgnoreCase);
+        bool forceNormal = string.Equals(clientType, "normal", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(clientType, "individual", StringComparison.OrdinalIgnoreCase);
+
+        var existingJobs = await _context.JobCards
+            .Where(j => j.BranchId == branchId && !j.IsDeleted)
+            .Select(j => new { j.JobNumber, j.CarPlate, Date = j.ClosedDate ?? j.InsertDate })
+            .ToListAsync();
+
+        var existingPlates = await _context.Vehicles
+            .Where(v => v.BranchId == branchId && !v.IsDeleted)
+            .Select(v => new { v.Id, v.PlateNumber, v.NormalizedPlate, v.ClientId, ClientName = v.Client != null ? v.Client.Name : "" })
+            .ToListAsync();
+
+        var existingClients = await _context.Clients
+            .Where(c => c.BranchId == branchId && !c.IsDeleted)
+            .Select(c => new { c.Id, c.Name, c.Phone, c.Type })
+            .ToListAsync();
+
+        foreach (var file in files)
+        {
+            var items = ParseFileToStagingItems(file);
+            foreach (var item in items)
+            {
+                if (forceCompany)
+                {
+                    item.IsCompany = true;
+                    if (item.TaxAmount == 0 && item.Amount > 0)
+                    {
+                        item.TaxAmount = Math.Round(item.Amount * 0.14m, 2);
+                    }
+                }
+                else if (forceNormal)
+                {
+                    item.IsCompany = false;
+                }
+                else if (!item.IsCompany && !string.IsNullOrWhiteSpace(item.ClientName))
+                {
+                    if (item.ClientName.Contains("شرك") || item.ClientName.Contains("مؤسس") || item.ClientName.Contains("مصنع") ||
+                        item.ClientName.Contains("بنك") || item.ClientName.Contains("توريد") || item.ClientName.Contains("مقاول"))
+                    {
+                        item.IsCompany = true;
+                    }
+                }
+
+                var matchedCar = existingPlates.FirstOrDefault(p =>
+                    (!string.IsNullOrEmpty(item.NormalizedPlate) && p.NormalizedPlate == item.NormalizedPlate) ||
+                    (!string.IsNullOrEmpty(item.CarPlate) && p.PlateNumber == item.CarPlate));
+
+                if (matchedCar != null)
+                {
+                    item.ExistingVehicleId = matchedCar.Id;
+                    item.ExistingClientId = matchedCar.ClientId;
+                    item.SuggestedClientMatch = matchedCar.ClientName;
+                }
+                else if (!string.IsNullOrWhiteSpace(item.ClientName))
+                {
+                    var matchedClient = existingClients.FirstOrDefault(c =>
+                        c.Name.Equals(item.ClientName.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (matchedClient != null)
+                    {
+                        item.ExistingClientId = matchedClient.Id;
+                        item.SuggestedClientMatch = matchedClient.Name;
+                    }
+                }
+
+                bool isDup = existingJobs.Any(j =>
+                    j.JobNumber.Equals(item.InvoiceNumber, StringComparison.OrdinalIgnoreCase) ||
+                    (item.Date.HasValue && j.Date.HasValue && j.Date.Value.Date == item.Date.Value.Date &&
+                     !string.IsNullOrEmpty(item.CarPlate) && j.CarPlate == item.CarPlate &&
+                     item.CarPlate != "—"));
+
+                if (isDup)
+                {
+                    item.IsDuplicate = true;
+                    item.DuplicateReason = "توجد فاتورة سابقة بنفس التاريخ ورقم الفاتورة أو اللوحة";
+                }
+
+                allStagingItems.Add(item);
+            }
+        }
+
+        var ready = allStagingItems.Where(i => i.LineType != HistoricalLineType.Ignored && !i.IsDuplicate && i.Confidence == ParseConfidence.High).ToList();
+        var needsReview = allStagingItems.Where(i => i.LineType != HistoricalLineType.Ignored && !i.IsDuplicate && i.Confidence == ParseConfidence.NeedsReview).ToList();
+        var ignored = allStagingItems.Where(i => i.LineType == HistoricalLineType.Ignored).ToList();
+        var duplicates = allStagingItems.Where(i => i.IsDuplicate).ToList();
+
+        return Ok(new JsonResponseModel
+        {
+            IsDone = true,
+            StatusCode = 200,
+            ReturnMessage = $"تم تحليل {allStagingItems.Count} سجلاً من {files.Count} ملفاً بنجاح.",
+            JsonResult = new
+            {
+                totalFiles = files.Count,
+                totalParsed = allStagingItems.Count,
+                readyCount = ready.Count,
+                needsReviewCount = needsReview.Count,
+                ignoredCount = ignored.Count,
+                duplicatesCount = duplicates.Count,
+                ready,
+                needsReview,
+                ignored,
+                duplicates
+            }
+        });
+    }
+
+    [HttpPost("invoices/commit")]
+    public async Task<IActionResult> CommitHistoricalInvoices([FromBody] HistoricalCommitRequestDto request)
+    {
+        if (request == null || request.Items == null || request.Items.Count == 0)
+            return BadRequest(new JsonResponseModel { StatusCode = 400, ReturnMessage = "لا توجد عناصر محددة للاستيراد." });
+
+        if (request.Items.Any(item =>
+                item.LineType == HistoricalLineType.Invoice &&
+                !item.Date.HasValue))
+        {
+            return BadRequest(new JsonResponseModel
+            {
+                StatusCode = 400,
+                ReturnMessage = "تاريخ الفاتورة مطلوب. حدده في خانة التاريخ قبل الاستيراد حتى لا تُسجل الفاتورة بتاريخ اليوم."
+            });
+        }
+
+        if (!string.Equals(request.DuplicateStrategy, "skip", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new JsonResponseModel
+            {
+                StatusCode = 400,
+                ReturnMessage = "لا يمكن استبدال فاتورة مسجلة من خلال الاستيراد؛ استخدم مسار تعديل الفاتورة المعتمد حتى لا يضيع سجلها."
+            });
+        }
+
+        int branchId = GetBranchId();
+        var results = new List<InvoiceImportResultDto>();
+        int createdClients = 0;
+        int createdVehicles = 0;
+        int createdJobCards = 0;
+        int skippedDuplicates = 0;
+        int failedCount = 0;
+
+        foreach (var item in request.Items)
+        {
+            if (item.LineType == HistoricalLineType.Ignored) continue;
+            if (item.LineType == HistoricalLineType.CashSale && !request.ImportCashSales) continue;
+
+            string invNum = (item.InvoiceNumber ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(invNum))
+            {
+                invNum = $"INV-{DateTime.UtcNow:yyMMdd}-{Random.Shared.Next(1000, 9999)}";
+            }
+            if (invNum.Length > 50) invNum = invNum.Substring(0, 50);
+
+            var existingJob = await _context.JobCards
+                .IgnoreQueryFilters()
+                .FirstOrDefaultAsync(j => j.BranchId == branchId && !j.IsDeleted && j.JobNumber == invNum);
+
+            if (existingJob != null)
+            {
+                skippedDuplicates++;
+                results.Add(new InvoiceImportResultDto
+                {
+                    FileName = item.FileName,
+                    InvoiceNumber = invNum,
+                    ClientName = item.ClientName,
+                    CarPlate = item.CarPlate,
+                    TotalAmount = item.Amount,
+                    Status = "skipped",
+                    Message = "تم تخطي الفاتورة لأن رقمها مسجل مسبقاً"
+                });
+                continue;
+            }
+
+            using var itemTx = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var invoiceDate = item.Date ?? DateTime.UtcNow;
+
+                // 1. Client Handling
+                Client? client = null;
+                if (item.ExistingClientId.HasValue && item.ExistingClientId > 0)
+                {
+                    client = await _context.Clients.FirstOrDefaultAsync(c => c.Id == item.ExistingClientId && c.BranchId == branchId && !c.IsDeleted);
+                }
+                if (client == null && !string.IsNullOrWhiteSpace(item.ClientName) && item.ClientName != "عميل نقدي" && item.ClientName != "مبيعات نقدية")
+                {
+                    string rawClientName = item.ClientName.Trim();
+                    string safeClientName = rawClientName.Length > 140 ? rawClientName.Substring(0, 140).Trim() : rawClientName;
+                    string normName = safeClientName.ToLowerInvariant();
+
+                    client = await _context.Clients
+                        .FirstOrDefaultAsync(c => c.BranchId == branchId && !c.IsDeleted && c.Name.ToLower() == normName);
+
+                    if (client == null)
+                    {
+                        string safePhone = !string.IsNullOrWhiteSpace(item.ClientPhone) ? item.ClientPhone.Trim() : "01000000000";
+                        if (safePhone.Length > 50) safePhone = safePhone.Substring(0, 50);
+
+                        string? safeCarPlate = item.CarPlate?.Trim();
+                        if (safeCarPlate != null && safeCarPlate.Length > 50) safeCarPlate = safeCarPlate.Substring(0, 50);
+
+                        string? safeCarModel = item.CarModel?.Trim();
+                        if (safeCarModel != null && safeCarModel.Length > 100) safeCarModel = safeCarModel.Substring(0, 100);
+
+                        client = new Client
+                        {
+                            Name = safeClientName,
+                            Phone = safePhone,
+                            Type = item.IsCompany ? ClientType.Company : ClientType.Individual,
+                            CarPlate = safeCarPlate,
+                            CarModel = safeCarModel,
+                            BranchId = branchId,
+                            InsertDate = invoiceDate
+                        };
+                        await _context.Clients.AddAsync(client);
+                        await _context.SaveChangesAsync();
+                        createdClients++;
+                    }
+                    else if (item.IsCompany && client.Type != ClientType.Company)
+                    {
+                        client.Type = ClientType.Company;
+                        await _context.SaveChangesAsync();
+                    }
+                }
+
+                // 2. Vehicle Handling
+                Vehicle? vehicle = null;
+                if (item.ExistingVehicleId.HasValue && item.ExistingVehicleId > 0)
+                {
+                    vehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.Id == item.ExistingVehicleId && v.BranchId == branchId && !v.IsDeleted);
+                }
+                if (vehicle == null && !string.IsNullOrWhiteSpace(item.CarPlate) && item.CarPlate != "—")
+                {
+                    string cleanPlate = item.CarPlate.Trim();
+                    if (cleanPlate.Length > 50) cleanPlate = cleanPlate.Substring(0, 50);
+                    string normPlate = HistoricalCashbookParser.NormalizePlate(cleanPlate);
+                    if (normPlate.Length > 50) normPlate = normPlate.Substring(0, 50);
+
+                    vehicle = await _context.Vehicles
+                        .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted &&
+                            (v.PlateNumber == cleanPlate || (v.NormalizedPlate != null && v.NormalizedPlate == normPlate)));
+
+                    if (vehicle == null)
+                    {
+                        string safeModel = item.CarModel?.Trim() ?? "—";
+                        if (safeModel.Length > 100) safeModel = safeModel.Substring(0, 100);
+
+                        vehicle = new Vehicle
+                        {
+                            PlateNumber = cleanPlate,
+                            NormalizedPlate = normPlate,
+                            Model = safeModel,
+                            CurrentMileage = item.Odometer,
+                            ClientId = client?.Id,
+                            BranchId = branchId,
+                            InsertDate = invoiceDate
+                        };
+                        await _context.Vehicles.AddAsync(vehicle);
+                        await _context.SaveChangesAsync();
+                        createdVehicles++;
+                    }
+                    else
+                    {
+                        if (item.Odometer.HasValue && item.Odometer > (vehicle.CurrentMileage ?? 0))
+                        {
+                            vehicle.CurrentMileage = item.Odometer.Value;
+                            await _context.SaveChangesAsync();
+                        }
+                    }
+                }
+
+                // 3. JobCard Creation
+                var jobCard = existingJob ?? new JobCard();
+                jobCard.JobNumber = invNum;
+                jobCard.ClientId = client?.Id;
+                jobCard.VehicleId = vehicle?.Id;
+
+                string custName = item.ClientName?.Trim() ?? "عميل كريم";
+                jobCard.CustomerName = custName.Length > 140 ? custName.Substring(0, 140) : custName;
+
+                string custPhone = client?.Phone ?? item.ClientPhone?.Trim() ?? "—";
+                jobCard.CustomerPhone = custPhone.Length > 50 ? custPhone.Substring(0, 50) : custPhone;
+
+                string plateStr = item.CarPlate?.Trim() ?? "—";
+                jobCard.CarPlate = plateStr.Length > 50 ? plateStr.Substring(0, 50) : plateStr;
+
+                string modelStr = item.CarModel?.Trim() ?? "—";
+                jobCard.CarModel = modelStr.Length > 100 ? modelStr.Substring(0, 100) : modelStr;
+
+                jobCard.Odometer = item.Odometer;
+                jobCard.InsertDate = invoiceDate;
+                jobCard.ClosedDate = invoiceDate;
+                jobCard.Status = JobCardStatus.Paid;
+                if (item.TaxAmount > 0 && item.Amount > item.TaxAmount)
+                {
+                    jobCard.SubTotal = item.Amount - item.TaxAmount;
+                    jobCard.Tax = item.TaxAmount;
+                    jobCard.TotalAmount = item.Amount;
+                }
+                else
+                {
+                    jobCard.SubTotal = item.Amount;
+                    jobCard.Tax = item.TaxAmount;
+                    jobCard.TotalAmount = item.Amount + item.TaxAmount;
+                }
+                jobCard.PaidAmount = jobCard.TotalAmount;
+                jobCard.RemainingBalance = 0;
+                jobCard.Notes = string.IsNullOrWhiteSpace(item.Description)
+                    ? "أرشيف تاريخي مستورد"
+                    : $"{item.Description} (أرشيف تاريخي مستورد)";
+                jobCard.BranchId = branchId;
+                jobCard.IsStockDeducted = false;
+                jobCard.IsHistorical = true;
+                jobCard.Source = "Imported";
+                jobCard.RawImportedText = !string.IsNullOrWhiteSpace(item.RawLine) && item.RawLine.Length > 450
+                    ? item.RawLine.Substring(0, 450)
+                    : item.RawLine;
+                await AttachHistoricalBookingAsync(jobCard, branchId);
+
+                if (existingJob == null)
+                {
+                    await _context.JobCards.AddAsync(jobCard);
+                }
+                await _context.SaveChangesAsync();
+
+                if (existingJob == null)
+                {
+                    string safeServiceName = !string.IsNullOrWhiteSpace(item.Description)
+                        ? (item.Description.Length > 180 ? item.Description.Substring(0, 177) + "..." : item.Description)
+                        : "أعمال وصيانة مستوردة";
+
+                    string? safeServiceNotes = !string.IsNullOrWhiteSpace(item.RawLine)
+                        ? (item.RawLine.Length > 280 ? item.RawLine.Substring(0, 277) + "..." : item.RawLine)
+                        : null;
+
+                    var serviceLine = new JobCardService
+                    {
+                        JobCardId = jobCard.Id,
+                        ServiceName = safeServiceName,
+                        Category = "صيانة تاريخية",
+                        Price = item.Amount,
+                        BranchId = branchId,
+                        Notes = safeServiceNotes
+                    };
+                    await _context.JobCardServices.AddAsync(serviceLine);
+                    await _context.SaveChangesAsync();
+                }
+
+                await itemTx.CommitAsync();
+
+                createdJobCards++;
+                results.Add(new InvoiceImportResultDto
+                {
+                    FileName = item.FileName,
+                    InvoiceNumber = invNum,
+                    ClientName = item.ClientName,
+                    CarPlate = item.CarPlate,
+                    TotalAmount = item.Amount,
+                    Status = "success",
+                    Message = $"تم استيراد الفاتورة بنجاح كأرشيف تاريخي (المبلغ: {item.Amount:0.00} ج.م)"
+                });
+            }
+            catch (Exception ex)
+            {
+                await itemTx.RollbackAsync();
+                _context.ChangeTracker.Clear();
+                failedCount++;
+                string errMsg = ex.InnerException?.Message ?? ex.Message;
+                results.Add(new InvoiceImportResultDto
+                {
+                    FileName = item.FileName,
+                    InvoiceNumber = invNum,
+                    ClientName = item.ClientName,
+                    CarPlate = item.CarPlate,
+                    Status = "error",
+                    Message = $"خطأ أثناء الحفظ: {errMsg}"
+                });
+            }
+        }
+
+        return Ok(new JsonResponseModel
+        {
+            IsDone = true,
+            StatusCode = 200,
+            ReturnMessage = $"تم حفظ {createdJobCards} فاتورة تاريخية بنجاح، وتخطي {skippedDuplicates} مكررة، وإضافة {createdClients} عميل و {createdVehicles} سيارة.",
+            JsonResult = new
+            {
+                jobCardsCreated = createdJobCards,
+                duplicatesSkipped = skippedDuplicates,
+                clientsCreated = createdClients,
+                vehiclesCreated = createdVehicles,
+                failedCount,
+                details = results
+            }
+        });
+    }
+
     [HttpPost("invoices/batch-upload")]
     [RequestFormLimits(MultipartBodyLengthLimit = 524288000, ValueCountLimit = 10000)]
     [RequestSizeLimit(524288000)]
@@ -1042,6 +1546,15 @@ public class UniversalImportController : ControllerBase
     {
         if (files == null || files.Count == 0)
             return BadRequest(new JsonResponseModel { StatusCode = 404, ReturnMessage = "يرجى تحديد ملف أو ملفات الفواتير السابقة (.xlsx أو .csv)" });
+
+        if (!string.Equals(duplicateStrategy, "skip", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new JsonResponseModel
+            {
+                StatusCode = 400,
+                ReturnMessage = "لا يمكن استبدال فاتورة مسجلة من خلال الاستيراد؛ استخدم مسار تعديل الفاتورة المعتمد حتى لا يضيع سجلها."
+            });
+        }
 
         int branchId = GetBranchId();
         var results = new List<InvoiceImportResultDto>();
@@ -1078,18 +1591,16 @@ public class UniversalImportController : ControllerBase
                     continue;
                 }
 
-                // Fallback for invoice number if blank
                 if (string.IsNullOrWhiteSpace(doc.InvoiceNumber))
                 {
                     doc.InvoiceNumber = $"INV-{DateTime.UtcNow:yyMM}-{Random.Shared.Next(1000, 9999)}";
                 }
 
-                // Check duplicate JobCard
                 var existingJob = await _context.JobCards
                     .IgnoreQueryFilters()
                     .FirstOrDefaultAsync(j => j.BranchId == branchId && !j.IsDeleted && j.JobNumber == doc.InvoiceNumber);
 
-                if (existingJob != null && duplicateStrategy == "skip")
+                if (existingJob != null)
                 {
                     skippedInvoices++;
                     results.Add(new InvoiceImportResultDto
@@ -1109,9 +1620,8 @@ public class UniversalImportController : ControllerBase
 
                 try
                 {
-                    // 1. Client Handling
                     Client? client = null;
-                    if (!string.IsNullOrWhiteSpace(doc.ClientName))
+                    if (!string.IsNullOrWhiteSpace(doc.ClientName) && doc.ClientName != "عميل نقدي" && doc.ClientName != "مبيعات نقدية")
                     {
                         string normName = doc.ClientName.Trim().ToLowerInvariant();
                         client = await _context.Clients
@@ -1140,20 +1650,23 @@ public class UniversalImportController : ControllerBase
                         }
                     }
 
-                    // 2. Vehicle Handling
                     Vehicle? vehicle = null;
-                    if (!string.IsNullOrWhiteSpace(doc.CarPlate))
+                    if (!string.IsNullOrWhiteSpace(doc.CarPlate) && doc.CarPlate != "—")
                     {
                         string cleanPlate = doc.CarPlate.Trim();
+                        string normPlate = HistoricalCashbookParser.NormalizePlate(cleanPlate);
+
                         vehicle = await _context.Vehicles
-                            .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted && v.PlateNumber == cleanPlate);
+                            .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted &&
+                                (v.PlateNumber == cleanPlate || (v.NormalizedPlate != null && v.NormalizedPlate == normPlate)));
 
                         if (vehicle == null)
                         {
                             vehicle = new Vehicle
                             {
                                 PlateNumber = cleanPlate,
-                                Model = doc.CarModel?.Trim(),
+                                NormalizedPlate = normPlate,
+                                Model = doc.CarModel?.Trim() ?? "—",
                                 Color = doc.CarColor?.Trim(),
                                 CurrentMileage = (int)(doc.Odometer ?? 0),
                                 ClientId = client?.Id,
@@ -1164,9 +1677,16 @@ public class UniversalImportController : ControllerBase
                             await _context.SaveChangesAsync();
                             createdVehicles++;
                         }
+                        else
+                        {
+                            if (doc.Odometer.HasValue && doc.Odometer > (vehicle.CurrentMileage ?? 0))
+                            {
+                                vehicle.CurrentMileage = (int)doc.Odometer.Value;
+                                await _context.SaveChangesAsync();
+                            }
+                        }
                     }
 
-                    // 3. JobCard Creation
                     var jobCard = existingJob ?? new JobCard();
                     jobCard.JobNumber = doc.InvoiceNumber.Trim();
                     jobCard.ClientId = client?.Id;
@@ -1176,10 +1696,10 @@ public class UniversalImportController : ControllerBase
                     jobCard.CarPlate = doc.CarPlate?.Trim() ?? "—";
                     jobCard.CarModel = doc.CarModel?.Trim() ?? "—";
                     jobCard.Odometer = (int)(doc.Odometer ?? 0);
-                    jobCard.InsertDate = doc.EntryDate ?? DateTime.UtcNow;
+                    jobCard.InsertDate = doc.EntryDate ?? doc.IssueDate ?? DateTime.UtcNow;
                     jobCard.ClosedDate = doc.IssueDate ?? doc.EntryDate ?? DateTime.UtcNow;
                     jobCard.Status = JobCardStatus.Paid;
-                    jobCard.SubTotal = doc.SubTotal;
+                    jobCard.SubTotal = doc.SubTotal > 0 ? doc.SubTotal : doc.NetTotal;
                     jobCard.Tax = doc.Tax;
                     jobCard.TotalAmount = doc.NetTotal;
                     jobCard.PaidAmount = doc.NetTotal;
@@ -1187,6 +1707,10 @@ public class UniversalImportController : ControllerBase
                     jobCard.Notes = string.IsNullOrWhiteSpace(doc.Notes) ? "تم الاستيراد من فواتير سابقة" : $"{doc.Notes} (استيراد سابق)";
                     jobCard.BranchId = branchId;
                     jobCard.IsStockDeducted = false;
+                    jobCard.IsHistorical = true;
+                    jobCard.Source = "Imported";
+                    jobCard.RawImportedText = doc.RawText;
+                    await AttachHistoricalBookingAsync(jobCard, branchId);
 
                     if (existingJob == null)
                     {
@@ -1194,7 +1718,6 @@ public class UniversalImportController : ControllerBase
                     }
                     await _context.SaveChangesAsync();
 
-                    // If updating existing, remove old items
                     if (existingJob != null)
                     {
                         var oldSvcs = await _context.JobCardServices.Where(s => s.JobCardId == jobCard.Id).ToListAsync();
@@ -1204,7 +1727,6 @@ public class UniversalImportController : ControllerBase
                         await _context.SaveChangesAsync();
                     }
 
-                    // 4. Services (Labor & Outwork)
                     var servicesToAdd = new List<JobCardService>();
                     foreach (var s in doc.LaborServices)
                     {
@@ -1229,18 +1751,14 @@ public class UniversalImportController : ControllerBase
                             BranchId = branchId
                         });
                     }
-                    if (servicesToAdd.Any())
-                    {
-                        await _context.JobCardServices.AddRangeAsync(servicesToAdd);
-                    }
 
-                    // 5. Products (Spare Parts & Oils)
                     var productsToAdd = new List<JobCardProduct>();
                     foreach (var p in doc.SpareParts)
                     {
                         productsToAdd.Add(new JobCardProduct
                         {
                             JobCardId = jobCard.Id,
+                            ProductId = null, // Important: Nullable ProductId for imported items
                             ProductName = p.Name,
                             Unit = "قطعة",
                             Quantity = p.Quantity > 0 ? p.Quantity : 1,
@@ -1254,6 +1772,7 @@ public class UniversalImportController : ControllerBase
                         productsToAdd.Add(new JobCardProduct
                         {
                             JobCardId = jobCard.Id,
+                            ProductId = null, // Important: Nullable ProductId for imported items
                             ProductName = o.Name,
                             Unit = "لتر",
                             Quantity = o.Quantity > 0 ? o.Quantity : 1,
@@ -1262,12 +1781,24 @@ public class UniversalImportController : ControllerBase
                             BranchId = branchId
                         });
                     }
-                    if (productsToAdd.Any())
+
+                    if (!servicesToAdd.Any() && !productsToAdd.Any())
                     {
-                        await _context.JobCardProducts.AddRangeAsync(productsToAdd);
+                        servicesToAdd.Add(new JobCardService
+                        {
+                            JobCardId = jobCard.Id,
+                            ServiceName = !string.IsNullOrWhiteSpace(doc.Notes) ? doc.Notes : "أعمال وصيانة مستوردة",
+                            Category = "صيانة تاريخية",
+                            Price = doc.NetTotal,
+                            BranchId = branchId,
+                            Notes = doc.RawText
+                        });
                     }
 
+                    if (servicesToAdd.Any()) await _context.JobCardServices.AddRangeAsync(servicesToAdd);
+                    if (productsToAdd.Any()) await _context.JobCardProducts.AddRangeAsync(productsToAdd);
                     await _context.SaveChangesAsync();
+
                     importedInvoices++;
 
                     results.Add(new InvoiceImportResultDto
@@ -1280,11 +1811,12 @@ public class UniversalImportController : ControllerBase
                         TaxAmount = doc.Tax,
                         IsCompany = doc.IsCompany,
                         Status = "success",
-                        Message = $"تم استيراد الفاتورة بنجاح (المجموع: {doc.SubTotal:0.00} | ضريبة: {doc.Tax:0.00} | الصافي: {doc.NetTotal:0.00})"
+                        Message = $"تم استيراد الفاتورة بنجاح كأرشيف تاريخي (الصافي: {doc.NetTotal:0.00} ج.م)"
                     });
                 }
                 catch (Exception ex)
                 {
+                    string errMsg = ex.InnerException?.Message ?? ex.Message;
                     results.Add(new InvoiceImportResultDto
                     {
                         FileName = file.FileName,
@@ -1292,7 +1824,7 @@ public class UniversalImportController : ControllerBase
                         ClientName = doc.ClientName,
                         CarPlate = doc.CarPlate,
                         Status = "error",
-                        Message = $"خطأ أثناء الحفظ: {ex.Message}"
+                        Message = $"خطأ أثناء الحفظ: {errMsg}"
                     });
                 }
             }
@@ -1313,6 +1845,206 @@ public class UniversalImportController : ControllerBase
                 details = results
             }
         });
+    }
+
+    private List<HistoricalStagingItem> ParseFileToStagingItems(IFormFile file)
+    {
+        var stagingList = new List<HistoricalStagingItem>();
+        using var ms = new MemoryStream();
+        file.CopyTo(ms);
+        byte[] bytes = ms.ToArray();
+        if (bytes.Length == 0) return stagingList;
+
+        var allSheetsRows = new List<List<List<string>>>();
+
+        bool isZipXlsx = bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04;
+        bool isOleXls = bytes.Length >= 8 && bytes[0] == 0xD0 && bytes[1] == 0xCF && bytes[2] == 0x11 && bytes[3] == 0xE0;
+        string fileNameLower = file.FileName.ToLowerInvariant();
+        bool nameHasXlsx = fileNameLower.EndsWith(".xlsx") || fileNameLower.Contains(".xlsx") || fileNameLower.StartsWith("xlsx.");
+        bool nameHasXls = fileNameLower.EndsWith(".xls") || fileNameLower.Contains(".xls") || fileNameLower.StartsWith("xls.");
+
+        if (isZipXlsx || nameHasXlsx)
+        {
+            try
+            {
+                using var stream = new MemoryStream(bytes);
+                using var wb = new XLWorkbook(stream);
+                foreach (var ws in wb.Worksheets)
+                {
+                    var sheetRows = new List<List<string>>();
+                    var lastRow = ws.LastRowUsed()?.RowNumber() ?? 0;
+                    var lastCol = ws.LastColumnUsed()?.ColumnNumber() ?? 0;
+                    if (lastRow == 0) continue;
+
+                    for (int r = 1; r <= lastRow; r++)
+                    {
+                        var rowCells = new List<string>();
+                        for (int c = 1; c <= Math.Min(lastCol, 30); c++)
+                        {
+                            rowCells.Add(CleanCell(ws.Cell(r, c)));
+                        }
+                        sheetRows.Add(rowCells);
+                    }
+                    if (sheetRows.Any()) allSheetsRows.Add(sheetRows);
+                }
+            }
+            catch { }
+        }
+
+        if (allSheetsRows.Count == 0 && (isOleXls || nameHasXls))
+        {
+            try
+            {
+                var rows = ReadBiff8ExcelRows(bytes);
+                if (rows.Any()) allSheetsRows.Add(rows);
+            }
+            catch { }
+        }
+
+        if (allSheetsRows.Count == 0)
+        {
+            try
+            {
+                string text = System.Text.Encoding.UTF8.GetString(bytes);
+                if (!text.Contains("فاتور") && !text.Contains("العميل") && !text.Contains("السيار") && !text.Contains("قطع الغيار"))
+                {
+                    System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+                    text = System.Text.Encoding.GetEncoding(1256).GetString(bytes);
+                }
+
+                var lines = text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                var csvRows = new List<List<string>>();
+                foreach (var line in lines)
+                {
+                    char sep = line.Contains('\t') ? '\t' : (line.Contains(';') ? ';' : ',');
+                    csvRows.Add(line.Split(sep).Select(s => s.Trim().Trim('"')).ToList());
+                }
+                if (csvRows.Any()) allSheetsRows.Add(csvRows);
+            }
+            catch { }
+        }
+
+        if (allSheetsRows.Count == 0) return stagingList;
+
+        foreach (var rows in allSheetsRows)
+        {
+            // 1. Check if this sheet is a Price Quotation (بيان أسعار)
+            var quotationDoc = HistoricalCashbookParser.ParseQuotationDocument(rows, file.FileName);
+            if (quotationDoc != null)
+            {
+                stagingList.Add(quotationDoc);
+                continue;
+            }
+
+            // 2. Otherwise it's a Daily Cashbook format (Sheet1)
+            // Cell A1-ish holds the date text like "الاثنين 2/3/2020"
+            DateTime? sheetDate = null;
+            for (int r = 0; r < Math.Min(5, rows.Count); r++)
+            {
+                for (int c = 0; c < Math.Min(5, rows[r].Count); c++)
+                {
+                    var cellText = rows[r][c];
+                    var extracted = HistoricalCashbookParser.ExtractDateFromTextOrFileName(cellText, file.FileName);
+                    if (extracted.HasValue)
+                    {
+                        sheetDate = extracted.Value;
+                        break;
+                    }
+                }
+                if (sheetDate.HasValue) break;
+            }
+
+            if (!sheetDate.HasValue)
+            {
+                sheetDate = HistoricalCashbookParser.ExtractDateFromTextOrFileName(null, file.FileName) ?? DateTime.UtcNow;
+            }
+
+            // Detect column headers if present
+            int descCol = -1;
+            int debitCol = -1;
+            int creditCol = -1;
+            int balanceCol = -1;
+            int startRow = 0;
+
+            for (int r = 0; r < Math.Min(10, rows.Count); r++)
+            {
+                var row = rows[r];
+                for (int c = 0; c < row.Count; c++)
+                {
+                    string colHeader = row[c].Trim();
+                    if (colHeader.Contains("البيان") || colHeader.Contains("الوصف") || colHeader.Contains("شرح")) descCol = c;
+                    else if (colHeader.Contains("مدين") || colHeader.Contains("منه") || colHeader.Contains("قبض") || colHeader.Contains("وارد")) debitCol = c;
+                    else if (colHeader.Contains("دائن") || colHeader.Contains("له") || colHeader.Contains("صرف") || colHeader.Contains("منصرف")) creditCol = c;
+                    else if (colHeader.Contains("رصيد")) balanceCol = c;
+                }
+                if (descCol >= 0 && (debitCol >= 0 || creditCol >= 0))
+                {
+                    startRow = r + 1;
+                    break;
+                }
+            }
+
+            if (descCol == -1) descCol = 0;
+            if (debitCol == -1) debitCol = 1;
+            if (creditCol == -1) creditCol = 2;
+
+            for (int r = startRow; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                if (row.Count == 0) continue;
+
+                string rawLine = descCol < row.Count ? row[descCol]?.Trim() ?? "" : "";
+
+                // If col 0 was empty or not text, check if any cell in the row starts with or contains "فاتور" or "مبيعات"
+                if (!rawLine.Contains("فاتور") && !rawLine.Contains("مبيعات") && !rawLine.Contains("سلف") && !rawLine.Contains("عهد"))
+                {
+                    for (int c = 0; c < row.Count; c++)
+                    {
+                        if (row[c].Contains("فاتور") || row[c].Contains("مبيعات"))
+                        {
+                            rawLine = row[c].Trim();
+                            break;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(rawLine) || rawLine == "البيان" || rawLine == "الاجمالي" || rawLine == "الإجمالي")
+                    continue;
+
+                decimal debit = 0;
+                decimal credit = 0;
+
+                if (debitCol < row.Count)
+                {
+                    string clean = CleanNum(row[debitCol]);
+                    decimal.TryParse(clean, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out debit);
+                }
+                if (creditCol < row.Count)
+                {
+                    string clean = CleanNum(row[creditCol]);
+                    decimal.TryParse(clean, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out credit);
+                }
+
+                if (debit == 0)
+                {
+                    for (int c = 0; c < row.Count; c++)
+                    {
+                        if (c == descCol || c == balanceCol) continue;
+                        string clean = CleanNum(row[c]);
+                        if (decimal.TryParse(clean, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out decimal val) && val > 0)
+                        {
+                            debit = val;
+                            break;
+                        }
+                    }
+                }
+
+                var item = HistoricalCashbookParser.ParseDailyCashbookRow(rawLine, debit, credit, sheetDate, file.FileName, r + 1);
+                stagingList.Add(item);
+            }
+        }
+
+        return stagingList;
     }
 
     private List<ParsedInvoiceDocument> ParseInvoiceFile(IFormFile file)

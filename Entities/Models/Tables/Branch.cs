@@ -13,7 +13,8 @@ public class Branch : BaseTable
     public string? LogoUrl { get; set; }
     public string DefaultLanguage { get; set; } = "ar";
     public string Currency { get; set; } = "SAR";
-    public string TimeZone { get; set; } = "Asia/Riyadh";
+    public string TimeZone { get; set; } = "Africa/Cairo";
+    public bool AllowOvernightShifts { get; set; }
     public string IndustryTemplate { get; set; } = "General";
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
     public DateTime? SuspendedDate { get; set; }

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -86,6 +87,7 @@ public class ExpenseController : ControllerBase
     }
 
     [HttpPost]
+    [PostingGate]
     public async Task<IActionResult> Create([FromBody] ExpenseCreateDto dto)
     {
         if (dto.Amount <= 0)
@@ -634,6 +636,7 @@ public class ExpenseController : ControllerBase
     }
 
     [HttpPut("{id}")]
+    [PostingGate]
     public async Task<IActionResult> Update([FromRoute] int id, [FromBody] ExpenseUpdateDto dto)
     {
         var expense = await _context.Expenses.FirstOrDefaultAsync(e => e.Id == id && !e.IsDeleted);
@@ -663,6 +666,7 @@ public class ExpenseController : ControllerBase
     }
 
     [HttpDelete("{id}")]
+    [PostingGate]
     public async Task<IActionResult> Delete([FromRoute] int id)
     {
         var expense = await _context.Expenses.FirstOrDefaultAsync(e => e.Id == id && !e.IsDeleted);

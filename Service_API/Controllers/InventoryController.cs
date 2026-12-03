@@ -33,42 +33,6 @@ public class InventoryController : BaseController<Inventory, InventoryDto, Inven
         _context = context;
     }
 
-    [HttpDelete("product/{productId}")]
-    public async Task<IActionResult> DeleteInventoryByProduct([FromRoute] int productId)
-    {
-        var inventories = await _context.Inventories
-            .Where(i => i.ProductId == productId && !i.IsDeleted)
-            .ToListAsync();
-
-        if (!inventories.Any())
-            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يوجد رصيد مخزني مسجل لهذا الصنف." });
-
-        foreach (var inv in inventories)
-        {
-            inv.Quantity = 0;
-            inv.IsDeleted = true;
-            inv.DeleteDate = DateTime.UtcNow;
-        }
-
-        await _context.SaveChangesAsync();
-
-        return Ok(new SingleObjectResponseModel
-        {
-            IsDone = true,
-            ReturnMessage = "تم تصفية وحذف رصيد المخزون لهذا الصنف بنجاح."
-        });
-    }
-
-    [HttpPost("adjust-quantity")]
-    public async Task<IActionResult> AdjustQuantity([FromBody] AdjustStockDto dto)
-    {
-        return BadRequest(new SingleObjectResponseModel
-        {
-            IsDone = false,
-            ReturnMessage = "تم إيقاف التسوية اليدوية المباشرة للمخزون. تغيير الأرصدة مسموح فقط عبر المستندات المحاسبية المعتمدة (فواتير المشتريات، أوامر الشغل، نقطة البيع، ومرتجعات الموردين والعملاء)."
-        });
-    }
-
     [HttpPost("scan")]
     [Authorize]
     public async Task<IActionResult> ScanBarcode([FromBody] ScanRequestDto scanRequest)
@@ -471,4 +435,3 @@ public class InventoryController : BaseController<Inventory, InventoryDto, Inven
         return sb.ToString();
     }
 }
-

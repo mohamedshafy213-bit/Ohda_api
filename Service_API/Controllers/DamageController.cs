@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -300,6 +301,7 @@ public class DamageController : ControllerBase
     }
 
     [HttpPost("{id}/approve")]
+    [PostingGate(requiresDrawer: false)]
     [Authorize(Roles = "SuperAdmin,Admin,Manager")]
     public async Task<IActionResult> ApproveAndPost([FromRoute] int id)
     {

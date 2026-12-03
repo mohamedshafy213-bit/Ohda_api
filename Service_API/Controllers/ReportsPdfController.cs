@@ -1,3 +1,4 @@
+using Contracts.Interfaces.Services;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
 using Entities.Models.Tables;
@@ -15,11 +16,13 @@ public class ReportsPdfController : ControllerBase
 {
     private readonly RepositoryContext _context;
     private readonly PdfRenderService _pdf;
+    private readonly IBranchClock _clock;
 
-    public ReportsPdfController(RepositoryContext context, PdfRenderService pdf)
+    public ReportsPdfController(RepositoryContext context, PdfRenderService pdf, IBranchClock? clock = null)
     {
         _context = context;
         _pdf = pdf;
+        _clock = clock ?? new BranchClock(context);
     }
 
     private int GetBranchId()
@@ -67,7 +70,7 @@ public class ReportsPdfController : ControllerBase
             new("رقم اللوحة", !string.IsNullOrWhiteSpace(jc.CarPlate) ? jc.CarPlate : (jc.Vehicle?.PlateNumber ?? "—")),
             new("نوع وموديل السيارة", !string.IsNullOrWhiteSpace(jc.CarModel) ? jc.CarModel : (jc.Vehicle?.Model ?? jc.Vehicle?.Brand ?? "—")),
             new("اللون", jc.Vehicle?.Color ?? "—"),
-            new("تاريخ الدخول", (jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy-MM-dd HH:mm")),
+            new("تاريخ الدخول", (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm")),
             new("تاريخ وساعة الخروج", jc.ClosedDate.HasValue ? jc.ClosedDate.Value.ToString("yyyy-MM-dd HH:mm") : "قيد العمل"),
             new("قراءة العداد (كم)", (jc.Odometer ?? jc.Vehicle?.CurrentMileage ?? 0).ToString("N0"))
         };
@@ -121,7 +124,7 @@ public class ReportsPdfController : ControllerBase
         {
             DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
             DocNumber = jc.JobNumber,
-            DocDate = (jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy-MM-dd HH:mm"),
+            DocDate = (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize,
             QrToken = jc.DocumentToken,
             ShowCarBlock = branch.ShowCarDetails,
@@ -172,7 +175,7 @@ public class ReportsPdfController : ControllerBase
             new("رقم اللوحة", !string.IsNullOrWhiteSpace(jc.CarPlate) ? jc.CarPlate : (jc.Vehicle?.PlateNumber ?? "—")),
             new("نوع وموديل السيارة", !string.IsNullOrWhiteSpace(jc.CarModel) ? jc.CarModel : (jc.Vehicle?.Model ?? jc.Vehicle?.Brand ?? "—")),
             new("اللون", jc.Vehicle?.Color ?? "—"),
-            new("تاريخ الدخول", (jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy-MM-dd HH:mm")),
+            new("تاريخ الدخول", (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm")),
             new("تاريخ وساعة الخروج", jc.ClosedDate.HasValue ? jc.ClosedDate.Value.ToString("yyyy-MM-dd HH:mm") : "قيد العمل"),
             new("قراءة العداد (كم)", (jc.Odometer ?? jc.Vehicle?.CurrentMileage ?? 0).ToString("N0"))
         };
@@ -225,7 +228,7 @@ public class ReportsPdfController : ControllerBase
         {
             DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
             DocNumber = jc.JobNumber,
-            DocDate = (jc.ClosedDate ?? jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy-MM-dd HH:mm"),
+            DocDate = (jc.ClosedDate ?? jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize ?? branch.DefaultPaperSize ?? "A4",
             QrToken = jc.DocumentToken,
             ShowCarBlock = branch.ShowCarDetails,
@@ -430,7 +433,7 @@ public class ReportsPdfController : ControllerBase
         {
             DocTitle = "عرض سعر / مقايسة صيانة",
             DocNumber = est.EstimateNumber,
-            DocDate = est.InsertDate?.ToString("yyyy-MM-dd") ?? DateTime.UtcNow.ToString("yyyy-MM-dd"),
+            DocDate = est.InsertDate?.ToString("yyyy-MM-dd") ?? _clock.UtcNow.ToString("yyyy-MM-dd"),
             MetaPairs = new()
             {
                 new("العميل", est.Client?.Name ?? "—"),
@@ -506,7 +509,7 @@ public class ReportsPdfController : ControllerBase
         {
             DocTitle = "بيان مفردات راتب موظف (Payslip)",
             DocNumber = $"PAY-{item.Id}",
-            DocDate = item.PaymentDate?.ToString("yyyy-MM-dd") ?? DateTime.UtcNow.ToString("yyyy-MM-dd"),
+            DocDate = item.PaymentDate?.ToString("yyyy-MM-dd") ?? _clock.UtcNow.ToString("yyyy-MM-dd"),
             MetaPairs = new()
             {
                 new("اسم الموظف", item.Employee?.Name ?? "—"),
@@ -631,9 +634,9 @@ public class ReportsPdfController : ControllerBase
             .Distinct()
             .CountAsync();
 
-        var cairoToday = DateTime.UtcNow.AddHours(2).Date;
+        var branchToday = await _clock.GetLocalTodayAsync(branchId);
         var stockVal = await _context.ProductBatches
-            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoToday))
+            .Where(b => b.BranchId == branchId && !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > branchToday))
             .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
         if (stockVal == 0)
         {
@@ -690,6 +693,7 @@ public class ReportsPdfController : ControllerBase
             else workingDaysCount++;
         }
 
+        var localPrintDate = (await _clock.GetLocalNowAsync(branchId)).ToString("yyyy/MM/dd HH:mm");
         var html = BuildMultiPageMonthClosingHtml(
             branch, year, month, curr,
             jobs, posInvoices, clientPayments, purchases, expenses, returns, damages,
@@ -698,7 +702,7 @@ public class ReportsPdfController : ControllerBase
             totalJobCardsIncome, totalPosSales, totalInvoiced,
             jobsCollected, posCollected, clientDebtCollected, supplierRefunds, totalInflows,
             totalUnpaid, totalPurchases, operatingExpenses, effectiveSalaries, paidSalaries, dueSalaries,
-            clientRefunds, damageLosses, totalOutflows, netCashFlow, partsCost, netProfit, stockVal);
+            clientRefunds, damageLosses, totalOutflows, netCashFlow, partsCost, netProfit, stockVal, localPrintDate);
 
         var bytes = await _pdf.RenderHtmlAsync(html);
         return PdfFile(bytes, $"Month_Closing_Report_{year}_{month:D2}.pdf");
@@ -728,7 +732,8 @@ public class ReportsPdfController : ControllerBase
         var services = await query.OrderByDescending(s => s.JobCard!.InsertDate).ToListAsync();
         var grouped = services.GroupBy(s => s.JobCardId).ToList();
 
-        var html = BuildEmployeeCardReportHtml(branch, emp, grouped, month, year, curr);
+        var localPrintDate = (await _clock.GetLocalNowAsync(branchId)).ToString("yyyy/MM/dd HH:mm");
+        var html = BuildEmployeeCardReportHtml(branch, emp, grouped, month, year, curr, localPrintDate);
         var bytes = await _pdf.RenderHtmlAsync(html);
         return PdfFile(bytes, $"Employee_{emp.Name}_{year}_{month}.pdf");
     }
@@ -743,11 +748,12 @@ public class ReportsPdfController : ControllerBase
         decimal jobCardsTotal, decimal posTotal, decimal totalInvoiced,
         decimal jobsCollected, decimal posCollected, decimal clientDebtCollected, decimal supplierRefunds, decimal totalInflows,
         decimal totalUnpaid, decimal totalPurchases, decimal operatingExpenses, decimal effectiveSalaries, decimal paidSalaries, decimal dueSalaries,
-        decimal clientRefunds, decimal damageLosses, decimal totalOutflows, decimal netCashFlow, decimal partsCost, decimal netProfit, decimal stockVal)
+        decimal clientRefunds, decimal damageLosses, decimal totalOutflows, decimal netCashFlow, decimal partsCost, decimal netProfit, decimal stockVal,
+        string localPrintDate)
     {
         string color = string.IsNullOrWhiteSpace(branch.PrimaryColor) ? "#6366F1" : branch.PrimaryColor;
         string branchName = System.Net.WebUtility.HtmlEncode(branch.Name);
-        string printDate = DateTime.UtcNow.AddHours(2).ToString("yyyy/MM/dd HH:mm");
+        string printDate = localPrintDate;
 
         var sb = new System.Text.StringBuilder();
         sb.Append($@"<!DOCTYPE html>
@@ -1553,11 +1559,11 @@ public class ReportsPdfController : ControllerBase
 
     private string BuildEmployeeCardReportHtml(
         Branch branch, Employee emp, List<IGrouping<int, JobCardService>> groupedServices,
-        int? month, int? year, string curr)
+        int? month, int? year, string curr, string localPrintDate)
     {
         string color = string.IsNullOrWhiteSpace(branch.PrimaryColor) ? "#6366F1" : branch.PrimaryColor;
         string branchName = System.Net.WebUtility.HtmlEncode(branch.Name);
-        string printDate = DateTime.UtcNow.AddHours(2).ToString("yyyy/MM/dd HH:mm");
+        string printDate = localPrintDate;
 
         int totalJobs = groupedServices.Count;
         decimal totalLabor = groupedServices.SelectMany(g => g).Sum(s => s.Price);
@@ -1761,7 +1767,7 @@ public class ReportsPdfController : ControllerBase
         var t = reportType.ToLowerInvariant();
         string curr = branch.Currency ?? "EGP";
 
-        var model = new PdfDocumentModel { DocDate = DateTime.UtcNow.ToString("yyyy-MM-dd"), PaperSize = paperSize, DocNumber = t.ToUpperInvariant() };
+        var model = new PdfDocumentModel { DocDate = _clock.UtcNow.ToString("yyyy-MM-dd"), PaperSize = paperSize, DocNumber = t.ToUpperInvariant() };
 
         if (t == "stock-valuation")
         {
@@ -1816,14 +1822,14 @@ public class ReportsPdfController : ControllerBase
         bool isLandscape = (paperSize ?? "").Contains("Landscape", StringComparison.OrdinalIgnoreCase);
         var html = BuildStocktakingSheetHtml(branchName, products, curr, isLandscape);
         var bytes = await _pdf.RenderHtmlAsync(html, isLandscape ? "A4Landscape" : "A4", isLandscape);
-        return PdfFile(bytes, $"استمارة_جرد_المخزون_{DateTime.UtcNow:yyyyMMdd_HHmm}.pdf");
+        return PdfFile(bytes, $"استمارة_جرد_المخزون_{_clock.UtcNow:yyyyMMdd_HHmm}.pdf");
     }
 
     private string BuildStocktakingSheetHtml(string branchName, List<Product> products, string curr, bool isLandscape)
     {
         string sizeRule = isLandscape ? "A4 landscape" : "A4 portrait";
         string color = "#4338ca";
-        var now = DateTime.UtcNow;
+        var now = _clock.UtcNow;
 
         var sb = new System.Text.StringBuilder();
         sb.Append($@"<!DOCTYPE html>

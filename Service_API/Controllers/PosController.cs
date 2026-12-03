@@ -7,6 +7,8 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Service_API.Services;
+using Service_API.Filters;
 
 namespace Service_API.Controllers;
 
@@ -17,11 +19,13 @@ public class PosController : ControllerBase
 {
     private readonly RepositoryContext _context;
     private readonly IInventoryAllocationService _allocationService;
+    private readonly IBranchClock _clock;
 
-    public PosController(RepositoryContext context, IInventoryAllocationService allocationService)
+    public PosController(RepositoryContext context, IInventoryAllocationService allocationService, IBranchClock? clock = null)
     {
         _context = context;
         _allocationService = allocationService;
+        _clock = clock ?? new BranchClock(context);
     }
 
     private int GetCurrentBranchId()
@@ -42,7 +46,7 @@ public class PosController : ControllerBase
     public async Task<IActionResult> GetPosCatalog([FromQuery] string? q = null)
     {
         var branchId = GetCurrentBranchId();
-        var cairoNow = DateTime.UtcNow.AddHours(2).Date;
+        var localToday = await _clock.GetLocalTodayAsync(branchId);
 
         var productsQuery = _context.Products
             .AsNoTracking()
@@ -66,7 +70,7 @@ public class PosController : ControllerBase
         var items = rawProducts.Select(p =>
         {
             var nonExpiredBatches = p.Batches
-                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > cairoNow)
+                .Where(b => !b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > localToday)
                 .ToList();
 
             decimal sellableQty = nonExpiredBatches.Any()
@@ -86,7 +90,7 @@ public class PosController : ControllerBase
                 .FirstOrDefault();
 
             int? daysToExp = earliestExpiry.HasValue
-                ? (int)(earliestExpiry.Value.Date - cairoNow).TotalDays
+                ? (int)(earliestExpiry.Value.Date - localToday).TotalDays
                 : null;
 
             int inStockSer = serialCounts.TryGetValue(p.Id, out int c) ? c : 0;
@@ -158,7 +162,7 @@ public class PosController : ControllerBase
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الصنف غير موجود." });
 
         product.UnitPrice = dto.SellingPrice;
-        product.LastUpdate = DateTime.UtcNow;
+        product.LastUpdate = _clock.UtcNow;
         await _context.SaveChangesAsync();
 
         return Ok(new SingleObjectResponseModel
@@ -191,8 +195,9 @@ public class PosController : ControllerBase
 
         if (date.HasValue)
         {
-            var start = DateTime.SpecifyKind(date.Value.Date, DateTimeKind.Utc);
-            var end = start.AddDays(1);
+            var localStart = DateTime.SpecifyKind(date.Value.Date, DateTimeKind.Unspecified);
+            var start = await _clock.ToUtcAsync(branchId, localStart);
+            var end = await _clock.ToUtcAsync(branchId, localStart.AddDays(1));
             query = query.Where(i => i.InvoiceDate >= start && i.InvoiceDate < end);
         }
 
@@ -233,6 +238,7 @@ public class PosController : ControllerBase
     }
 
     [HttpPost("sale")]
+    [PostingGate]
     public async Task<IActionResult> CreateSale([FromBody] PosSaleCreateDto dto)
     {
         if (dto == null || dto.Items == null || !dto.Items.Any())
@@ -322,8 +328,12 @@ public class PosController : ControllerBase
         }).ToList();
 
         // Step 1: Pre-allocate stock via Centralized Engine
-        string datePrefix = DateTime.UtcNow.ToString("yyyyMMdd");
-        int countToday = await _context.PosInvoices.CountAsync(i => i.BranchId == branchId && i.InvoiceDate >= DateTime.UtcNow.Date);
+        var localNow = await _clock.GetLocalNowAsync(branchId);
+        var localDayStart = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Unspecified);
+        var dayStartUtc = await _clock.ToUtcAsync(branchId, localDayStart);
+        var dayEndUtc = await _clock.ToUtcAsync(branchId, localDayStart.AddDays(1));
+        string datePrefix = localNow.ToString("yyyyMMdd");
+        int countToday = await _context.PosInvoices.CountAsync(i => i.BranchId == branchId && i.InvoiceDate >= dayStartUtc && i.InvoiceDate < dayEndUtc);
         string invoiceNumber = $"POS-{datePrefix}-{(countToday + 1):D4}";
 
         var allocResult = await _allocationService.AllocateAndDeductSaleAsync(
@@ -372,7 +382,7 @@ public class PosController : ControllerBase
         {
             BranchId = branchId,
             InvoiceNumber = invoiceNumber,
-            InvoiceDate = DateTime.UtcNow,
+            InvoiceDate = _clock.UtcNow,
             ClientId = client?.Id,
             DailyClosingId = activeDrawer.Id,
             FinancialAccountId = account?.Id,
@@ -387,7 +397,7 @@ public class PosController : ControllerBase
                 ? ((!string.IsNullOrWhiteSpace(dto.Notes) ? dto.Notes + " | " : "") + $"سداد مجزأ: {dto.SplitCashAmount.Value:0.00} كاش + {dto.SplitBankAmount.Value:0.00} فيزا/بنك")
                 : dto.Notes,
             CreatedByUserName = userName,
-            InsertDate = DateTime.UtcNow
+            InsertDate = _clock.UtcNow
         };
 
         await _context.PosInvoices.AddAsync(invoice);
@@ -416,7 +426,7 @@ public class PosController : ControllerBase
                 AllocatedBatchId = matchingAlloc?.BatchId,
                 BatchCode = matchingAlloc?.BatchCode,
                 ShelfLocation = matchingAlloc?.ShelfLocation ?? itemProduct?.DefaultShelfLocation,
-                InsertDate = DateTime.UtcNow
+                InsertDate = _clock.UtcNow
             };
             await _context.PosInvoiceItems.AddAsync(lineItem);
             await _context.SaveChangesAsync();
@@ -446,7 +456,7 @@ public class PosController : ControllerBase
             if (cashAcc != null)
             {
                 cashAcc.CurrentBalance += cashPortion;
-                cashAcc.LastUpdate = DateTime.UtcNow;
+                cashAcc.LastUpdate = _clock.UtcNow;
                 await _context.FinancialTransactions.AddAsync(new FinancialTransaction
                 {
                     BranchId = branchId,
@@ -454,11 +464,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Income,
                     Amount = cashPortion,
                     BalanceAfter = cashAcc.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
+                    TransactionDate = _clock.UtcNow,
                     Reference = invoiceNumber,
                     Notes = $"متحصلات مبيعات POS (جزء نقدي/كاش) - فاتورة {invoiceNumber}",
                     UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
 
@@ -468,7 +478,7 @@ public class PosController : ControllerBase
             if (bankAcc != null)
             {
                 bankAcc.CurrentBalance += bankPortion;
-                bankAcc.LastUpdate = DateTime.UtcNow;
+                bankAcc.LastUpdate = _clock.UtcNow;
                 await _context.FinancialTransactions.AddAsync(new FinancialTransaction
                 {
                     BranchId = branchId,
@@ -476,11 +486,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Income,
                     Amount = bankPortion,
                     BalanceAfter = bankAcc.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
+                    TransactionDate = _clock.UtcNow,
                     Reference = invoiceNumber,
                     Notes = $"متحصلات مبيعات POS (جزء فيزا/بنك) - فاتورة {invoiceNumber}",
                     UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
 
@@ -489,14 +499,14 @@ public class PosController : ControllerBase
             activeDrawer.ExpectedCash += cashPortion;
             activeDrawer.TotalVisaIn += bankPortion;
             activeDrawer.ExpectedVisa += bankPortion;
-            activeDrawer.LastUpdate = DateTime.UtcNow;
+            activeDrawer.LastUpdate = _clock.UtcNow;
         }
         else if (!isCredit)
         {
             if (account != null)
             {
                 account.CurrentBalance += netAmount;
-                account.LastUpdate = DateTime.UtcNow;
+                account.LastUpdate = _clock.UtcNow;
 
                 await _context.FinancialTransactions.AddAsync(new FinancialTransaction
                 {
@@ -505,11 +515,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Income,
                     Amount = netAmount,
                     BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
+                    TransactionDate = _clock.UtcNow,
                     Reference = invoiceNumber,
                     Notes = $"متحصلات مبيعات نقطة بيع (POS) - فاتورة {invoiceNumber}",
                     UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
 
@@ -528,13 +538,13 @@ public class PosController : ControllerBase
                 activeDrawer.TotalInstaPayIn += netAmount;
                 activeDrawer.ExpectedInstaPay += netAmount;
             }
-            activeDrawer.LastUpdate = DateTime.UtcNow;
+            activeDrawer.LastUpdate = _clock.UtcNow;
         }
         else if (client != null)
         {
             // Add debt to client balance
             client.CurrentBalance += netAmount;
-            client.LastUpdate = DateTime.UtcNow;
+            client.LastUpdate = _clock.UtcNow;
         }
 
         await _context.SaveChangesAsync();
@@ -573,6 +583,7 @@ public class PosController : ControllerBase
 }
 
     [HttpPost("refund")]
+    [PostingGate]
     public async Task<IActionResult> RefundSale([FromBody] PosRefundDto dto)
     {
         if (dto == null || dto.Items == null || !dto.Items.Any())
@@ -641,14 +652,14 @@ public class PosController : ControllerBase
             {
                 activeDrawer.TotalCashOut += totalRefundAmount;
                 activeDrawer.ExpectedCash = Math.Max(0, activeDrawer.ExpectedCash - totalRefundAmount);
-                activeDrawer.LastUpdate = DateTime.UtcNow;
+                activeDrawer.LastUpdate = _clock.UtcNow;
             }
 
             var account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
             if (account != null)
             {
                 account.CurrentBalance -= totalRefundAmount;
-                account.LastUpdate = DateTime.UtcNow;
+                account.LastUpdate = _clock.UtcNow;
 
                 await _context.FinancialTransactions.AddAsync(new FinancialTransaction
                 {
@@ -657,11 +668,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Expense,
                     Amount = totalRefundAmount,
                     BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
+                    TransactionDate = _clock.UtcNow,
                     Reference = $"REFUND-{invoice.InvoiceNumber}",
                     Notes = $"استرداد نقدي لمرتجع مبيعات - فاتورة {invoice.InvoiceNumber}",
                     UserName = userName,
-                    InsertDate = DateTime.UtcNow
+                    InsertDate = _clock.UtcNow
                 });
             }
         }
@@ -671,12 +682,12 @@ public class PosController : ControllerBase
             if (client != null)
             {
                 client.CurrentBalance -= totalRefundAmount;
-                client.LastUpdate = DateTime.UtcNow;
+                client.LastUpdate = _clock.UtcNow;
             }
         }
 
         invoice.IsReturned = invoice.Items.All(it => it.ReturnedQuantity >= it.Quantity);
-        invoice.LastUpdate = DateTime.UtcNow;
+        invoice.LastUpdate = _clock.UtcNow;
 
         await _context.SaveChangesAsync();
 

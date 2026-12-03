@@ -8,7 +8,7 @@ public class JobCard : TenantBaseTable
     public string JobNumber { get; set; } = string.Empty;
 
     public int BookingId { get; set; }
-    public Booking Booking { get; set; } = null!;
+    public Booking? Booking { get; set; }
 
     public int? ClientId { get; set; }
     public Client? Client { get; set; }
@@ -37,6 +37,10 @@ public class JobCard : TenantBaseTable
 
     public bool IsStockDeducted { get; set; } = false;
     public DateTime? ClosedDate { get; set; }
+
+    public bool IsHistorical { get; set; } = false;
+    public string? Source { get; set; } = "System";
+    public string? RawImportedText { get; set; }
 
     public long? UserId { get; set; }
     public string? UserName { get; set; }

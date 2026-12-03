@@ -136,17 +136,6 @@ public class StockMovementDto
     public string? UserName { get; set; }
 }
 
-public class StockMovementCreateDto
-{
-    public int ProductId { get; set; }
-    public StockMovementType MovementType { get; set; } = StockMovementType.PurchaseIn;
-    public decimal Quantity { get; set; }
-    public decimal? CostPrice { get; set; }
-    public decimal? SellingPrice { get; set; }
-    public string? Reference { get; set; }
-    public string? Notes { get; set; }
-}
-
 public class ProductBatchDto
 {
     public int Id { get; set; }

@@ -8,6 +8,7 @@ public class Vehicle : TenantBaseTable
     public Client? Client { get; set; }
 
     public string PlateNumber { get; set; } = string.Empty;
+    public string? NormalizedPlate { get; set; }
 
     public string? Brand { get; set; }
     public int? BrandLookupId { get; set; }

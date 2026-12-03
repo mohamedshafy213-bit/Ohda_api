@@ -275,6 +275,56 @@ public class BookingsController : ControllerBase
         });
     }
 
+    /// <summary>
+    /// Soft-deletes a reservation so it no longer appears in calendar results.
+    /// </summary>
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete([FromRoute] int id, CancellationToken cancellationToken)
+    {
+        var branchId = GetUserBranchId();
+        var booking = await _context.Bookings
+            .FirstOrDefaultAsync(
+                item => item.Id == id && item.BranchId == branchId && !item.IsDeleted,
+                cancellationToken);
+
+        if (booking == null)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "الحجز غير موجود."
+            });
+        }
+
+        var hasLinkedJob = booking.ConvertedJobCardId.HasValue ||
+                           await _context.JobCards.AnyAsync(
+                               job => job.BookingId == booking.Id && !job.IsDeleted,
+                               cancellationToken);
+        if (hasLinkedJob)
+        {
+            return Conflict(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن حذف هذا الحجز لأنه مرتبط بأمر شغل. غيّر حالة الحجز إلى ملغي بدلاً من حذفه."
+            });
+        }
+
+        var now = DateTime.UtcNow;
+        booking.IsDeleted = true;
+        booking.DeleteDate = now;
+        booking.DeleteUserCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
+        booking.LastUpdate = now;
+        booking.UpdateUserCode = booking.DeleteUserCode;
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        return Ok(new SingleObjectResponseModel
+        {
+            IsDone = true,
+            ReturnMessage = "تم حذف الحجز من التقويم بنجاح."
+        });
+    }
+
     // ==========================================
     // 3. Create Booking
     // ==========================================
@@ -356,10 +406,12 @@ public class BookingsController : ControllerBase
                     {
                         ClientId = clientId,
                         PlateNumber = plate,
+                        NormalizedPlate = HistoricalCashbookParser.NormalizePlate(plate),
                         Brand = !string.IsNullOrWhiteSpace(dto.NewVehicleModel) ? dto.NewVehicleModel.Trim().Split(' ')[0] : "غير محدد",
                         Model = dto.NewVehicleModel?.Trim() ?? "",
                         Color = "",
                         FuelType = "بنزين",
+                        CurrentMileage = dto.Odometer.HasValue && dto.Odometer.Value > 0 ? dto.Odometer.Value : null,
                         BranchId = branchId,
                         InsertDate = DateTime.UtcNow,
                         InsertUserCode = userCode
@@ -367,6 +419,24 @@ public class BookingsController : ControllerBase
                     await _context.Vehicles.AddAsync(newVehicle);
                     await _context.SaveChangesAsync();
                     vehicleId = newVehicle.Id;
+                }
+            }
+
+            if (vehicleId.HasValue && vehicleId.Value > 0 && dto.Odometer.HasValue && dto.Odometer.Value > 0)
+            {
+                var targetVehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.Id == vehicleId.Value && v.BranchId == branchId && !v.IsDeleted);
+                if (targetVehicle != null)
+                {
+                    if (targetVehicle.CurrentMileage.HasValue && dto.Odometer.Value < targetVehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
+                    {
+                        return BadRequest(new SingleObjectResponseModel
+                        {
+                            IsDone = false,
+                            ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({targetVehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
+                        });
+                    }
+                    targetVehicle.CurrentMileage = Math.Max(targetVehicle.CurrentMileage ?? 0, dto.Odometer.Value);
+                    targetVehicle.LastUpdate = DateTime.UtcNow;
                 }
             }
 
@@ -750,7 +820,17 @@ public class BookingsController : ControllerBase
             {
                 JobId = jobCard.Id,
                 JobNumber = jobCard.JobNumber,
-                BookingId = booking.Id
+                BookingId = booking.Id,
+                ClientId = validClientId,
+                CustomerName = jobCard.CustomerName,
+                CustomerPhone = jobCard.CustomerPhone,
+                PlateNumber = jobCard.CarPlate,
+                Brand = booking.Vehicle?.Brand,
+                Model = booking.Vehicle?.Model ?? jobCard.CarModel,
+                Year = booking.Vehicle?.Year,
+                Color = booking.Vehicle?.Color,
+                Odometer = jobCard.Odometer,
+                Notes = jobCard.Notes
             }
         });
     }
@@ -852,6 +932,19 @@ public class BookingsController : ControllerBase
                 if (existingVehicle != null)
                 {
                     vehicleId = existingVehicle.Id;
+                    if (dto.Odometer.HasValue && dto.Odometer.Value > 0)
+                    {
+                        if (existingVehicle.CurrentMileage.HasValue && dto.Odometer.Value < existingVehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
+                        {
+                            return BadRequest(new SingleObjectResponseModel
+                            {
+                                IsDone = false,
+                                ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({existingVehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
+                            });
+                        }
+                        existingVehicle.CurrentMileage = Math.Max(existingVehicle.CurrentMileage ?? 0, dto.Odometer.Value);
+                        existingVehicle.LastUpdate = DateTime.UtcNow;
+                    }
                 }
                 else
                 {
@@ -865,10 +958,12 @@ public class BookingsController : ControllerBase
                     {
                         ClientId = clientId > 0 ? clientId : null,
                         PlateNumber = plate,
+                        NormalizedPlate = HistoricalCashbookParser.NormalizePlate(plate),
                         Brand = brandStr,
                         Model = modelStr,
                         Color = "",
                         FuelType = "بنزين",
+                        CurrentMileage = dto.Odometer,
                         BranchId = branchId,
                         InsertDate = DateTime.UtcNow,
                         InsertUserCode = userCode
@@ -964,6 +1059,7 @@ public class BookingsController : ControllerBase
                 CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
                 CarPlate = dto.CarPlate.Trim(),
                 CarModel = dto.CarModel?.Trim() ?? "",
+                Odometer = dto.Odometer,
                 Status = JobCardStatus.Open,
                 BranchId = branchId,
                 SubTotal = totalServices,
