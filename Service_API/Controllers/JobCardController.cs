@@ -75,12 +75,16 @@ public class JobCardController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] JobCardStatus? status = null)
     {
+        var branchId = GetResolvedBranchId();
+        if (!branchId.HasValue)
+            return Forbid();
+
         var query = _context.JobCards
-            .Include(j => j.Booking)
+            .AsNoTracking()
             .Include(j => j.Services.Where(s => !s.IsDeleted))
             .Include(j => j.Products.Where(p => !p.IsDeleted))
             .Include(j => j.Payments.Where(p => !p.IsDeleted))
-            .Where(j => !j.IsDeleted);
+            .Where(j => j.BranchId == branchId.Value && !j.IsDeleted);
 
         if (status.HasValue)
         {
@@ -106,12 +110,16 @@ public class JobCardController : ControllerBase
     [HttpGet("{id}")]
     public async Task<IActionResult> GetById([FromRoute] int id)
     {
+        var branchId = GetResolvedBranchId();
+        if (!branchId.HasValue)
+            return Forbid();
+
         var job = await _context.JobCards
-            .Include(j => j.Booking)
+            .AsNoTracking()
             .Include(j => j.Services.Where(s => !s.IsDeleted))
             .Include(j => j.Products.Where(p => !p.IsDeleted))
             .Include(j => j.Payments.Where(p => !p.IsDeleted))
-            .FirstOrDefaultAsync(j => j.Id == id && !j.IsDeleted);
+            .FirstOrDefaultAsync(j => j.Id == id && j.BranchId == branchId.Value && !j.IsDeleted);
 
         if (job == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });

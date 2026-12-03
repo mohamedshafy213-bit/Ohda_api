@@ -296,19 +296,6 @@ public class BookingsController : ControllerBase
             });
         }
 
-        var hasLinkedJob = booking.ConvertedJobCardId.HasValue ||
-                           await _context.JobCards.AnyAsync(
-                               job => job.BookingId == booking.Id && !job.IsDeleted,
-                               cancellationToken);
-        if (hasLinkedJob)
-        {
-            return Conflict(new SingleObjectResponseModel
-            {
-                IsDone = false,
-                ReturnMessage = "لا يمكن حذف هذا الحجز لأنه مرتبط بأمر شغل. غيّر حالة الحجز إلى ملغي بدلاً من حذفه."
-            });
-        }
-
         var now = DateTime.UtcNow;
         booking.IsDeleted = true;
         booking.DeleteDate = now;

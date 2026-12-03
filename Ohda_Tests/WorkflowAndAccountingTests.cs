@@ -12,6 +12,7 @@ using Contracts.Responses;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
 using Entities.Models.Tables;
+using Entities.Models.Extensions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -33,6 +34,19 @@ namespace Ohda_Tests;
 
 public class WorkflowAndAccountingTests
 {
+    private sealed class TenantFilteredTestContext(
+        DbContextOptions options,
+        IConfiguration configuration,
+        ICurrentTenant tenant)
+        : RepositoryContext(options, configuration, null, tenant)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.ApplyGlobalFilters(this);
+        }
+    }
+
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => utcNow;
@@ -117,9 +131,9 @@ public class WorkflowAndAccountingTests
     }
 
     [Fact]
-    public async Task BookingDelete_RejectsReservationLinkedToJobCard()
+    public async Task BookingDelete_AllowsReservationLinkedToJobCard()
     {
-        using var ctx = CreateInMemoryContext(nameof(BookingDelete_RejectsReservationLinkedToJobCard));
+        using var ctx = CreateInMemoryContext(nameof(BookingDelete_AllowsReservationLinkedToJobCard));
         var booking = new Booking
         {
             Id = 42,
@@ -129,10 +143,24 @@ public class WorkflowAndAccountingTests
             BayId = 1,
             BookingDate = new DateTime(2026, 6, 15),
             StartTime = TimeSpan.FromHours(9),
-            EndTime = TimeSpan.FromHours(10),
-            ConvertedJobCardId = 900
+            EndTime = TimeSpan.FromHours(10)
         };
         await ctx.Bookings.AddAsync(booking);
+        await ctx.SaveChangesAsync();
+        var job = new JobCard
+        {
+            Id = 900,
+            BranchId = 1,
+            BookingId = booking.Id,
+            JobNumber = "1-900",
+            CustomerName = "عميل مرتبط",
+            CustomerPhone = "01000000000",
+            CarPlate = "ABC900",
+            CarModel = "Test"
+        };
+        await ctx.JobCards.AddAsync(job);
+        await ctx.SaveChangesAsync();
+        booking.ConvertedJobCardId = job.Id;
         await ctx.SaveChangesAsync();
 
         var controller = new BookingsController(ctx, Mock.Of<IOutboxService>(), Mock.Of<IWhatsAppService>());
@@ -140,8 +168,11 @@ public class WorkflowAndAccountingTests
 
         var result = await controller.Delete(booking.Id, CancellationToken.None);
 
-        Assert.IsType<ConflictObjectResult>(result);
-        Assert.False(booking.IsDeleted);
+        Assert.IsType<OkObjectResult>(result);
+        Assert.True(booking.IsDeleted);
+        Assert.NotNull(booking.DeleteDate);
+        Assert.Equal("1", booking.DeleteUserCode);
+        Assert.True(await ctx.JobCards.AnyAsync(item => item.Id == job.Id && !item.IsDeleted));
     }
 
     [Fact]
@@ -169,6 +200,57 @@ public class WorkflowAndAccountingTests
 
         Assert.IsType<NotFoundObjectResult>(result);
         Assert.False(booking.IsDeleted);
+    }
+
+    [Fact]
+    public async Task JobCardList_IncludesJobsWhenLinkedBookingIsSoftDeleted()
+    {
+        var options = new DbContextOptionsBuilder<RepositoryContext>()
+            .UseInMemoryDatabase(nameof(JobCardList_IncludesJobsWhenLinkedBookingIsSoftDeleted))
+            .Options;
+        var tenant = new Mock<ICurrentTenant>();
+        tenant.Setup(item => item.BranchId).Returns(2);
+        tenant.Setup(item => item.IsSuperAdmin).Returns(false);
+        using var ctx = new TenantFilteredTestContext(options, new ConfigurationBuilder().Build(), tenant.Object);
+        ctx.Database.EnsureCreated();
+
+        await ctx.Bookings.AddAsync(new Booking
+        {
+            Id = 51,
+            BranchId = 2,
+            BookingNumber = "BK-51",
+            ClientId = 1,
+            BayId = 1,
+            BookingDate = new DateTime(2026, 6, 15),
+            StartTime = TimeSpan.FromHours(9),
+            EndTime = TimeSpan.FromHours(10),
+            IsDeleted = true
+        });
+        await ctx.JobCards.AddAsync(new JobCard
+        {
+            Id = 51,
+            BranchId = 2,
+            BookingId = 51,
+            JobNumber = "2-2026",
+            CustomerName = "عميل اختبار",
+            CustomerPhone = "01000000000",
+            CarPlate = "ABC123",
+            CarModel = "Test"
+        });
+        await ctx.SaveChangesAsync();
+
+        var controller = new JobCardController(
+            ctx,
+            Mock.Of<IInventoryAllocationService>(),
+            Mock.Of<IWhatsAppService>());
+        SetUser(controller, branchId: 2);
+
+        var result = Assert.IsType<OkObjectResult>(await controller.GetAll());
+        var response = Assert.IsType<ListOfObjectsResponseModel<JobCardDto>>(result.Value);
+
+        Assert.NotNull(response.Objects);
+        var job = Assert.Single(response.Objects);
+        Assert.Equal("2-2026", job.JobNumber);
     }
 
     [Fact]
