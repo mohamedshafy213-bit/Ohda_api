@@ -38,6 +38,10 @@ public class JobCard : TenantBaseTable
     public bool IsStockDeducted { get; set; } = false;
     public DateTime? ClosedDate { get; set; }
 
+    // UTC instant assigned from the active Cairo business day. InsertDate remains the
+    // actual record creation timestamp; financial summaries use BusinessDate.
+    public DateTime? BusinessDate { get; set; }
+
     public bool IsHistorical { get; set; } = false;
     public string? Source { get; set; } = "System";
     public string? RawImportedText { get; set; }

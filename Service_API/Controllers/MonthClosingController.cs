@@ -111,7 +111,8 @@ public class MonthClosingController : ControllerBase
             .Include(j => j.Products)
             .Include(j => j.Payments)
             .Where(j => j.BranchId == branchId && !j.IsDeleted && !j.IsHistorical && j.Status != JobCardStatus.Cancelled &&
-                        j.InsertDate.HasValue && j.InsertDate.Value >= startDate && j.InsertDate.Value <= endDate);
+                        ((j.BusinessDate.HasValue && j.BusinessDate.Value >= startDate && j.BusinessDate.Value <= endDate) ||
+                         (!j.BusinessDate.HasValue && j.InsertDate.HasValue && j.InsertDate.Value >= startDate && j.InsertDate.Value <= endDate)));
 
         var jobs = await jobsQuery.ToListAsync();
 
@@ -168,7 +169,7 @@ public class MonthClosingController : ControllerBase
                     JobCardStatus.Paid => "مسددة",
                     _ => "أخرى"
                 },
-                JobDate = j.InsertDate ?? _clock.UtcNow,
+                JobDate = j.BusinessDate ?? j.InsertDate ?? _clock.UtcNow,
                 IsDoneButUnpaid = j.Status == JobCardStatus.Done
             })
             .ToList();
@@ -251,6 +252,7 @@ public class MonthClosingController : ControllerBase
 
         decimal payrollTotal = payrolls.Sum(p => p.NetSalary);
         decimal totalSalariesPaid = payrolls.Where(p => p.IsPaid).Sum(p => p.NetSalary);
+        decimal paidPayrollAmount = totalSalariesPaid;
 
         // Check if salary expenses were recorded in Expenses table
         decimal recordedSalaryExpenses = expenses.Where(e => e.ExpenseType == ExpenseType.Salaries).Sum(e => e.Amount);
@@ -396,9 +398,8 @@ public class MonthClosingController : ControllerBase
         }
 
         decimal totalSalariesDue = calculatedAccruedSalaries;
-        decimal effectiveSalaries = totalSalariesPaid > 0
-            ? totalSalariesPaid
-            : (payrollTotal > 0 ? payrollTotal : totalSalariesDue);
+        decimal effectiveSalaries = MonthProfitCalculator.EffectiveSalaryExpense(
+            paidPayrollAmount, payrollTotal, totalSalariesDue > 0 ? totalSalariesDue : recordedSalaryExpenses);
 
         // Profit Calculations (strictly includes COGS, Operating Expenses, Salaries, Damage Loss, Client Returns)
         decimal netProfit = totalInvoiced - (estimatedPartsCost + totalOperatingExpenses + effectiveSalaries + totalDamageLoss + totalClientReturns);
@@ -487,14 +488,16 @@ public class MonthClosingController : ControllerBase
 
         // Live stats calculation (Cairo exact month & exclude historical archives)
         var closeLocalStart = new DateTime(dto.Year, dto.Month, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        var closeLocalEnd = closeLocalStart.AddMonths(1);
         var closeStartUtc = await _clock.ToUtcAsync(branchId, closeLocalStart);
-        var closeEndUtc = (await _clock.ToUtcAsync(branchId, closeLocalStart.AddMonths(1))).AddTicks(-1);
+        var closeEndUtc = (await _clock.ToUtcAsync(branchId, closeLocalEnd)).AddTicks(-1);
 
         var jobs = await _context.JobCards
             .Include(j => j.Products)
             .Include(j => j.Payments)
             .Where(j => j.BranchId == branchId && !j.IsDeleted && !j.IsHistorical && j.Status != JobCardStatus.Cancelled &&
-                        j.InsertDate.HasValue && j.InsertDate.Value >= closeStartUtc && j.InsertDate.Value <= closeEndUtc)
+                        ((j.BusinessDate.HasValue && j.BusinessDate.Value >= closeStartUtc && j.BusinessDate.Value <= closeEndUtc) ||
+                         (!j.BusinessDate.HasValue && j.InsertDate.HasValue && j.InsertDate.Value >= closeStartUtc && j.InsertDate.Value <= closeEndUtc)))
             .ToListAsync();
 
         var monthJobPayments = await _context.JobCardPayments
@@ -532,10 +535,18 @@ public class MonthClosingController : ControllerBase
         decimal totalCollected = monthJobPayments.Sum(p => p.Amount) + legacyPaidWithoutRows + posInvoices.Sum(p => p.PaidAmount) + clientPayments.Sum(p => p.Amount);
         decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance) + posInvoices.Sum(p => Math.Max(0, p.NetAmount - p.PaidAmount));
         decimal totalExpenses = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase).Sum(e => e.Amount);
+        var payrolls = await _context.Payrolls
+            .Where(p => p.BranchId == branchId && !p.IsDeleted && p.Month == dto.Month && p.Year == dto.Year)
+            .ToListAsync();
+        decimal payrollTotal = payrolls.Sum(p => p.NetSalary);
+        decimal paidPayroll = payrolls.Where(p => p.IsPaid).Sum(p => p.NetSalary);
+        decimal recordedSalaryExpenses = expenses.Where(e => e.ExpenseType == ExpenseType.Salaries).Sum(e => e.Amount);
+        decimal effectiveSalaries = MonthProfitCalculator.EffectiveSalaryExpense(
+            paidPayroll, payrollTotal, recordedSalaryExpenses);
         decimal totalClientReturnsAmt = await _context.ProductReturns
             .Where(r => r.BranchId == branchId && !r.IsDeleted && r.ReturnType == ProductReturnType.ClientReturn && r.ReturnDate >= closeStartUtc && r.ReturnDate <= closeEndUtc)
             .SumAsync(r => r.TotalAmount);
-        decimal netProfit = totalInvoiced - (estimatedPartsCost + totalExpenses + totalDamageLoss + totalClientReturnsAmt);
+        decimal netProfit = totalInvoiced - (estimatedPartsCost + totalExpenses + effectiveSalaries + totalDamageLoss + totalClientReturnsAmt);
         int unpaidJobsCount = jobs.Count(j => j.RemainingBalance > 0);
 
         // 6. Purchases & Returns

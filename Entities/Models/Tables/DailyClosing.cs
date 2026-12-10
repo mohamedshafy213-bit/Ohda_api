@@ -50,4 +50,5 @@ public class DailyClosing : TenantBaseTable
     public long? ClosedByUserId { get; set; }
     public string? ClosedByUserName { get; set; }
     public bool IsSettled { get; set; } = true;
+    public bool IsBackdatedWorkingDay { get; set; } = false;
 }

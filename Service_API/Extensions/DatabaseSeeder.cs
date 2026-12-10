@@ -151,6 +151,12 @@ public static class DatabaseSeeder
             new Page { Title = "فحص سلامة النظام", Path = "/ohda/system-health", Icon = "ShieldCheck", SortOrder = 30 }
         };
 
+        defaultPages.AddRange(new[]
+        {
+            new Page { Title = "نقطة بيع المنتجات (POS)", Path = "/ohda/pos", Icon = "ShoppingCart", SortOrder = 8 },
+            new Page { Title = "سجل المستخدمين", Path = "/ohda/audit-log", Icon = "ClipboardList", SortOrder = 31 }
+        });
+
         var existingPages = await context.Pages.IgnoreQueryFilters().AsNoTracking().ToListAsync();
         var existingPaths = existingPages.Where(p => !string.IsNullOrEmpty(p.Path)).Select(p => p.Path.ToLower().Trim()).ToHashSet();
         var pagesToAdd = defaultPages.Where(p => !existingPaths.Contains(p.Path.ToLower().Trim())).ToList();

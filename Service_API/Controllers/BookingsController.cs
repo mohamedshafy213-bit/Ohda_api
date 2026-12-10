@@ -7,6 +7,8 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Contracts.Interfaces.Services;
 
 using Service_API.Services;
 
@@ -20,12 +22,17 @@ public class BookingsController : ControllerBase
     private readonly RepositoryContext _context;
     private readonly IOutboxService _outboxService;
     private readonly IWhatsAppService _whatsAppService;
+    private readonly IBranchClock _clock;
+    private readonly IBranchOperationsService _operations;
 
-    public BookingsController(RepositoryContext context, IOutboxService outboxService, IWhatsAppService whatsAppService)
+    public BookingsController(RepositoryContext context, IOutboxService outboxService, IWhatsAppService whatsAppService,
+        IBranchClock? clock = null, IBranchOperationsService? operations = null)
     {
         _context = context;
         _outboxService = outboxService;
         _whatsAppService = whatsAppService;
+        _clock = clock ?? new BranchClock(context);
+        _operations = operations ?? new BranchOperationsService(context, _clock, new MemoryCache(new MemoryCacheOptions()));
     }
 
     private int GetUserBranchId()
@@ -654,6 +661,10 @@ public class BookingsController : ControllerBase
     public async Task<IActionResult> ConvertToJob([FromRoute] int id)
     {
         var branchId = GetUserBranchId();
+        var postingGate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: true, HttpContext.RequestAborted);
+        if (postingGate != null)
+            return Conflict(new { code = postingGate.Code, message = postingGate.Message, redirectTo = postingGate.RedirectTo });
+        var (businessDateUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId, HttpContext.RequestAborted);
         var userCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
 
         var booking = await _context.Bookings
@@ -676,11 +687,12 @@ public class BookingsController : ControllerBase
             });
         }
 
-        // Generate JobCard Number (Safe across branches and soft-deletes)
+        // Job numbers are unique within the active branch, so each tenant can
+        // maintain its own independent invoice sequence.
         var prefix = $"JOB-{DateTime.UtcNow:yyMM}";
         var existingJobs = await _context.JobCards
             .IgnoreQueryFilters()
-            .Where(j => j.JobNumber.StartsWith(prefix))
+            .Where(j => j.BranchId == branchId && j.JobNumber.StartsWith(prefix))
             .Select(j => j.JobNumber)
             .ToListAsync();
 
@@ -694,7 +706,7 @@ public class BookingsController : ControllerBase
             }
         }
         var jobNumber = $"{prefix}-{(maxSeq + 1):D4}";
-        while (await _context.JobCards.IgnoreQueryFilters().AnyAsync(j => j.JobNumber == jobNumber))
+        while (await _context.JobCards.IgnoreQueryFilters().AnyAsync(j => j.BranchId == branchId && j.JobNumber == jobNumber))
         {
             maxSeq++;
             jobNumber = $"{prefix}-{(maxSeq + 1):D4}";
@@ -719,6 +731,7 @@ public class BookingsController : ControllerBase
         {
             JobNumber = jobNumber,
             BookingId = booking.Id,
+            BusinessDate = businessDateUtc,
             ClientId = validClientId,
             CustomerName = booking.Client?.Name ?? "عميل حجز",
             CustomerPhone = booking.Client?.Phone ?? "",
@@ -826,6 +839,10 @@ public class BookingsController : ControllerBase
     public async Task<IActionResult> CreateInstantWalkIn([FromBody] InstantWalkInRequestDto dto)
     {
         var branchId = GetUserBranchId();
+        var postingGate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: true, HttpContext.RequestAborted);
+        if (postingGate != null)
+            return Conflict(new { code = postingGate.Code, message = postingGate.Message, redirectTo = postingGate.RedirectTo });
+        var (businessDateUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId, HttpContext.RequestAborted);
         var userCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
 
         if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
@@ -1025,7 +1042,7 @@ public class BookingsController : ControllerBase
             var jobPrefix = $"JOB-{DateTime.UtcNow:yyMM}";
             var existingJobs = await _context.JobCards
                 .IgnoreQueryFilters()
-                .Where(j => j.JobNumber.StartsWith(jobPrefix))
+                .Where(j => j.BranchId == branchId && j.JobNumber.StartsWith(jobPrefix))
                 .Select(j => j.JobNumber)
                 .ToListAsync();
             int maxJobSeq = 0;
@@ -1039,6 +1056,7 @@ public class BookingsController : ControllerBase
             var jobCard = new JobCard
             {
                 JobNumber = jobNumber,
+                BusinessDate = businessDateUtc,
                 BookingId = booking.Id,
                 ClientId = booking.ClientId > 0 ? booking.ClientId : null,
                 VehicleId = booking.VehicleId,

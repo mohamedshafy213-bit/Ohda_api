@@ -171,6 +171,8 @@ public class CashDrawerSessionDto
     public int Id { get; set; }
     public int AccountId { get; set; }
     public string AccountName { get; set; } = string.Empty;
+    public DateTime ClosingDate { get; set; }
+    public bool IsBackdatedWorkingDay { get; set; }
     public CashDrawerStatus Status { get; set; }
     public string StatusName => Status == CashDrawerStatus.Open ? "مفتوح (يوم العمل جاري)" : "مغلق (تم التقفيل)";
     public DateTime OpenedAt { get; set; }
@@ -213,11 +215,20 @@ public class CashDrawerSessionDto
 public class OpenCashDrawerDto
 {
     public int? AccountId { get; set; }
+    public DateTime? BusinessDate { get; set; }
+    public bool ReopenIfClosed { get; set; } = true;
     public decimal OpeningBalance { get; set; } = 0;
     public decimal OpeningCash { get; set; } = 0;
     public decimal OpeningVisa { get; set; } = 0;
     public decimal OpeningInstaPay { get; set; } = 0;
     public string? OpeningDifferenceReason { get; set; }
+    public string? Notes { get; set; }
+}
+
+public class ReopenCashDrawerDto
+{
+    public int? SessionId { get; set; }
+    public DateTime? BusinessDate { get; set; }
     public string? Notes { get; set; }
 }
 

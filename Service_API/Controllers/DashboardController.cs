@@ -187,13 +187,14 @@ public class DashboardController : ControllerBase
             .Include(j => j.Payments)
             .Where(j => !j.IsDeleted && !j.IsHistorical && j.Status != JobCardStatus.Cancelled &&
                         (branchId <= 0 || j.BranchId == branchId) &&
-                        j.InsertDate.HasValue && j.InsertDate.Value >= queryStartUtc && j.InsertDate.Value <= queryEndUtc)
+                        ((j.BusinessDate.HasValue && j.BusinessDate.Value >= queryStartUtc && j.BusinessDate.Value <= queryEndUtc) ||
+                         (!j.BusinessDate.HasValue && j.InsertDate.HasValue && j.InsertDate.Value >= queryStartUtc && j.InsertDate.Value <= queryEndUtc)))
             .Select(j => new
             {
                 j.TotalAmount,
                 j.PaidAmount,
                 j.PaymentMethod,
-                Date = j.InsertDate!.Value,
+                Date = j.BusinessDate ?? j.InsertDate!.Value,
                 HasPaymentRows = j.Payments.Any(p => !p.IsDeleted)
             })
             .ToListAsync();

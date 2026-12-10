@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Service_API.Filters;
 using Service_API.Services;
 using System.Text.Json;
@@ -29,6 +30,7 @@ public class PurchasesController : ControllerBase
     private readonly IBranchClock _clock;
     private readonly IBranchOperationsService _operations;
 
+    [ActivatorUtilitiesConstructor]
     public PurchasesController(
         RepositoryContext context,
         IWebHostEnvironment env,
@@ -208,6 +210,44 @@ public class PurchasesController : ControllerBase
         var purchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc
             ? dto.PurchaseDate
             : await _clock.ToUtcAsync(branchId, dto.PurchaseDate);
+        if (!dto.IsDraft)
+        {
+            var businessDateHeader = Request.Headers["X-Business-Date"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(businessDateHeader))
+            {
+                if (!DateTime.TryParseExact(businessDateHeader, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var requestedBusinessDate))
+                    return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "صيغة تاريخ العمل غير صحيحة." });
+
+                requestedBusinessDate = requestedBusinessDate.Date;
+                var localToday = await _clock.GetLocalTodayAsync(branchId, HttpContext.RequestAborted);
+                if (requestedBusinessDate > localToday)
+                    return Conflict(new { code = "FUTURE_BUSINESS_DATE", message = "لا يمكن تسجيل فاتورة بتاريخ مستقبلي." });
+
+                var monthLocked = await _context.MonthClosings.AnyAsync(m => m.BranchId == branchId && !m.IsDeleted
+                    && m.IsLocked && m.Month == requestedBusinessDate.Month && m.Year == requestedBusinessDate.Year,
+                    HttpContext.RequestAborted);
+                if (monthLocked)
+                    return Conflict(new { code = "MONTH_ENDED", message = "الشهر المالي مقفل. أعد فتح الشهر أولاً." });
+
+                var matchingOpenDrawer = await _context.DailyClosings.AnyAsync(d => d.BranchId == branchId && !d.IsDeleted
+                    && d.Status == CashDrawerStatus.Open && d.ClosingDate.Date == requestedBusinessDate,
+                    HttpContext.RequestAborted);
+                if (!matchingOpenDrawer)
+                    return Conflict(new { code = "BUSINESS_DATE_NOT_OPEN", message = "افتح درج النقدية لتاريخ العمل المحدد أولاً." });
+
+                // Date inputs are business calendar dates. Resolve local midnight using the branch timezone
+                // instead of interpreting a browser-generated UTC midnight as the prior Cairo date.
+                purchaseDate = await _clock.ToUtcAsync(branchId, requestedBusinessDate);
+            }
+            else
+            {
+                var (effectiveBusinessUtc, _, _, activeDrawer) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(
+                    _context, _clock, branchId, HttpContext.RequestAborted);
+                if (activeDrawer?.IsBackdatedWorkingDay == true)
+                    purchaseDate = effectiveBusinessUtc;
+            }
+        }
         var receivedDate = (dto.ReceivedDate ?? dto.PurchaseDate);
         receivedDate = receivedDate.Kind == DateTimeKind.Utc
             ? receivedDate
@@ -307,12 +347,22 @@ public class PurchasesController : ControllerBase
                 : await _clock.ToUtcAsync(branchId, dto.DueDate.Value)
             : (DateTime?)null;
 
+        if (!dto.IsDraft)
+        {
+            var businessDateResult = await ResolvePurchaseBusinessDateAsync(branchId, purchaseDate);
+            if (businessDateResult.Error != null) return businessDateResult.Error;
+            purchaseDate = businessDateResult.PurchaseDate;
+        }
+
         return await ExecutePostPurchaseAsync(draft, dto, branchId, supplier, draft.InvoiceNumber, purchaseDate, receivedDate, dueDate, subTotal, discount, totalAmount, paidAmount, remainingBalance, currentUserName);
     }
 
     [HttpDelete("{id}")]
-    public async Task<IActionResult> DeleteDraft([FromRoute] int id)
+    public async Task<IActionResult> DeleteDraft([FromRoute] int id, [FromBody] DeletePurchaseRequest? request)
     {
+        if (string.IsNullOrWhiteSpace(request?.Reason))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "سبب الحذف مطلوب." });
+
         var branchId = GetUserBranchId();
         var purchase = await _context.Purchases.FirstOrDefaultAsync(p => p.Id == id && p.BranchId == branchId && !p.IsDeleted);
         if (purchase == null)
@@ -323,9 +373,235 @@ public class PurchasesController : ControllerBase
 
         purchase.IsDeleted = true;
         purchase.DeleteDate = _clock.UtcNow;
+        purchase.DeleteUserCode = User.Identity?.Name;
+        _context.PlatformAuditLogs.Add(new PlatformAuditLog
+        {
+            BranchId = branchId,
+            UserId = long.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var deleteUserId) ? deleteUserId : null,
+            Action = "Purchase.Deleted",
+            Reason = request.Reason.Trim(),
+            Timestamp = _clock.UtcNow,
+            InsertDate = _clock.UtcNow,
+            Details = JsonSerializer.Serialize(new { entity = "Purchase", entityId = purchase.Id, invoiceNumber = purchase.InvoiceNumber, isDraft = true })
+        });
         await _context.SaveChangesAsync();
 
         return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حذف المسودة بنجاح." });
+    }
+
+    [HttpPut("{id}/draft")]
+    public async Task<IActionResult> UpdateDraft([FromRoute] int id, [FromBody] UpdatePurchaseDraftRequest? request)
+    {
+        if (request?.Purchase == null || string.IsNullOrWhiteSpace(request.Reason))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات المسودة وسبب التعديل مطلوبان." });
+
+        var branchId = GetUserBranchId();
+        var purchase = await _context.Purchases.FirstOrDefaultAsync(p => p.Id == id && p.BranchId == branchId && !p.IsDeleted);
+        if (purchase == null)
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفاتورة غير موجودة." });
+        if (!purchase.IsDraft)
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن تعديل فاتورة مرحلة من شاشة المسودات. استخدم مرتجع المورد لتصحيح الفاتورة المرحلة." });
+        if (request.Purchase.SupplierId <= 0 || request.Purchase.Items == null || request.Purchase.Items.Count == 0 || request.Purchase.Items.Any(i => i.Quantity <= 0 || i.UnitCost < 0))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أكمل المورد وبنداً واحداً صالحاً على الأقل." });
+
+        var supplier = await _context.Suppliers.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == request.Purchase.SupplierId && !s.IsDeleted && (s.BranchId == branchId || s.BranchId == 0 || s.BranchId == 1));
+        if (supplier == null)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد المحدد غير موجود." });
+
+        var dto = request.Purchase;
+        var subTotal = dto.Items.Sum(i => i.Quantity * i.UnitCost);
+        var discount = Math.Max(0, dto.DiscountAmount);
+        var total = Math.Max(0, subTotal - discount);
+        var paid = dto.PaymentType == PurchasePaymentType.PaidNow ? total : dto.PaymentType == PurchasePaymentType.OnCredit ? 0 : Math.Clamp(dto.PaidAmount, 0, total);
+        var before = new { purchase.SupplierId, purchase.SupplierInvoiceNumber, purchase.PurchaseDate, purchase.DueDate, purchase.TotalAmount, purchase.DraftPayloadJson };
+        var localPurchaseDate = dto.PurchaseDate.Kind == DateTimeKind.Utc ? dto.PurchaseDate : await _clock.ToUtcAsync(branchId, dto.PurchaseDate);
+        var localReceivedDate = dto.ReceivedDate.HasValue ? dto.ReceivedDate.Value.Kind == DateTimeKind.Utc ? dto.ReceivedDate : await _clock.ToUtcAsync(branchId, dto.ReceivedDate.Value) : null;
+        var localDueDate = dto.DueDate.HasValue ? dto.DueDate.Value.Kind == DateTimeKind.Utc ? dto.DueDate : await _clock.ToUtcAsync(branchId, dto.DueDate.Value) : null;
+
+        purchase.SupplierId = dto.SupplierId;
+        purchase.SupplierInvoiceNumber = dto.SupplierInvoiceNumber?.Trim();
+        purchase.PurchaseDate = localPurchaseDate;
+        purchase.ReceivedDate = localReceivedDate;
+        purchase.DueDate = localDueDate;
+        purchase.SubTotal = subTotal;
+        purchase.DiscountAmount = discount;
+        purchase.TotalAmount = total;
+        purchase.PaidAmount = paid;
+        purchase.RemainingBalance = total - paid;
+        purchase.PaymentType = dto.PaymentType;
+        purchase.FinancialAccountId = dto.FinancialAccountId;
+        purchase.InvoiceImageUrl = dto.InvoiceImageUrl;
+        purchase.Notes = dto.Notes;
+        dto.InvoiceNumber = purchase.InvoiceNumber;
+        dto.IsDraft = true;
+        purchase.DraftPayloadJson = JsonSerializer.Serialize(dto);
+        purchase.LastUpdate = _clock.UtcNow;
+        purchase.UpdateUserCode = User.Identity?.Name;
+
+        _context.PlatformAuditLogs.Add(new PlatformAuditLog
+        {
+            BranchId = branchId,
+            UserId = long.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var userId) ? userId : null,
+            Action = "Purchase.Edited",
+            Reason = request.Reason.Trim(),
+            Timestamp = _clock.UtcNow,
+            InsertDate = _clock.UtcNow,
+            Details = JsonSerializer.Serialize(new { entity = "Purchase", entityId = purchase.Id, invoiceNumber = purchase.InvoiceNumber, before, after = new { purchase.SupplierId, purchase.SupplierInvoiceNumber, purchase.PurchaseDate, purchase.DueDate, purchase.TotalAmount } })
+        });
+        await _context.SaveChangesAsync();
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم تحديث مسودة فاتورة الشراء." });
+    }
+
+    [HttpPost("{id}/cancel")]
+    [PostingGate]
+    public async Task<IActionResult> CancelPostedPurchase([FromRoute] int id, [FromBody] DeletePurchaseRequest? request)
+    {
+        if (!User.IsInRole("Admin") && !User.IsInRole("SuperAdmin") && !User.IsInRole("Manager")) return Forbid();
+        if (string.IsNullOrWhiteSpace(request?.Reason))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "سبب إلغاء الفاتورة مطلوب." });
+
+        var branchId = GetUserBranchId();
+        var purchase = await _context.Purchases
+            .Include(p => p.Supplier)
+            .Include(p => p.Items).ThenInclude(i => i.Batch)
+            .Include(p => p.Items).ThenInclude(i => i.Product)
+            .FirstOrDefaultAsync(p => p.Id == id && p.BranchId == branchId && !p.IsDeleted);
+        if (purchase == null) return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفاتورة غير موجودة." });
+        if (purchase.IsDraft)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "احذف المسودة من زر الحذف المخصص." });
+
+        var localDay = await _clock.ToLocalAsync(branchId, purchase.PurchaseDate, HttpContext.RequestAborted);
+        var monthLocked = await _context.MonthClosings.AnyAsync(m => m.BranchId == branchId && !m.IsDeleted && m.IsLocked && m.Month == localDay.Month && m.Year == localDay.Year);
+        if (monthLocked)
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الشهر المالي مقفل. أعد فتح الشهر أولاً." });
+
+        var drawer = await _context.DailyClosings.FirstOrDefaultAsync(d => d.BranchId == branchId && !d.IsDeleted && d.Status == CashDrawerStatus.Open && d.ClosingDate.Date == localDay.Date);
+        if (drawer == null)
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "افتح يوم الفاتورة من الخزينة قبل إلغائها حتى تُسوّى حركة النقدية." });
+
+        var laterSupplierPayment = await _context.SupplierPayments.AnyAsync(p => p.BranchId == branchId && !p.IsDeleted && p.SupplierId == purchase.SupplierId && p.PaymentDate >= purchase.PurchaseDate);
+        if (laterSupplierPayment)
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن إلغاء الفاتورة بعد تسجيل دفعة للمورد. سجّل مرتجعاً للمورد لتسوية الحساب." });
+
+        var itemIds = purchase.Items.Select(i => i.Id).ToList();
+        var batches = purchase.Items.Where(i => i.BatchId.HasValue).Select(i => i.BatchId!.Value).ToList();
+        var laterStockActivity = await _context.StockMovements.AnyAsync(m => m.BranchId == branchId && !m.IsDeleted && m.BatchId.HasValue && batches.Contains(m.BatchId.Value) && m.MovementType != StockMovementType.PurchaseIn);
+        if (laterStockActivity)
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بعض أصناف الفاتورة تحركت أو بيعت. سجّل مرتجعاً للمورد بدلاً من إلغاء الفاتورة." });
+
+        foreach (var item in purchase.Items)
+        {
+            if (item.Batch == null || item.Product == null || item.Batch.QuantityRemaining != item.Batch.QuantityReceived || item.Product.CurrentQuantity < item.BaseQuantity)
+                return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن إلغاء الفاتورة بعد استخدام كمية من مخزونها." });
+        }
+        var linkedSerials = await _context.ProductItems.Where(i => !i.IsDeleted && i.PurchaseItemId.HasValue && itemIds.Contains(i.PurchaseItemId.Value)).ToListAsync();
+        if (linkedSerials.Any(i => i.Status != ProductItemStatus.InStock))
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن إلغاء الفاتورة بعد صرف رقم تسلسلي منها." });
+        if (purchase.Supplier == null || purchase.Supplier.CurrentBalance < purchase.RemainingBalance)
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رصيد المورد الحالي لا يسمح بعكس الفاتورة بأمان." });
+
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            var payments = await _context.FinancialTransactions.Include(t => t.Account).Where(t => t.BranchId == branchId && !t.IsDeleted && t.PurchaseId == purchase.Id).ToListAsync();
+            foreach (var payment in payments)
+            {
+                if (payment.Account == null) throw new InvalidOperationException("حساب مالي غير موجود لعكس دفعة الفاتورة.");
+                payment.Account.CurrentBalance += payment.Amount;
+                payment.IsDeleted = true;
+                payment.DeleteDate = _clock.UtcNow;
+                payment.DeleteUserCode = User.Identity?.Name;
+            }
+
+            var expenses = await _context.Expenses.Where(e => e.BranchId == branchId && !e.IsDeleted && e.ExpenseType == ExpenseType.SupplierPurchase && e.SupplierId == purchase.SupplierId && e.InvoiceNumber == purchase.InvoiceNumber).ToListAsync();
+            foreach (var expense in expenses)
+            {
+                expense.IsDeleted = true;
+                expense.DeleteDate = _clock.UtcNow;
+                expense.DeleteUserCode = User.Identity?.Name;
+                drawer.TotalDayOutflow = Math.Max(0, drawer.TotalDayOutflow - expense.Amount);
+                if (expense.PaymentMethod == PaymentMethod.Cash)
+                {
+                    drawer.TotalCashOut = Math.Max(0, drawer.TotalCashOut - expense.Amount);
+                    drawer.ExpectedCash += expense.Amount;
+                }
+                else if (expense.PaymentMethod is PaymentMethod.Card or PaymentMethod.BankTransfer)
+                {
+                    drawer.TotalVisaOut = Math.Max(0, drawer.TotalVisaOut - expense.Amount);
+                    drawer.ExpectedVisa += expense.Amount;
+                }
+                else if (expense.PaymentMethod == PaymentMethod.InstaPay)
+                {
+                    drawer.TotalInstaPayOut = Math.Max(0, drawer.TotalInstaPayOut - expense.Amount);
+                    drawer.ExpectedInstaPay += expense.Amount;
+                }
+            }
+
+            purchase.Supplier.CurrentBalance -= purchase.RemainingBalance;
+            foreach (var item in purchase.Items)
+            {
+                var product = item.Product!;
+                var batch = item.Batch!;
+                var beforeQuantity = product.CurrentQuantity;
+                product.CurrentQuantity -= item.BaseQuantity;
+                var inventory = await _context.Inventories.FirstOrDefaultAsync(i => i.BranchId == branchId && i.ProductId == product.Id && !i.IsDeleted);
+                if (inventory != null) { inventory.Quantity = product.CurrentQuantity; inventory.LastUpdate = _clock.UtcNow; }
+                batch.IsDeleted = true;
+                batch.DeleteDate = _clock.UtcNow;
+                foreach (var serial in linkedSerials.Where(s => s.PurchaseItemId == item.Id))
+                {
+                    serial.IsDeleted = true;
+                    serial.DeleteDate = _clock.UtcNow;
+                }
+                item.IsDeleted = true;
+                item.DeleteDate = _clock.UtcNow;
+                _context.StockMovements.Add(new StockMovement
+                {
+                    BranchId = branchId, ProductId = product.Id, BatchId = batch.Id, DocumentId = purchase.Id,
+                    DocumentType = "PurchaseCancellation", MovementType = StockMovementType.SupplierReturnOut,
+                    Quantity = item.BaseQuantity, QuantityBefore = beforeQuantity, QuantityAfter = product.CurrentQuantity,
+                    CostPrice = item.CostPerBaseUnit, Reference = $"Purchase cancellation #{purchase.InvoiceNumber}",
+                    Notes = request.Reason.Trim(), MovementDate = _clock.UtcNow, UserName = User.Identity?.Name, InsertDate = _clock.UtcNow
+                });
+            }
+
+            foreach (var productGroup in purchase.Items.GroupBy(i => i.ProductId))
+            {
+                var product = productGroup.First().Product!;
+                var latestRemainingCost = await _context.ProductBatches
+                    .Where(b => b.BranchId == branchId && b.ProductId == product.Id && !b.IsDeleted && !batches.Contains(b.Id))
+                    .OrderByDescending(b => b.ReceivedDate).ThenByDescending(b => b.Id)
+                    .Select(b => (decimal?)b.CostPerBaseUnit)
+                    .FirstOrDefaultAsync();
+                if (latestRemainingCost.HasValue) product.PurchasePrice = latestRemainingCost.Value;
+            }
+
+            drawer.TotalDayNet = drawer.TotalDayIncome - drawer.TotalDayOutflow;
+            purchase.IsDeleted = true;
+            purchase.DeleteDate = _clock.UtcNow;
+            purchase.DeleteUserCode = User.Identity?.Name;
+            drawer.LastUpdate = _clock.UtcNow;
+            _context.PlatformAuditLogs.Add(new PlatformAuditLog
+            {
+                BranchId = branchId,
+                UserId = long.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var userId) ? userId : null,
+                Action = "Purchase.Cancelled",
+                Reason = request.Reason.Trim(),
+                Timestamp = _clock.UtcNow,
+                InsertDate = _clock.UtcNow,
+                Details = JsonSerializer.Serialize(new { entity = "Purchase", entityId = purchase.Id, invoiceNumber = purchase.InvoiceNumber, totalAmount = purchase.TotalAmount })
+            });
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync();
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"تعذر إلغاء الفاتورة بأمان: {ex.Message}" });
+        }
+
+        try { _repositoryWrapper.Products.InvalidateCache(); _repositoryWrapper.Inventories.InvalidateCache(); } catch { }
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم إلغاء الفاتورة وتسوية المخزون والحسابات وتسجيل السبب." });
     }
 
     private async Task<IActionResult> ExecutePostPurchaseAsync(
@@ -668,7 +944,7 @@ public class PurchasesController : ControllerBase
                             Amount = split.Amount,
                             BalanceBefore = balanceBefore,
                             BalanceAfter = account.CurrentBalance,
-                            TransactionDate = _clock.UtcNow,
+                            TransactionDate = purchase.PurchaseDate,
                             Reference = $"سداد فاتورة مشتريات #{purchase.InvoiceNumber}",
                             PurchaseId = purchase.Id,
                             Notes = $"شراء أصناف من المورد: {supplier.CompanyName} (طريقة السداد: {split.Method})",
@@ -700,6 +976,20 @@ public class PurchasesController : ControllerBase
                     }
                 }
             }
+
+            _context.PlatformAuditLogs.Add(new PlatformAuditLog
+            {
+                BranchId = branchId,
+                UserId = long.TryParse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var createUserId) ? createUserId : null,
+                Action = "Purchase.Created",
+                Timestamp = _clock.UtcNow,
+                InsertDate = _clock.UtcNow,
+                Details = JsonSerializer.Serialize(new
+                {
+                    entity = "Purchase", entityId = purchase.Id, invoiceNumber = purchase.InvoiceNumber,
+                    supplier = supplier.CompanyName, purchase.TotalAmount, purchase.PaidAmount, purchase.RemainingBalance
+                })
+            });
 
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
@@ -748,6 +1038,34 @@ public class PurchasesController : ControllerBase
                 ReturnMessage = $"حدث خطأ أثناء حفظ فاتورة الشراء: {ex.Message}"
             });
         }
+    }
+
+    private async Task<(DateTime PurchaseDate, IActionResult? Error)> ResolvePurchaseBusinessDateAsync(int branchId, DateTime fallbackDate)
+    {
+        var rawDate = Request.Headers["X-Business-Date"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(rawDate)) return (fallbackDate, null);
+        if (!DateTime.TryParseExact(rawDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var businessDate))
+            return (default, BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "صيغة تاريخ العمل غير صحيحة." }));
+
+        businessDate = businessDate.Date;
+        var localToday = await _clock.GetLocalTodayAsync(branchId, HttpContext.RequestAborted);
+        if (businessDate > localToday)
+            return (default, Conflict(new { code = "FUTURE_BUSINESS_DATE", message = "لا يمكن تسجيل فاتورة بتاريخ مستقبلي." }));
+
+        var monthLocked = await _context.MonthClosings.AnyAsync(m => m.BranchId == branchId && !m.IsDeleted
+            && m.IsLocked && m.Month == businessDate.Month && m.Year == businessDate.Year,
+            HttpContext.RequestAborted);
+        if (monthLocked)
+            return (default, Conflict(new { code = "MONTH_ENDED", message = "الشهر المالي مقفل. أعد فتح الشهر أولاً." }));
+
+        var hasOpenDrawer = await _context.DailyClosings.AnyAsync(d => d.BranchId == branchId && !d.IsDeleted
+            && d.Status == CashDrawerStatus.Open && d.ClosingDate.Date == businessDate,
+            HttpContext.RequestAborted);
+        if (!hasOpenDrawer)
+            return (default, Conflict(new { code = "BUSINESS_DATE_NOT_OPEN", message = "افتح درج النقدية لتاريخ العمل المحدد أولاً." }));
+
+        return (await _clock.ToUtcAsync(branchId, businessDate, HttpContext.RequestAborted), null);
     }
 
     [HttpPost("upload-invoice")]
@@ -807,6 +1125,7 @@ public class PurchasesController : ControllerBase
             InvoiceImageUrl = p.InvoiceImageUrl,
             Notes = p.Notes,
             CreatedByUserName = p.CreatedByUserName,
+            DraftPayloadJson = p.IsDraft ? p.DraftPayloadJson : null,
             ItemsCount = p.Items.Count,
             Items = p.Items.Select(i => new PurchaseItemDto
             {
@@ -855,3 +1174,6 @@ public class PurchasesController : ControllerBase
         return dto;
     }
 }
+
+public sealed record DeletePurchaseRequest(string Reason);
+public sealed record UpdatePurchaseDraftRequest(string Reason, PurchaseCreateDto Purchase);

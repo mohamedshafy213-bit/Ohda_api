@@ -237,7 +237,6 @@ public class RepositoryContext : DbContext
                 .IsRequired()
                 .OnDelete(DeleteBehavior.Restrict);
 
-            entity.HasIndex(j => new { j.BranchId, j.JobNumber });
             entity.HasIndex(j => new { j.BranchId, j.BookingId }).IsUnique();
             entity.HasIndex(j => j.IsHistorical);
         });

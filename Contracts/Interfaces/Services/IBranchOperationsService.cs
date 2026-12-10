@@ -10,7 +10,9 @@ public sealed record BranchOperationsStatus(
     bool AllowOvernightShifts,
     DateTime Today,
     bool HasPreviousClosedDrawer,
-    decimal SuggestedOpeningCash);
+    decimal SuggestedOpeningCash,
+    DateTime ActiveBusinessDate = default,
+    bool IsBackdatedActive = false);
 
 public sealed record PostingGateFailure(string Code, string Message, string RedirectTo);
 

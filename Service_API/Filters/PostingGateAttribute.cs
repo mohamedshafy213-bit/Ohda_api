@@ -2,6 +2,8 @@ using Contracts.Interfaces.Services;
 using Entities.Models.Databases;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.EntityFrameworkCore;
+using Service_API.Services;
 
 namespace Service_API.Filters;
 
@@ -27,6 +29,38 @@ public sealed class PostingGateFilter(
             context.Result = new ForbidResult();
             return;
         }
+
+        var requestedBusinessDate = context.HttpContext.Request.Headers["X-Business-Date"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(requestedBusinessDate))
+        {
+            if (!DateTime.TryParseExact(requestedBusinessDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out var parsedDate))
+            {
+                context.Result = new BadRequestObjectResult(new { code = "INVALID_BUSINESS_DATE", message = "صيغة تاريخ العمل غير صالحة." });
+                return;
+            }
+
+            var localToday = await new BranchClock(repositoryContext).GetLocalTodayAsync(branchId, context.HttpContext.RequestAborted);
+            var isLockedMonth = await repositoryContext.MonthClosings.AnyAsync(item => item.BranchId == branchId
+                && !item.IsDeleted && item.IsLocked && item.Month == parsedDate.Month && item.Year == parsedDate.Year,
+                context.HttpContext.RequestAborted);
+            var drawerMatches = await repositoryContext.DailyClosings.AnyAsync(item => item.BranchId == branchId
+                && !item.IsDeleted && item.Status == Entities.Models.Enums.CashDrawerStatus.Open
+                && item.ClosingDate.Date == parsedDate.Date, context.HttpContext.RequestAborted);
+
+            if (parsedDate.Date > localToday || isLockedMonth || !drawerMatches)
+            {
+                context.Result = new ConflictObjectResult(new
+                {
+                    code = isLockedMonth ? "MONTH_ENDED" : "BUSINESS_DATE_NOT_OPEN",
+                    message = isLockedMonth
+                        ? "لا يمكن تسجيل عمل في شهر مقفل. أعد فتح الشهر أولاً."
+                        : "تاريخ العمل المحدد لا يطابق يومية مفتوحة لهذا الفرع."
+                });
+                return;
+            }
+        }
+
         var failure = await operations.CheckPostingGateAsync(branchId, requiresDrawer, context.HttpContext.RequestAborted);
         if (failure == null)
         {

@@ -1,6 +1,7 @@
 using Contracts.DTOs.Supplier;
 using Contracts.enums;
 using Contracts.interfaces.Repository;
+using Contracts.Interfaces.Services;
 using Contracts.Responses;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Service_API.BaseControllers;
 using Service_API.Filters;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -19,11 +21,13 @@ namespace Service_API.Controllers;
 public class SupplierController : BaseController<Supplier, SupplierDto, SupplierCreateDto, SupplierUpdateDto>
 {
     private readonly RepositoryContext _context;
+    private readonly IBranchClock _clock;
 
-    public SupplierController(IRepositoryWrapper repositoryWrapper, RepositoryContext context)
+    public SupplierController(IRepositoryWrapper repositoryWrapper, RepositoryContext context, IBranchClock? clock = null)
     {
         _repository = repositoryWrapper.Suppliers;
         _context = context;
+        _clock = clock ?? new BranchClock(context);
     }
 
     private int GetUserBranchId()
@@ -251,6 +255,8 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
 
             var activeDrawer = await _context.DailyClosings
                 .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+            var (effectiveBusinessUtc, _, _, _) =
+                await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
 
             foreach (var split in supplierSplits)
             {
@@ -264,7 +270,7 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
                     Reference = dto.Reference ?? split.Reference ?? $"سند صرف دفعة مورد",
                     Notes = dto.Notes,
                     CreatedByUserName = currentUserName,
-                    PaymentDate = DateTime.UtcNow,
+                    PaymentDate = effectiveBusinessUtc,
                     InsertDate = DateTime.UtcNow
                 };
                 await _context.SupplierPayments.AddAsync(payment);
@@ -308,7 +314,7 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
+                        TransactionDate = effectiveBusinessUtc,
                         Reference = $"سداد للمورد: {supplier.CompanyName}",
                         Notes = dto.Notes ?? $"سند صرف دفعة لحساب المورد ({split.Method})",
                         UserName = currentUserName,

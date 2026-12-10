@@ -654,7 +654,7 @@ public class JobCardConfiguration : IEntityTypeConfiguration<JobCard>
     public void Configure(EntityTypeBuilder<JobCard> builder)
     {
         builder.HasKey(j => j.Id);
-        builder.HasIndex(j => j.JobNumber).IsUnique();
+        builder.HasIndex(j => new { j.BranchId, j.JobNumber }).IsUnique();
         builder.HasIndex(j => j.BranchId);
         builder.HasIndex(j => j.Status);
         builder.HasIndex(j => j.CarPlate);

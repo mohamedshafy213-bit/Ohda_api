@@ -31,6 +31,7 @@ public class PurchaseDto : BaseDto
     public string? InvoiceImageUrl { get; set; }
     public string? Notes { get; set; }
     public string? CreatedByUserName { get; set; }
+    public string? DraftPayloadJson { get; set; }
 
     public int ItemsCount { get; set; }
     public List<PurchaseItemDto> Items { get; set; } = new();

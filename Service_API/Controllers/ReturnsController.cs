@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using Service_API.Filters;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -23,17 +24,20 @@ public class ReturnsController : ControllerBase
     private readonly IInventoryAllocationService _allocationService;
     private readonly ISystemClock _clock;
     private readonly IRepositoryWrapper _repositoryWrapper;
+    private readonly IBranchClock _branchClock;
 
     public ReturnsController(
         RepositoryContext context,
         IInventoryAllocationService allocationService,
         ISystemClock clock,
-        IRepositoryWrapper repositoryWrapper)
+        IRepositoryWrapper repositoryWrapper,
+        IBranchClock? branchClock = null)
     {
         _context = context;
         _allocationService = allocationService;
         _clock = clock;
         _repositoryWrapper = repositoryWrapper;
+        _branchClock = branchClock ?? clock as IBranchClock ?? new BranchClock(context);
     }
 
     private int GetUserBranchId()
@@ -308,7 +312,8 @@ public class ReturnsController : ControllerBase
         var utcNow = _clock.UtcNow;
 
         // Always enforce open-period posting date (never backdate into a closed month)
-        var postingDate = utcNow;
+        var (postingDate, _, _, _) =
+            await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _branchClock, branchId);
         var returnNumber = $"RET-{postingDate:yyyyMMdd}-{Random.Shared.Next(1000, 9999)}";
 
         await using var transaction = await _context.Database.BeginTransactionAsync();

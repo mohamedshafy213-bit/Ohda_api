@@ -279,9 +279,11 @@ public class MultiBranchIsolationTests
         await context.SaveChangesAsync();
         Assert.Equal(305, newCat.BranchId);
 
-        // Cross-tenant create block test: Branch 305 user cannot create for Branch 999
+        // A tenant cannot create a record under another branch. New records are stamped
+        // with the authenticated branch instead of trusting the caller-supplied BranchId.
         var rogueCat = new Category { Name = "Rogue", BranchId = 999 };
         await context.Categories.AddAsync(rogueCat);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync());
+        await context.SaveChangesAsync();
+        Assert.Equal(305, rogueCat.BranchId);
     }
 }

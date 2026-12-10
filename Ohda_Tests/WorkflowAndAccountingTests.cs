@@ -2,6 +2,7 @@ using ClosedXML.Excel;
 using Contracts.DTOs.Branch;
 using Contracts.DTOs.Damage;
 using Contracts.DTOs.Expense;
+using Contracts.DTOs.Finance;
 using Contracts.DTOs.Inventory;
 using Contracts.DTOs.JobCard;
 using Contracts.DTOs.Pos;
@@ -10,6 +11,7 @@ using Contracts.DTOs.Return;
 using Contracts.Interfaces.Services;
 using Contracts.Responses;
 using Entities.Models.Databases;
+using Entities.Models.Databases.PostgresDb;
 using Entities.Models.Enums;
 using Entities.Models.Tables;
 using Entities.Models.Extensions;
@@ -28,6 +30,8 @@ using Service_API.Controllers;
 using Service_API.Services;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
+using Contracts.DTOs.Closing;
 using Xunit;
 
 namespace Ohda_Tests;
@@ -80,6 +84,27 @@ public class WorkflowAndAccountingTests
         var ctx = new RepositoryContext(opts, config, null, tenant.Object);
         ctx.Database.EnsureCreated();
         return ctx;
+    }
+
+    [Fact]
+    public void JobCardNumbers_AreUniquePerBranchRatherThanGlobally()
+    {
+        var options = new DbContextOptionsBuilder<PostgresContext>()
+            .UseInMemoryDatabase(nameof(JobCardNumbers_AreUniquePerBranchRatherThanGlobally))
+            .Options;
+        var config = new ConfigurationBuilder().Build();
+        var tenant = new Mock<ICurrentTenant>();
+        tenant.Setup(current => current.IsSuperAdmin).Returns(true);
+        tenant.Setup(current => current.BranchId).Returns(1);
+        using var ctx = new PostgresContext(options, config, null, tenant.Object);
+        var indexes = ctx.Model.FindEntityType(typeof(JobCard))!.GetIndexes();
+
+        Assert.Contains(indexes, index => index.IsUnique
+            && index.Properties.Select(property => property.Name)
+                .SequenceEqual(new[] { nameof(JobCard.BranchId), nameof(JobCard.JobNumber) }));
+        Assert.DoesNotContain(indexes, index => index.IsUnique
+            && index.Properties.Select(property => property.Name)
+                .SequenceEqual(new[] { nameof(JobCard.JobNumber) }));
     }
 
     private static void SetUser(ControllerBase controller, int branchId, string role = "Admin", string userName = "tester")
@@ -342,6 +367,228 @@ public class WorkflowAndAccountingTests
     }
 
     [Fact]
+    public async Task BranchOperationsGate_AllowsPostingWhenBackdatedBusinessDayIsOpen()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BranchOperationsGate_AllowsPostingWhenBackdatedBusinessDayIsOpen));
+        var today = new DateTime(2026, 6, 15);
+        await ctx.Branches.AddAsync(new Branch
+        {
+            Id = 1,
+            Name = "الفرع الرئيسي",
+            Code = "MAIN",
+            Currency = "EGP",
+            TimeZone = "Africa/Cairo",
+            IsActive = true
+        });
+        await ctx.DailyClosings.AddAsync(new DailyClosing
+        {
+            BranchId = 1,
+            ClosingDate = today.AddDays(-2),
+            Status = CashDrawerStatus.Open,
+            IsBackdatedWorkingDay = true,
+            OpenedAt = new DateTime(2026, 6, 13, 10, 0, 0, DateTimeKind.Utc)
+        });
+        await ctx.SaveChangesAsync();
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var operations = new BranchOperationsService(ctx, new FakeClock(), cache);
+
+        Assert.Null(await operations.CheckPostingGateAsync(1, requiresDrawer: true));
+        var status = await operations.GetStatusAsync(1);
+        Assert.True(status.IsBackdatedActive);
+        Assert.Equal(today.AddDays(-2), status.ActiveBusinessDate);
+    }
+
+    [Fact]
+    public async Task BusinessDateHelper_UsesOpenBackdatedDrawerDateForNewTransactions()
+    {
+        using var ctx = CreateInMemoryContext(nameof(BusinessDateHelper_UsesOpenBackdatedDrawerDateForNewTransactions));
+        var clock = new FakeClock
+        {
+            UtcNow = new DateTime(2026, 6, 16, 10, 0, 0, DateTimeKind.Utc)
+        };
+        var businessDate = new DateTime(2026, 6, 13);
+        var drawer = new DailyClosing
+        {
+            BranchId = 1,
+            ClosingDate = businessDate,
+            Status = CashDrawerStatus.Open,
+            IsBackdatedWorkingDay = true,
+            OpenedAt = clock.UtcNow
+        };
+        await ctx.DailyClosings.AddAsync(drawer);
+        await ctx.SaveChangesAsync();
+
+        var (effectiveUtc, effectiveLocal, effectiveDate, activeDrawer) =
+            await BusinessDateHelper.ResolveActiveBusinessDateAsync(ctx, clock, 1);
+
+        Assert.Equal(businessDate, effectiveDate);
+        Assert.Equal(businessDate, effectiveLocal.Date);
+        Assert.Equal(drawer.Id, activeDrawer?.Id);
+        Assert.NotEqual(clock.UtcNow, effectiveUtc);
+    }
+
+    [Fact]
+    public async Task DailyDetail_UsesJobBusinessDateInsteadOfRecordCreationTimestamp()
+    {
+        using var ctx = CreateInMemoryContext(nameof(DailyDetail_UsesJobBusinessDateInsteadOfRecordCreationTimestamp));
+        var clock = new FakeClock();
+        var businessDay = new DateTime(2026, 6, 13);
+        var job = new JobCard
+        {
+            BranchId = 1,
+            BookingId = 1,
+            JobNumber = "JOB-BUSINESS-DATE-1",
+            CustomerName = "Test client",
+            CarPlate = "TEST-1",
+            BusinessDate = new DateTime(2026, 6, 13, 10, 0, 0, DateTimeKind.Utc),
+            InsertDate = clock.UtcNow,
+            TotalAmount = 300m,
+            PaidAmount = 100m,
+            RemainingBalance = 200m
+        };
+        await ctx.JobCards.AddAsync(job);
+        await ctx.SaveChangesAsync();
+
+        var controller = new FinanceController(ctx, clock);
+        SetUser(controller, 1);
+        var backdated = await controller.GetDailyDetail(businessDay);
+        var today = await controller.GetDailyDetail(clock.CairoToday);
+
+        var backdatedPayload = Assert.IsType<SingleObjectResponseModel<object>>(((OkObjectResult)backdated).Value);
+        var todayPayload = Assert.IsType<SingleObjectResponseModel<object>>(((OkObjectResult)today).Value);
+        using var backdatedJson = JsonDocument.Parse(JsonSerializer.Serialize(backdatedPayload.SingleObject));
+        using var todayJson = JsonDocument.Parse(JsonSerializer.Serialize(todayPayload.SingleObject));
+        Assert.Single(backdatedJson.RootElement.GetProperty("jobs").EnumerateArray());
+        Assert.Empty(todayJson.RootElement.GetProperty("jobs").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task MonthPreview_UsesJobBusinessDateInsteadOfRecordCreationTimestamp()
+    {
+        using var ctx = CreateInMemoryContext(nameof(MonthPreview_UsesJobBusinessDateInsteadOfRecordCreationTimestamp));
+        var clock = new FakeClock();
+        await ctx.JobCards.AddAsync(new JobCard
+        {
+            BranchId = 1,
+            BookingId = 1,
+            JobNumber = "JOB-MONTH-BUSINESS-DATE-1",
+            CustomerName = "Test client",
+            CarPlate = "TEST-2",
+            BusinessDate = new DateTime(2026, 6, 13, 10, 0, 0, DateTimeKind.Utc),
+            InsertDate = new DateTime(2026, 7, 1, 10, 0, 0, DateTimeKind.Utc),
+            TotalAmount = 300m,
+            PaidAmount = 0m,
+            RemainingBalance = 300m
+        });
+        await ctx.SaveChangesAsync();
+
+        var controller = new MonthClosingController(ctx, clock);
+        SetUser(controller, 1);
+        var result = await controller.GetMonthClosingPreview(6, 2026);
+
+        var response = Assert.IsType<SingleObjectResponseModel<MonthClosingSummaryDto>>(((OkObjectResult)result).Value);
+        Assert.Equal(300m, response.SingleObject!.TotalInvoiced);
+        Assert.Equal(300m, response.SingleObject.TotalUnpaid);
+    }
+
+    [Fact]
+    public async Task FinanceController_ReopensSelectedClosedBusinessDateForPosting()
+    {
+        using var ctx = CreateInMemoryContext(nameof(FinanceController_ReopensSelectedClosedBusinessDateForPosting));
+        var clock = new FakeClock();
+        var today = clock.CairoToday;
+        var businessDate = today.AddDays(-2);
+        await ctx.Branches.AddAsync(new Branch
+        {
+            Id = 1,
+            Name = "الفرع الرئيسي",
+            Code = "MAIN",
+            Currency = "EGP",
+            TimeZone = "Africa/Cairo",
+            IsActive = true
+        });
+        var cashAccount = new FinancialAccount
+        {
+            BranchId = 1,
+            Name = "الخزينة الرئيسية",
+            AccountType = FinancialAccountType.CashBox,
+            CurrentBalance = 500m,
+            IsActive = true
+        };
+        var bankAccount = new FinancialAccount
+        {
+            BranchId = 1,
+            Name = "الحساب البنكي",
+            AccountType = FinancialAccountType.BankAccount,
+            IsActive = true
+        };
+        await ctx.FinancialAccounts.AddAsync(cashAccount);
+        await ctx.FinancialAccounts.AddAsync(bankAccount);
+        var closedDay = new DailyClosing
+        {
+            BranchId = 1,
+            Account = cashAccount,
+            ClosingDate = businessDate,
+            Status = CashDrawerStatus.Closed,
+            OpeningCash = 250m,
+            OpeningVisa = 75m,
+            OpeningInstaPay = 25m,
+            OpeningBalance = 350m,
+            ActualCash = 300m
+        };
+        await ctx.Periods.AddAsync(new Period
+        {
+            BranchId = 1,
+            Year = businessDate.Year,
+            Month = businessDate.Month,
+            StartDate = new DateTime(businessDate.Year, businessDate.Month, 1),
+            EndDate = new DateTime(businessDate.Year, businessDate.Month,
+                DateTime.DaysInMonth(businessDate.Year, businessDate.Month)),
+            Status = AccountingPeriodStatus.Open,
+            OpenedAt = clock.UtcNow
+        });
+        await ctx.DailyClosings.AddAsync(closedDay);
+        await ctx.SaveChangesAsync();
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var operations = new BranchOperationsService(ctx, clock, cache);
+        var controller = new FinanceController(ctx, clock, operations, new AuditTrailService(ctx, clock));
+        SetUser(controller, branchId: 1);
+
+        var result = await controller.OpenCashDrawer(new OpenCashDrawerDto
+        {
+            BusinessDate = businessDate,
+            OpeningCash = 999m,
+            OpeningVisa = 999m,
+            OpeningInstaPay = 999m,
+            ReopenIfClosed = true,
+            Notes = "Regression test backdated reopening"
+        });
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(CashDrawerStatus.Open, closedDay.Status);
+        Assert.True(closedDay.IsBackdatedWorkingDay);
+        Assert.Equal(250m, closedDay.OpeningCash);
+        Assert.Equal(75m, closedDay.OpeningVisa);
+        Assert.Equal(25m, closedDay.OpeningInstaPay);
+        Assert.Null(await operations.CheckPostingGateAsync(1, requiresDrawer: true));
+
+        var transferResult = await controller.TransferFunds(new AccountTransferDto
+        {
+            FromAccountId = cashAccount.Id,
+            ToAccountId = bankAccount.Id,
+            Amount = 25m,
+            TransferDate = today
+        });
+        Assert.IsType<OkObjectResult>(transferResult);
+        var transferTransactions = await ctx.FinancialTransactions.ToListAsync();
+        Assert.Equal(2, transferTransactions.Count);
+        foreach (var transfer in transferTransactions)
+            Assert.Equal(businessDate, (await clock.ToLocalAsync(1, transfer.TransactionDate)).Date);
+    }
+
+    [Fact]
     public async Task LegacyPeriodInitialization_DeduplicatesClosingsAndCreatesOnlyOneCurrentPeriod()
     {
         using var ctx = CreateInMemoryContext(nameof(LegacyPeriodInitialization_DeduplicatesClosingsAndCreatesOnlyOneCurrentPeriod));
@@ -569,6 +816,15 @@ public class WorkflowAndAccountingTests
         period.Month = 6;
         period.StartDate = new DateTime(2026, 6, 1);
         period.EndDate = new DateTime(2026, 6, 30);
+        await ctx.DailyClosings.AddAsync(new DailyClosing
+        {
+            BranchId = branch.Id,
+            ClosingDate = new DateTime(2026, 6, 15),
+            Status = CashDrawerStatus.Open,
+            OpeningBalance = 5000m,
+            ExpectedCash = 5000m,
+            OpenedAt = new DateTime(2026, 6, 15, 8, 0, 0, DateTimeKind.Utc)
+        });
         var bay = new Bay { BranchId = branch.Id, Name = "رافعة التعديل" };
         await ctx.Bays.AddAsync(bay);
         await ctx.SaveChangesAsync();
@@ -1149,6 +1405,9 @@ public class WorkflowAndAccountingTests
         var (_, cat, sup, cash1, c1) = await SeedBranchAsync(ctx, 1, 5000m);
         var (_, _, _, cash2, c2) = await SeedBranchAsync(ctx, 2, 5000m);
         var clock = new FakeClock { UtcNow = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc) };
+        var activeDrawer = await ctx.DailyClosings.FirstAsync(d => d.BranchId == 1 && d.Status == CashDrawerStatus.Open);
+        activeDrawer.ClosingDate = clock.CairoToday;
+        await ctx.SaveChangesAsync();
 
         await ctx.MonthClosings.AddAsync(new MonthClosing { BranchId = 1, Month = 5, Year = 2026, IsLocked = true, NetProfit = 1234m });
         var jcMay = new JobCard { BranchId = 1, JobNumber = "JOB-MAY", ClientId = c1.Id, CustomerName = c1.Name, CarPlate = "1", TotalAmount = 300m, PaidAmount = 300m, InsertDate = new DateTime(2026, 5, 10) };

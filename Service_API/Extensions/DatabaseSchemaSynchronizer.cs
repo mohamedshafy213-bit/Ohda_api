@@ -28,6 +28,19 @@ public static class DatabaseSchemaSynchronizer
     {
         if (context.Database.IsNpgsql())
         {
+            await ExecuteSqlSafeAsync(context, @"
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_constraint
+                        WHERE conname = 'ix_job_cards_job_number'
+                          AND conrelid = 'job_cards'::regclass) THEN
+                        ALTER TABLE job_cards DROP CONSTRAINT ix_job_cards_job_number;
+                    END IF;
+                END $$;
+                DROP INDEX IF EXISTS ix_job_cards_job_number;
+                CREATE UNIQUE INDEX IF NOT EXISTS ix_job_cards_branch_id_job_number
+                    ON job_cards (branch_id, job_number);",
+                "Scope job numbers to their branch");
             await ExecuteSqlSafeAsync(context, "CREATE UNIQUE INDEX IF NOT EXISTS ix_periods_branch_id_year_month ON periods (branch_id, year, month);", "Period month uniqueness index");
             await ExecuteSqlSafeAsync(context, "CREATE INDEX IF NOT EXISTS ix_periods_branch_id_status ON periods (branch_id, status);", "Period status index");
             await ExecuteSqlSafeAsync(context, "CREATE INDEX IF NOT EXISTS ix_periods_branch_id_start_date_end_date ON periods (branch_id, start_date, end_date);", "Period date index");
@@ -45,6 +58,15 @@ public static class DatabaseSchemaSynchronizer
         }
         else if (context.Database.IsSqlServer())
         {
+            await ExecuteSqlSafeAsync(context, @"
+                IF OBJECT_ID(N'[JobCards]', N'U') IS NOT NULL
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_JobCards_JobNumber' AND [object_id] = OBJECT_ID(N'[JobCards]'))
+                        DROP INDEX [IX_JobCards_JobNumber] ON [JobCards];
+                    IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_JobCards_BranchId_JobNumber' AND [object_id] = OBJECT_ID(N'[JobCards]'))
+                        CREATE UNIQUE INDEX [IX_JobCards_BranchId_JobNumber] ON [JobCards] ([BranchId], [JobNumber]);
+                END;",
+                "Scope job numbers to their branch");
             await ExecuteSqlSafeAsync(context, @"
                 IF OBJECT_ID(N'[Periods]', N'U') IS NOT NULL AND NOT EXISTS
                     (SELECT 1 FROM sys.indexes WHERE [name] = N'IX_Periods_OneOpenPerBranch')

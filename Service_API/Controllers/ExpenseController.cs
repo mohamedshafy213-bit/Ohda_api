@@ -1,4 +1,5 @@
 using Contracts.DTOs.Expense;
+using Contracts.Interfaces.Services;
 using Contracts.Responses;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Service_API.Filters;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -19,11 +21,13 @@ public class ExpenseController : ControllerBase
 {
     private readonly RepositoryContext _context;
     private readonly IWebHostEnvironment _env;
+    private readonly IBranchClock _clock;
 
-    public ExpenseController(RepositoryContext context, IWebHostEnvironment env)
+    public ExpenseController(RepositoryContext context, IWebHostEnvironment env, IBranchClock? clock = null)
     {
         _context = context;
         _env = env;
+        _clock = clock ?? new BranchClock(context);
     }
 
     [HttpGet]
@@ -106,7 +110,8 @@ public class ExpenseController : ControllerBase
         }
 
         var branchId = GetCurrentBranchId();
-        var expDate = dto.ExpenseDate ?? DateTime.UtcNow;
+        var (effectiveBusinessUtc, _, _, activeDrawer) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+        var expDate = dto.ExpenseDate ?? effectiveBusinessUtc;
 
         var isMonthLocked = await _context.MonthClosings.AnyAsync(c => c.BranchId == branchId && !c.IsDeleted && c.IsLocked && c.Month == expDate.Month && c.Year == expDate.Year);
         if (isMonthLocked)
@@ -127,7 +132,7 @@ public class ExpenseController : ControllerBase
             IsRecurring = dto.IsRecurring,
             UserId = userId,
             UserName = userName,
-            InsertDate = DateTime.UtcNow
+            InsertDate = effectiveBusinessUtc
         };
 
         await _context.Expenses.AddAsync(expense);
@@ -145,9 +150,6 @@ public class ExpenseController : ControllerBase
                         Amount = dto.Amount
                     }
                 };
-
-            var activeDrawer = await _context.DailyClosings
-                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
 
             foreach (var split in expenseSplits)
             {
@@ -183,11 +185,11 @@ public class ExpenseController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
+                        TransactionDate = expense.ExpenseDate,
                         Reference = $"تسجيل مصروف: {dto.InvoiceNumber ?? dto.Notes ?? dto.ExpenseType.ToString()}",
                         Notes = $"طريقة الدفع: {split.Method}",
                         UserName = userName,
-                        InsertDate = DateTime.UtcNow
+                        InsertDate = effectiveBusinessUtc
                     };
                     await _context.FinancialTransactions.AddAsync(finTx);
                 }

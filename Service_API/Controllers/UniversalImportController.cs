@@ -1297,7 +1297,7 @@ public class UniversalImportController : ControllerBase
 
             var existingJob = await _context.JobCards
                 .IgnoreQueryFilters()
-                .FirstOrDefaultAsync(j => j.BranchId == branchId && !j.IsDeleted && j.JobNumber == invNum);
+                .FirstOrDefaultAsync(j => j.BranchId == branchId && j.JobNumber == invNum);
 
             if (existingJob != null)
             {
@@ -1598,7 +1598,7 @@ public class UniversalImportController : ControllerBase
 
                 var existingJob = await _context.JobCards
                     .IgnoreQueryFilters()
-                    .FirstOrDefaultAsync(j => j.BranchId == branchId && !j.IsDeleted && j.JobNumber == doc.InvoiceNumber);
+                    .FirstOrDefaultAsync(j => j.BranchId == branchId && j.JobNumber == doc.InvoiceNumber);
 
                 if (existingJob != null)
                 {

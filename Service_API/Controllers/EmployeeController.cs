@@ -1,4 +1,5 @@
 using Contracts.DTOs.HR;
+using Contracts.Interfaces.Services;
 using Contracts.Responses;
 using Entities.Models.Databases;
 using Entities.Models.Enums;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Service_API.Filters;
+using Service_API.Services;
 
 namespace Service_API.Controllers;
 
@@ -16,10 +18,12 @@ namespace Service_API.Controllers;
 public class EmployeeController : ControllerBase
 {
     private readonly RepositoryContext _context;
+    private readonly IBranchClock _clock;
 
-    public EmployeeController(RepositoryContext context)
+    public EmployeeController(RepositoryContext context, IBranchClock? clock = null)
     {
         _context = context;
+        _clock = clock ?? new BranchClock(context);
     }
 
     // ==========================================
@@ -474,7 +478,12 @@ public class EmployeeController : ControllerBase
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "هذا الراتب مسجل كمدفوع بالفعل." });
 
         var userName = User.Identity?.Name ?? "Admin";
-        var payDate = dto.PaymentDate ?? DateTime.UtcNow;
+        var branchId = payroll.BranchId > 0 ? payroll.BranchId : GetCurrentBranchId();
+        var (effectiveBusinessUtc, _, _, businessDayDrawer) =
+            await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+        var payDate = businessDayDrawer?.IsBackdatedWorkingDay == true
+            ? effectiveBusinessUtc
+            : dto.PaymentDate ?? _clock.UtcNow;
 
         if (dto.Amount.HasValue && dto.Amount.Value > 0)
         {
@@ -488,7 +497,6 @@ public class EmployeeController : ControllerBase
         payroll.LastUpdate = DateTime.UtcNow;
 
         // 2. Automatically record this Salary as an Expense in the Expense table!
-        var branchId = payroll.BranchId > 0 ? payroll.BranchId : GetCurrentBranchId();
         var expense = new Expense
         {
             BranchId = branchId,
@@ -539,7 +547,7 @@ public class EmployeeController : ControllerBase
                     Amount = payroll.NetSalary,
                     BalanceBefore = balBefore,
                     BalanceAfter = account.CurrentBalance,
-                    TransactionDate = DateTime.UtcNow,
+                    TransactionDate = payDate,
                     Reference = $"صرف راتب شهر {payroll.Month}/{payroll.Year} - {payroll.Employee?.Name}",
                     Notes = $"طريقة الصرف: {dto.PaymentMethod}",
                     UserName = userName,
@@ -584,10 +592,14 @@ public class EmployeeController : ControllerBase
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود." });
 
         int branchId = emp.BranchId > 0 ? emp.BranchId : GetCurrentBranchId();
-        var now = DateTime.UtcNow;
+        var now = _clock.UtcNow;
         int m = dto.Month > 0 ? dto.Month : now.Month;
         int y = dto.Year > 0 ? dto.Year : now.Year;
-        var payDate = dto.PaymentDate ?? now;
+        var (effectiveBusinessUtc, _, _, businessDayDrawer) =
+            await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+        var payDate = businessDayDrawer?.IsBackdatedWorkingDay == true
+            ? effectiveBusinessUtc
+            : dto.PaymentDate ?? now;
         var userName = User.Identity?.Name ?? "Admin";
 
         // Find or create payroll record for this employee and month
@@ -735,7 +747,7 @@ public class EmployeeController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = DateTime.UtcNow,
+                        TransactionDate = payDate,
                         Reference = $"صرف راتب {emp.Name} - {m}/{y}",
                         Notes = $"طريقة الدفع: {split.Method}",
                         UserName = userName,

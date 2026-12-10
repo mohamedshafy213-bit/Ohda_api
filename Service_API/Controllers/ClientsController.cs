@@ -1128,8 +1128,7 @@ public class ClientsController : ControllerBase
                     }
                 };
 
-            var activeDrawer = await _context.DailyClosings
-                .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+            var (effectiveBusinessUtc, _, _, activeDrawer) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
 
             foreach (var split in clientSplits)
             {
@@ -1144,8 +1143,8 @@ public class ClientsController : ControllerBase
                     Reference = dto.Reference ?? split.Reference ?? $"سند قبض دفعة عميل",
                     Notes = dto.Notes,
                     CreatedByUserName = currentUserName,
-                    PaymentDate = _clock.UtcNow,
-                    InsertDate = _clock.UtcNow
+                    PaymentDate = effectiveBusinessUtc,
+                    InsertDate = effectiveBusinessUtc
                 };
                 await _context.ClientPayments.AddAsync(payment);
 
@@ -1179,12 +1178,12 @@ public class ClientsController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = _clock.UtcNow,
+                        TransactionDate = effectiveBusinessUtc,
                         Reference = $"تحصيل من العميل: {client.Name}",
                         JobCardId = dto.JobCardId,
                         Notes = dto.Notes ?? $"سداد دفعة لحساب العميل ({split.Method})",
                         UserName = currentUserName,
-                        InsertDate = _clock.UtcNow
+                        InsertDate = effectiveBusinessUtc
                     };
                     await _context.FinancialTransactions.AddAsync(finTx);
                 }

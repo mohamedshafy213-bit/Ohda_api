@@ -133,6 +133,7 @@ public class JobCardController : ControllerBase
     }
 
     [HttpPut("{id}/customer-details")]
+    [PostingGate]
     public async Task<IActionResult> UpdateCustomerDetails(
         [FromRoute] int id,
         [FromBody] JobCardCustomerDetailsUpdateDto dto)
@@ -169,6 +170,9 @@ public class JobCardController : ControllerBase
             j => j.Id == id && j.BranchId == branchId && !j.IsDeleted);
         if (job == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الفاتورة غير موجودة." });
+
+        if (await IsBackdatedDrawerForAnotherInvoiceDayAsync(job))
+            return Conflict(new { code = "INVOICE_BUSINESS_DATE_MISMATCH", message = "لا يمكن تعديل فاتورة تخص يوم عمل مختلف أثناء فتح يومية سابقة. افتح يوم الفاتورة أولاً." });
 
         var before = new
         {
@@ -249,20 +253,19 @@ public class JobCardController : ControllerBase
             });
         }
 
-        if (dto.InitialPaidAmount is > 0)
-        {
-            var gate = await _operations.CheckPostingGateAsync(
-                currentBranchId,
-                requiresDrawer: true,
-                cancellationToken: HttpContext.RequestAborted);
-            if (gate != null)
-                return Conflict(new { code = gate.Code, message = gate.Message, redirectTo = gate.RedirectTo });
-        }
+        var createGate = await _operations.CheckPostingGateAsync(currentBranchId, requiresDrawer: true, cancellationToken: HttpContext.RequestAborted);
+        if (createGate != null)
+            return Conflict(new { code = createGate.Code, message = createGate.Message, redirectTo = createGate.RedirectTo });
 
         if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان." });
 
         var userName = User.Identity?.Name ?? "Admin";
+        var (effectiveBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(
+            _context,
+            _clock,
+            currentBranchId,
+            HttpContext.RequestAborted);
         long? userId = null;
         var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
         if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
@@ -270,12 +273,15 @@ public class JobCardController : ControllerBase
         // Generate Job Number: JOB-YYMM-XXXX
         var localNow = await _clock.GetLocalNowAsync(booking.BranchId > 0 ? booking.BranchId : GetBranchId());
         var datePrefix = $"JOB-{localNow:yyMM}";
-        var countThisMonth = await _context.JobCards.IgnoreQueryFilters().CountAsync(j => j.JobNumber.StartsWith(datePrefix));
+        var jobBranchId = booking.BranchId > 0 ? booking.BranchId : currentBranchId;
+        var countThisMonth = await _context.JobCards.IgnoreQueryFilters()
+            .CountAsync(j => j.BranchId == jobBranchId && j.JobNumber.StartsWith(datePrefix));
         var jobNumber = $"{datePrefix}-{(countThisMonth + 1):D4}";
 
         var job = new JobCard
         {
-            BranchId = booking.BranchId > 0 ? booking.BranchId : GetBranchId(),
+            BranchId = jobBranchId,
+            BusinessDate = effectiveBusinessUtc,
             JobNumber = jobNumber,
             BookingId = booking.Id,
             ClientId = dto.ClientId,
@@ -351,7 +357,7 @@ public class JobCardController : ControllerBase
             {
                 Amount = paid,
                 PaymentMethod = job.PaymentMethod.Value,
-                PaymentDate = _clock.UtcNow,
+                PaymentDate = effectiveBusinessUtc,
                 Reference = "دفعة أولى عند فتح أمر الشغل",
                 UserId = userId,
                 UserName = userName,
@@ -480,7 +486,7 @@ public class JobCardController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = _clock.UtcNow,
+                        TransactionDate = effectiveBusinessUtc,
                         Reference = $"تحصيل دفعة أولى لأمر الشغل #{job.JobNumber}",
                         JobCardId = job.Id,
                         Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
@@ -548,6 +554,10 @@ public class JobCardController : ControllerBase
     [HttpPut("{id}")]
     public async Task<IActionResult> Update([FromRoute] int id, [FromBody] JobCardUpdateDto dto)
     {
+        var updateGate = await _operations.CheckPostingGateAsync(GetBranchId(), requiresDrawer: true, cancellationToken: HttpContext.RequestAborted);
+        if (updateGate != null)
+            return Conflict(new { code = updateGate.Code, message = updateGate.Message, redirectTo = updateGate.RedirectTo });
+
         try
         {
             var job = await _context.JobCards
@@ -559,6 +569,9 @@ public class JobCardController : ControllerBase
 
             if (job == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+            if (await IsBackdatedDrawerForAnotherInvoiceDayAsync(job))
+                return Conflict(new { code = "INVOICE_BUSINESS_DATE_MISMATCH", message = "لا يمكن تعديل فاتورة تخص يوم عمل مختلف أثناء فتح يومية سابقة. افتح يوم الفاتورة أولاً." });
 
             if (job.IsStockDeducted
                 || job.Status == JobCardStatus.Done
@@ -700,7 +713,7 @@ public class JobCardController : ControllerBase
 
         var gateFailure = await _operations.CheckPostingGateAsync(
             job.BranchId,
-            requiresDrawer: false,
+            requiresDrawer: true,
             HttpContext.RequestAborted);
         if (gateFailure != null)
         {
@@ -1082,7 +1095,7 @@ public class JobCardController : ControllerBase
     }
 
     [HttpPost("status")]
-    [PostingGate(requiresDrawer: false)]
+    [PostingGate]
     public async Task<IActionResult> UpdateStatus([FromBody] JobCardStatusUpdateDto dto)
     {
         try
@@ -1096,6 +1109,9 @@ public class JobCardController : ControllerBase
 
             if (job == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
+
+            if (await IsBackdatedDrawerForAnotherInvoiceDayAsync(job))
+                return Conflict(new { code = "INVOICE_BUSINESS_DATE_MISMATCH", message = "لا يمكن تعديل فاتورة تخص يوم عمل مختلف أثناء فتح يومية سابقة. افتح يوم الفاتورة أولاً." });
 
             var previousStatus = job.Status;
             var stockWasDeducted = job.IsStockDeducted;
@@ -1276,6 +1292,11 @@ public class JobCardController : ControllerBase
                 : new List<Contracts.DTOs.Finance.PaymentSplitDto> { new Contracts.DTOs.Finance.PaymentSplitDto { Method = dto.PaymentMethod, Amount = dto.Amount } };
 
             decimal totalPaidThisBatch = splitList.Sum(s => s.Amount);
+            var (effectiveBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(
+                _context,
+                _clock,
+                job.BranchId,
+                HttpContext.RequestAborted);
 
             var activeDrawer = await _context.DailyClosings
                 .FirstOrDefaultAsync(d => d.BranchId == job.BranchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
@@ -1287,7 +1308,7 @@ public class JobCardController : ControllerBase
                     JobCardId = job.Id,
                     Amount = split.Amount,
                     PaymentMethod = split.Method,
-                    PaymentDate = _clock.UtcNow,
+                    PaymentDate = effectiveBusinessUtc,
                     Reference = dto.Reference ?? split.Reference,
                     Notes = dto.Notes,
                     UserId = userId,
@@ -1321,7 +1342,7 @@ public class JobCardController : ControllerBase
                         Amount = split.Amount,
                         BalanceBefore = balanceBefore,
                         BalanceAfter = account.CurrentBalance,
-                        TransactionDate = _clock.UtcNow,
+                        TransactionDate = effectiveBusinessUtc,
                         Reference = $"تحصيل دفعة لأمر الشغل #{job.JobNumber}",
                         JobCardId = job.Id,
                         Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
@@ -1556,6 +1577,24 @@ public class JobCardController : ControllerBase
         );
     }
 
+    private async Task<bool> IsBackdatedDrawerForAnotherInvoiceDayAsync(JobCard job)
+    {
+        var localToday = await _clock.GetLocalTodayAsync(job.BranchId, HttpContext.RequestAborted);
+        var activeDrawer = await _context.DailyClosings
+            .Where(drawer => drawer.BranchId == job.BranchId && !drawer.IsDeleted && drawer.Status == CashDrawerStatus.Open)
+            .OrderByDescending(drawer => drawer.IsBackdatedWorkingDay)
+            .ThenByDescending(drawer => drawer.ClosingDate)
+            .FirstOrDefaultAsync(HttpContext.RequestAborted);
+        if (activeDrawer == null || activeDrawer.ClosingDate.Date >= localToday)
+            return false;
+
+        var invoiceTimestamp = job.BusinessDate ?? job.InsertDate;
+        if (!invoiceTimestamp.HasValue)
+            return true;
+        var invoiceBusinessDay = await _clock.ToLocalAsync(job.BranchId, invoiceTimestamp.Value, HttpContext.RequestAborted);
+        return invoiceBusinessDay.Date != activeDrawer.ClosingDate.Date;
+    }
+
     private JobCardDto MapToDto(JobCard j)
     {
         var normPhone = _whatsAppService.NormalizePhone(j.CustomerPhone);
@@ -1590,7 +1629,7 @@ public class JobCardController : ControllerBase
             Source = j.Source,
             RawImportedText = j.RawImportedText,
             ClosedDate = j.ClosedDate,
-            InsertDate = j.InsertDate,
+            InsertDate = j.BusinessDate ?? j.InsertDate,
             UserId = j.UserId,
             UserName = j.UserName,
             Services = j.Services.Where(s => !s.IsDeleted).Select(s => new JobCardServiceDto

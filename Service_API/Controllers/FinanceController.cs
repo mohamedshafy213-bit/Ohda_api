@@ -340,6 +340,8 @@ public class FinanceController : ControllerBase
         var before = account.CurrentBalance;
         account.CurrentBalance += dto.Amount;
         account.LastUpdate = _clock.UtcNow;
+        var (postingDate, _, _, _) =
+            await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId, HttpContext.RequestAborted);
 
         var tx = new FinancialTransaction
         {
@@ -349,7 +351,7 @@ public class FinanceController : ControllerBase
             Amount = dto.Amount,
             BalanceBefore = before,
             BalanceAfter = account.CurrentBalance,
-            TransactionDate = _clock.UtcNow,
+            TransactionDate = postingDate,
             Reference = string.IsNullOrWhiteSpace(dto.Reference) ? "إيداع وتغذية رصيد" : dto.Reference.Trim(),
             Notes = string.IsNullOrWhiteSpace(dto.Notes) ? $"إضافة رصيد إلى {account.Name}" : dto.Notes.Trim(),
             UserName = userName,
@@ -426,11 +428,15 @@ public class FinanceController : ControllerBase
         if (fromAcc.CurrentBalance < dto.Amount)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"رصيد {fromAcc.Name} غير كافٍ لإتمام التحويل ({fromAcc.CurrentBalance:N2} ج.م)." });
 
-        var date = dto.TransferDate.HasValue
+        var (effectiveBusinessUtc, _, _, activeDrawer) =
+            await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId, HttpContext.RequestAborted);
+        var date = activeDrawer?.IsBackdatedWorkingDay == true
+            ? effectiveBusinessUtc
+            : dto.TransferDate.HasValue
             ? dto.TransferDate.Value.Kind == DateTimeKind.Utc
                 ? dto.TransferDate.Value
                 : await _clock.ToUtcAsync(branchId, dto.TransferDate.Value)
-            : _clock.UtcNow;
+            : effectiveBusinessUtc;
         var userName = User.Identity?.Name ?? "Admin";
 
         // From Account (Deduct)
@@ -624,37 +630,53 @@ public class FinanceController : ControllerBase
         return (totalCashIn, totalCashOut, totalVisaIn, totalVisaOut, totalInstaPayIn, totalInstaPayOut, details);
     }
 
+    private async Task<(DateTime FromUtc, DateTime ToUtc)> ResolveSessionWindowUtcAsync(int branchId, DailyClosing session, DateTime localToday)
+    {
+        var (dayStartUtc, dayEndUtc) = await BusinessDateHelper.GetLocalDayBoundsUtcAsync(_clock, branchId, session.ClosingDate.Date);
+        if (session.ClosingDate.Date < localToday)
+        {
+            return (dayStartUtc, dayEndUtc);
+        }
+
+        var fromUtc = session.OpenedAt < dayStartUtc ? session.OpenedAt : dayStartUtc;
+        var utcNow = _clock.UtcNow;
+        var toUtc = utcNow > dayEndUtc ? utcNow : dayEndUtc;
+        return (fromUtc, toUtc);
+    }
+
     [HttpGet("daily-closing/calculate")]
     public async Task<IActionResult> CalculateDailyClosing([FromQuery] int? accountId = null, [FromQuery] DateTime? date = null)
     {
         var branchId = GetCurrentBranchId();
+        var localToday = await _clock.GetLocalTodayAsync(branchId);
 
         var activeSession = await _context.DailyClosings
             .Include(c => c.Account)
             .Where(c => c.BranchId == branchId && c.Status == CashDrawerStatus.Open && !c.IsDeleted)
-            .OrderByDescending(c => c.OpenedAt)
+            .OrderByDescending(c => c.IsBackdatedWorkingDay)
+            .ThenByDescending(c => c.ClosingDate)
+            .ThenByDescending(c => c.OpenedAt)
             .FirstOrDefaultAsync();
 
         DateTime fromDate;
-        DateTime toDate = _clock.UtcNow;
+        DateTime toDate;
         DateTime closingDate;
         decimal openingCash;
         decimal openingVisa;
         decimal openingInstaPay;
 
-        if (activeSession != null)
+        if (activeSession != null && !date.HasValue)
         {
-            fromDate = activeSession.OpenedAt;
-            closingDate = (await _clock.ToLocalAsync(branchId, activeSession.OpenedAt)).Date;
+            (fromDate, toDate) = await ResolveSessionWindowUtcAsync(branchId, activeSession, localToday);
+            closingDate = activeSession.ClosingDate.Date;
             openingCash = activeSession.OpeningCash > 0 ? activeSession.OpeningCash : activeSession.OpeningBalance;
             openingVisa = activeSession.OpeningVisa;
             openingInstaPay = activeSession.OpeningInstaPay;
         }
         else
         {
-            closingDate = date?.Date ?? await _clock.GetLocalTodayAsync(branchId);
-            fromDate = await _clock.ToUtcAsync(branchId, closingDate);
-            toDate = (await _clock.ToUtcAsync(branchId, closingDate.AddDays(1))).AddTicks(-1);
+            closingDate = date?.Date ?? localToday;
+            (fromDate, toDate) = await BusinessDateHelper.GetLocalDayBoundsUtcAsync(_clock, branchId, closingDate);
 
             var cashAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
             var bankAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted);
@@ -710,6 +732,77 @@ public class FinanceController : ControllerBase
             IsDone = true,
             ReturnMessage = "تم حساب إجماليات الخزينة اليومية بنجاح",
             SingleObject = calc
+        });
+    }
+
+    [HttpGet("daily-detail")]
+    public async Task<IActionResult> GetDailyDetail([FromQuery] DateTime date)
+    {
+        var branchId = GetCurrentBranchId();
+        var localDate = date.Date;
+        var localToday = await _clock.GetLocalTodayAsync(branchId, HttpContext.RequestAborted);
+        if (localDate > localToday)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن عرض تفاصيل يوم مستقبلي." });
+
+        var (fromUtc, toUtc) = await BusinessDateHelper.GetLocalDayBoundsUtcAsync(_clock, branchId, localDate, HttpContext.RequestAborted);
+        var jobs = await _context.JobCards.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && !item.IsHistorical
+                && ((item.BusinessDate.HasValue && item.BusinessDate.Value >= fromUtc && item.BusinessDate.Value <= toUtc)
+                    || (!item.BusinessDate.HasValue && item.InsertDate >= fromUtc && item.InsertDate <= toUtc)))
+            .OrderBy(item => item.BusinessDate ?? item.InsertDate)
+            .Select(item => new { item.Id, documentNumber = item.JobNumber, customer = item.CustomerName,
+                item.CarPlate, item.CarModel, item.TotalAmount, item.PaidAmount, item.RemainingBalance,
+                date = item.BusinessDate ?? item.InsertDate, status = item.Status.ToString() })
+            .ToListAsync(HttpContext.RequestAborted);
+        var pos = await _context.PosInvoices.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && item.InvoiceDate >= fromUtc && item.InvoiceDate <= toUtc)
+            .OrderBy(item => item.InvoiceDate)
+            .Select(item => new { item.Id, documentNumber = item.InvoiceNumber, customer = item.Client == null ? "نقدي" : item.Client.Name,
+                item.NetAmount, item.PaidAmount, remainingBalance = item.NetAmount - item.PaidAmount,
+                item.PaymentMethod, date = item.InvoiceDate })
+            .ToListAsync(HttpContext.RequestAborted);
+        var purchases = await _context.Purchases.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && !item.IsDraft && item.PurchaseDate >= fromUtc && item.PurchaseDate <= toUtc)
+            .OrderBy(item => item.PurchaseDate)
+            .Select(item => new { item.Id, documentNumber = item.InvoiceNumber, supplier = item.Supplier!.CompanyName,
+                item.TotalAmount, item.PaidAmount, item.RemainingBalance, date = item.PurchaseDate })
+            .ToListAsync(HttpContext.RequestAborted);
+        var expenses = await _context.Expenses.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted
+                && ((item.ExpenseDate >= fromUtc && item.ExpenseDate <= toUtc) || (item.InsertDate >= fromUtc && item.InsertDate <= toUtc)))
+            .OrderBy(item => item.ExpenseDate)
+            .Select(item => new { item.Id, documentNumber = item.InvoiceNumber, description = item.Notes,
+                item.Amount, item.PaymentMethod, date = item.ExpenseDate })
+            .ToListAsync(HttpContext.RequestAborted);
+        var supplierPayments = await _context.SupplierPayments.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && item.PaymentDate >= fromUtc && item.PaymentDate <= toUtc)
+            .OrderBy(item => item.PaymentDate)
+            .Select(item => new { item.Id, supplier = item.Supplier!.CompanyName, item.Amount, item.PaymentMethod, date = item.PaymentDate })
+            .ToListAsync(HttpContext.RequestAborted);
+        var clientPayments = await _context.ClientPayments.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && item.PaymentDate >= fromUtc && item.PaymentDate <= toUtc)
+            .OrderBy(item => item.PaymentDate)
+            .Select(item => new { item.Id, customer = item.Client!.Name, item.Amount, item.PaymentMethod, date = item.PaymentDate })
+            .ToListAsync(HttpContext.RequestAborted);
+        var returns = await _context.ProductReturns.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && item.ReturnDate >= fromUtc && item.ReturnDate <= toUtc)
+            .OrderBy(item => item.ReturnDate)
+            .Select(item => new { item.Id, documentNumber = item.ReturnNumber, type = item.ReturnType.ToString(),
+                item.TotalAmount, date = item.ReturnDate, item.RefundMethod })
+            .ToListAsync(HttpContext.RequestAborted);
+        var damages = await _context.DamageDocuments.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted && item.Status == DamageDocumentStatus.Posted
+                && item.DamageDate >= fromUtc && item.DamageDate <= toUtc)
+            .OrderBy(item => item.DamageDate)
+            .Select(item => new { item.Id, documentNumber = item.DocumentNumber, product = item.Product!.Name,
+                item.Quantity, item.TotalCostValue, date = item.DamageDate })
+            .ToListAsync(HttpContext.RequestAborted);
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            IsDone = true,
+            ReturnMessage = "تم تحميل تفاصيل اليوم.",
+            SingleObject = new { date = localDate, jobs, pos, purchases, expenses, supplierPayments, clientPayments, returns, damages }
         });
     }
 
@@ -798,11 +891,14 @@ public class FinanceController : ControllerBase
     {
         await EnsureDefaultAccountsAsync();
         var branchId = GetCurrentBranchId();
+        var localToday = await _clock.GetLocalTodayAsync(branchId);
 
         var session = await _context.DailyClosings
             .Include(c => c.Account)
             .Where(c => c.BranchId == branchId && c.Status == CashDrawerStatus.Open && !c.IsDeleted)
-            .OrderByDescending(c => c.OpenedAt)
+            .OrderByDescending(c => c.IsBackdatedWorkingDay)
+            .ThenByDescending(c => c.ClosingDate)
+            .ThenByDescending(c => c.OpenedAt)
             .FirstOrDefaultAsync();
 
         var defaultAccount = await _context.FinancialAccounts
@@ -830,6 +926,7 @@ public class FinanceController : ControllerBase
                 SingleObject = new
                 {
                     HasActiveSession = false,
+                    RealLocalToday = localToday.ToString("yyyy-MM-dd"),
                     DefaultAccountId = defaultAccount?.Id ?? 1,
                     DefaultAccountName = defaultAccount?.Name ?? "درج الكاش والخزينة الرئيسية",
                     CurrentAccountBalance = defaultAccount?.CurrentBalance ?? 0,
@@ -841,8 +938,7 @@ public class FinanceController : ControllerBase
             });
         }
 
-        var fromDate = session.OpenedAt;
-        var toDate = _clock.UtcNow;
+        var (fromDate, toDate) = await ResolveSessionWindowUtcAsync(branchId, session, localToday);
 
         var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
         var openingVisa = session.OpeningVisa;
@@ -865,6 +961,8 @@ public class FinanceController : ControllerBase
             Id = session.Id,
             AccountId = session.AccountId,
             AccountName = session.Account?.Name ?? defaultAccount?.Name ?? "درج الكاش",
+            ClosingDate = session.ClosingDate.Date,
+            IsBackdatedWorkingDay = session.IsBackdatedWorkingDay || session.ClosingDate.Date < localToday,
             Status = session.Status,
             OpenedAt = session.OpenedAt,
             OpenedByUserName = session.OpenedByUserName ?? "المستخدم",
@@ -910,10 +1008,142 @@ public class FinanceController : ControllerBase
             SingleObject = new
             {
                 HasActiveSession = true,
+                RealLocalToday = localToday.ToString("yyyy-MM-dd"),
                 Session = dto,
                 Details = m.Details
             }
         });
+    }
+
+    private async Task<IActionResult> ReopenSessionInternalAsync(
+        DailyClosing session,
+        DateTime localToday,
+        int branchId,
+        long? userId,
+        string userName,
+        string? notes)
+    {
+        var isLockedMonth = await _context.MonthClosings.AnyAsync(c =>
+            c.BranchId == branchId && !c.IsDeleted && c.IsLocked &&
+            c.Month == session.ClosingDate.Month && c.Year == session.ClosingDate.Year);
+        if (isLockedMonth)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = $"لا يمكن إعادة فتح يوم {session.ClosingDate:yyyy-MM-dd} لأن شهر {session.ClosingDate.Month}/{session.ClosingDate.Year} مقفل ومعتمد رسمياً."
+            });
+        }
+
+        var prevStatus = session.Status.ToString();
+        session.Status = CashDrawerStatus.Open;
+        session.IsBackdatedWorkingDay = session.ClosingDate.Date < localToday;
+        session.ClosedAt = null;
+        session.ClosedByUserId = null;
+        session.ClosedByUserName = null;
+        session.IsSettled = false;
+        session.LastUpdate = _clock.UtcNow;
+        if (!string.IsNullOrWhiteSpace(notes))
+            session.Notes = string.IsNullOrWhiteSpace(session.Notes) ? notes.Trim() : $"{session.Notes} | إعادة فتح: {notes.Trim()}";
+
+        _auditTrail.Record(
+            branchId,
+            "CashDrawer.Reopened",
+            notes ?? $"إعادة فتح يوم {session.ClosingDate:yyyy-MM-dd}",
+            new { status = prevStatus, closingDate = session.ClosingDate },
+            new { status = CashDrawerStatus.Open.ToString(), closingDate = session.ClosingDate, session.IsBackdatedWorkingDay },
+            null,
+            userId?.ToString(),
+            userName,
+            HttpContext.Connection.RemoteIpAddress?.ToString());
+
+        await _context.SaveChangesAsync();
+        _operations.Invalidate(branchId);
+
+        return Ok(new SingleObjectResponseModel<object>
+        {
+            ErrorCode = Contracts.enums.ErrorCatalog.noError,
+            IsDone = true,
+            ReturnMessage = $"تم إعادة فتح درج النقدية ليوم {session.ClosingDate:yyyy-MM-dd} بنجاح! جميع الفواتير والمدفوعات والحركات المسجلة الآن ستُربط بهذا اليوم.",
+            SingleObject = new
+            {
+                SessionId = session.Id,
+                session.AccountId,
+                ClosingDate = session.ClosingDate.Date,
+                session.IsBackdatedWorkingDay,
+                session.OpeningBalance,
+                session.OpeningCash,
+                session.OpeningVisa,
+                session.OpeningInstaPay,
+                session.OpenedAt,
+                session.OpenedByUserName,
+                WasReopened = true
+            }
+        });
+    }
+
+    [HttpPost("cash-drawer/reopen")]
+    [Authorize(Roles = "Admin,SuperAdmin")]
+    public async Task<IActionResult> ReopenCashDrawer([FromBody] ReopenCashDrawerDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Notes))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "سبب إعادة فتح اليومية مطلوب." });
+
+        var branchId = GetCurrentBranchId();
+        var localToday = await _clock.GetLocalTodayAsync(branchId);
+        var userName = User.Identity?.Name ?? "Admin";
+        long? userId = null;
+        var subClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
+
+        DailyClosing? targetSession = null;
+        if (dto.SessionId.HasValue && dto.SessionId.Value > 0)
+        {
+            targetSession = await _context.DailyClosings
+                .Include(c => c.Account)
+                .FirstOrDefaultAsync(c => c.Id == dto.SessionId.Value && c.BranchId == branchId && !c.IsDeleted);
+        }
+        else if (dto.BusinessDate.HasValue)
+        {
+            var d = dto.BusinessDate.Value.Date;
+            targetSession = await _context.DailyClosings
+                .Include(c => c.Account)
+                .FirstOrDefaultAsync(c => c.BranchId == branchId && c.ClosingDate.Date == d && !c.IsDeleted);
+        }
+
+        if (targetSession == null)
+        {
+            if (dto.BusinessDate.HasValue)
+            {
+                return await OpenCashDrawer(new OpenCashDrawerDto
+                {
+                    BusinessDate = dto.BusinessDate,
+                    ReopenIfClosed = true,
+                    Notes = dto.Notes
+                });
+            }
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لم يتم العثور على يومية مطابقة لإعادة فتحها." });
+        }
+
+        var targetDate = targetSession.ClosingDate.Date;
+        var branchSettings = await _context.Branches.AsNoTracking()
+            .Where(branch => branch.Id == branchId)
+            .Select(branch => new { branch.AllowOvernightShifts })
+            .FirstOrDefaultAsync();
+        var otherOpen = await _context.DailyClosings
+            .FirstOrDefaultAsync(item => item.BranchId == branchId && !item.IsDeleted
+                && item.Status == CashDrawerStatus.Open && item.ClosingDate.Date != targetDate);
+        if (otherOpen != null && !(branchSettings?.AllowOvernightShifts ?? false))
+        {
+            return Conflict(new
+            {
+                code = "PREVIOUS_DRAWER_OPEN",
+                message = $"يوجد درج نقدية مفتوح حالياً ليوم {otherOpen.ClosingDate:yyyy-MM-dd}. أغلقه أولاً قبل فتح يوم آخر.",
+                redirectTo = "/ohda/finance"
+            });
+        }
+
+        return await ReopenSessionInternalAsync(targetSession, localToday, branchId, userId, userName, dto.Notes);
     }
 
     [HttpPost("cash-drawer/open")]
@@ -923,22 +1153,63 @@ public class FinanceController : ControllerBase
         var branchId = GetCurrentBranchId();
         await EnsureDefaultAccountsAsync(branchId);
         var localToday = await _clock.GetLocalTodayAsync(branchId);
-        var monthGate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: false);
-        if (monthGate?.Code is "MONTH_NOT_OPEN" or "MONTH_ENDED")
-            return Conflict(new { code = monthGate.Code, message = monthGate.Message, redirectTo = monthGate.RedirectTo });
+        var targetDate = (dto.BusinessDate ?? localToday).Date;
+
+        if (targetDate > localToday)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن فتح درج النقدية لتاريخ مستقبلي."
+            });
+        }
+
+        var isLockedMonth = await _context.MonthClosings.AnyAsync(c =>
+            c.BranchId == branchId && !c.IsDeleted && c.IsLocked &&
+            c.Month == targetDate.Month && c.Year == targetDate.Year);
+        if (isLockedMonth)
+        {
+            return Conflict(new
+            {
+                code = "MONTH_ENDED",
+                message = $"شهر {targetDate.Month}/{targetDate.Year} مقفل ومعتمد رسمياً. أعد فتحه من شاشة إقفال الشهر أولاً.",
+                redirectTo = "/ohda/month-closing"
+            });
+        }
+
+        var targetPeriodIsOpen = await _context.Periods.AnyAsync(period => period.BranchId == branchId
+            && !period.IsDeleted && period.Status == AccountingPeriodStatus.Open
+            && period.StartDate.Date <= targetDate && period.EndDate.Date >= targetDate);
+        if (!targetPeriodIsOpen)
+        {
+            return Conflict(new
+            {
+                code = "MONTH_NOT_OPEN",
+                message = "لا يمكن فتح هذا اليوم قبل فتح الشهر المحاسبي الذي يحتويه.",
+                redirectTo = "/ohda/open-month"
+            });
+        }
+
+        if (targetDate == localToday)
+        {
+            var monthGate = await _operations.CheckPostingGateAsync(branchId, requiresDrawer: false);
+            if (monthGate?.Code is "MONTH_NOT_OPEN" or "MONTH_ENDED")
+                return Conflict(new { code = monthGate.Code, message = monthGate.Message, redirectTo = monthGate.RedirectTo });
+        }
+
         var branchSettings = await _context.Branches.AsNoTracking()
             .Where(branch => branch.Id == branchId)
             .Select(branch => new { branch.AllowOvernightShifts })
             .FirstOrDefaultAsync();
-        var previousOpen = await _context.DailyClosings
+        var otherOpen = await _context.DailyClosings
             .FirstOrDefaultAsync(item => item.BranchId == branchId && !item.IsDeleted
-                && item.Status == CashDrawerStatus.Open && item.ClosingDate.Date < localToday);
-        if (previousOpen != null && !(branchSettings?.AllowOvernightShifts ?? false))
+                && item.Status == CashDrawerStatus.Open && item.ClosingDate.Date != targetDate);
+        if (otherOpen != null && !(branchSettings?.AllowOvernightShifts ?? false))
         {
             return Conflict(new
             {
                 code = "PREVIOUS_DRAWER_OPEN",
-                message = "درج اليوم السابق ما زال مفتوحاً. سجّل النقدية المعدودة وأغلقه أولاً.",
+                message = $"يوجد درج نقدية مفتوح حالياً ليوم {otherOpen.ClosingDate:yyyy-MM-dd}. أغلقه أولاً قبل فتح يوم آخر.",
                 redirectTo = "/ohda/finance"
             });
         }
@@ -949,28 +1220,54 @@ public class FinanceController : ControllerBase
         if (long.TryParse(subClaim, out var parsedUid)) userId = parsedUid;
 
         var existingSession = await _context.DailyClosings
-            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.ClosingDate.Date == localToday && !c.IsDeleted);
+            .Include(c => c.Account)
+            .FirstOrDefaultAsync(c => c.BranchId == branchId && c.ClosingDate.Date == targetDate && !c.IsDeleted);
 
         if (existingSession != null)
         {
-            var message = existingSession.Status == CashDrawerStatus.Open
-                ? "يوجد درج نقدية مفتوح بالفعل لهذا اليوم."
-                : "تم تقفيل خزينة اليوم بالفعل ولا يمكن فتح درج ثانٍ في التاريخ نفسه.";
-            return Conflict(new
+            if (existingSession.Status == CashDrawerStatus.Open)
             {
-                code = "DRAWER_NOT_OPEN",
-                message,
-                redirectTo = "/ohda/finance"
-            });
+                existingSession.IsBackdatedWorkingDay = targetDate < localToday;
+                await _context.SaveChangesAsync();
+                _operations.Invalidate(branchId);
+                return Ok(new SingleObjectResponseModel<object>
+                {
+                    ErrorCode = Contracts.enums.ErrorCatalog.noError,
+                    IsDone = true,
+                    ReturnMessage = $"درج النقدية ليوم {targetDate:yyyy-MM-dd} مفتوح بالفعل وجاهز للعمل.",
+                    SingleObject = new
+                    {
+                        SessionId = existingSession.Id,
+                        existingSession.AccountId,
+                        ClosingDate = existingSession.ClosingDate.Date,
+                        existingSession.IsBackdatedWorkingDay,
+                        existingSession.OpeningBalance,
+                        existingSession.OpeningCash,
+                        existingSession.OpeningVisa,
+                        existingSession.OpeningInstaPay,
+                        existingSession.OpenedAt,
+                        existingSession.OpenedByUserName
+                    }
+                });
+            }
+
+            if (dto.ReopenIfClosed)
+            {
+                if (string.IsNullOrWhiteSpace(dto.Notes))
+                    return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "سبب إعادة فتح اليومية مطلوب." });
+                if (!(User.IsInRole("Admin") || User.IsInRole("SuperAdmin")))
+                    return Forbid();
+                return await ReopenSessionInternalAsync(existingSession, localToday, branchId, userId, userName, dto.Notes);
+            }
         }
 
         var previousClosed = await _context.DailyClosings.AsNoTracking()
             .Where(item => item.BranchId == branchId && !item.IsDeleted
-                && item.Status == CashDrawerStatus.Closed && item.ClosingDate.Date < localToday)
+                && item.Status == CashDrawerStatus.Closed && item.ClosingDate.Date < targetDate)
             .OrderByDescending(item => item.ClosingDate)
             .FirstOrDefaultAsync();
         var requestedOpeningCash = dto.OpeningCash > 0 ? dto.OpeningCash : dto.OpeningBalance;
-        if (previousClosed != null && requestedOpeningCash != previousClosed.ActualCash
+        if (targetDate == localToday && previousClosed != null && requestedOpeningCash != previousClosed.ActualCash
             && string.IsNullOrWhiteSpace(dto.OpeningDifferenceReason))
         {
             return BadRequest(new
@@ -1013,9 +1310,10 @@ public class FinanceController : ControllerBase
             openingCash = dto.OpeningBalance;
         }
 
-        // If user entered a higher starting balance than the current account balance, top up the account balance & log it
+        // Only adjust live account balances when opening Today (not when creating a backdated historical shift)
         async Task ReconcileOpeningBalanceAsync(FinancialAccount? acc, decimal targetOpening, string channelLabel, bool allowDecrease)
         {
+            if (targetDate < localToday) return;
             if (!allowDecrease && acc != null && targetOpening <= acc.CurrentBalance)
                 return;
             if (acc == null || targetOpening == acc.CurrentBalance) return;
@@ -1046,13 +1344,19 @@ public class FinanceController : ControllerBase
         var instaAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && (a.AccountType == FinancialAccountType.InstaPay || a.AccountType == FinancialAccountType.DigitalWallet) && !a.IsDeleted);
         await ReconcileOpeningBalanceAsync(instaAcc, openingInstaPay, "إنستاباي", allowDecrease: false);
 
+        var localNow = await _clock.GetLocalNowAsync(branchId);
+        var openedAtUtc = targetDate == localToday
+            ? _clock.UtcNow
+            : await _clock.ToUtcAsync(branchId, targetDate.Add(localNow.TimeOfDay));
+
         var session = new DailyClosing
         {
             BranchId = branchId,
             AccountId = account.Id,
             Status = CashDrawerStatus.Open,
-            OpenedAt = _clock.UtcNow,
-            ClosingDate = localToday,
+            OpenedAt = openedAtUtc,
+            ClosingDate = targetDate,
+            IsBackdatedWorkingDay = targetDate < localToday,
             OpenedByUserId = userId,
             OpenedByUserName = userName,
             OpeningBalance = totalOpening,
@@ -1077,25 +1381,26 @@ public class FinanceController : ControllerBase
             "CashDrawer.Opened",
             dto.OpeningDifferenceReason ?? dto.Notes,
             previousClosed == null ? null : new { openingCash = previousClosed.ActualCash },
-            new { openingCash, openingVisa, openingInstaPay, session.ClosingDate },
+            new { openingCash, openingVisa, openingInstaPay, session.ClosingDate, session.IsBackdatedWorkingDay },
             null,
             userId?.ToString(),
             userName,
             HttpContext.Connection.RemoteIpAddress?.ToString());
         await _context.SaveChangesAsync();
         _operations.Invalidate(branchId);
-        _operations.Invalidate(branchId);
 
         return Ok(new SingleObjectResponseModel<object>
         {
             ErrorCode = Contracts.enums.ErrorCatalog.noError,
             IsDone = true,
-            ReturnMessage = $"تم فتح درج النقدية وبدء يوم العمل بنجاح (كاش: {openingCash:N2} ج.م، فيزا: {openingVisa:N2} ج.م، إنستاباي: {openingInstaPay:N2} ج.م، الإجمالي: {totalOpening:N2} ج.م)",
+            ReturnMessage = $"تم فتح درج النقدية ليوم {targetDate:yyyy-MM-dd} بنجاح (كاش: {openingCash:N2} ج.م، فيزا: {openingVisa:N2} ج.م، إنستاباي: {openingInstaPay:N2} ج.م، الإجمالي: {totalOpening:N2} ج.م)",
             SingleObject = new
             {
                 SessionId = session.Id,
                 session.AccountId,
                 AccountName = account.Name,
+                ClosingDate = session.ClosingDate.Date,
+                session.IsBackdatedWorkingDay,
                 session.OpeningBalance,
                 session.OpeningCash,
                 session.OpeningVisa,
@@ -1120,7 +1425,10 @@ public class FinanceController : ControllerBase
         {
             session = await _context.DailyClosings
                 .Include(c => c.Account)
-                .FirstOrDefaultAsync(c => c.Id == dto.SessionId.Value && !c.IsDeleted);
+                .FirstOrDefaultAsync(c => c.Id == dto.SessionId.Value
+                    && c.BranchId == branchId
+                    && c.Status == CashDrawerStatus.Open
+                    && !c.IsDeleted);
         }
         else
         {
@@ -1140,8 +1448,9 @@ public class FinanceController : ControllerBase
             });
         }
 
-        var fromDate = session.OpenedAt;
-        var toDate = _clock.UtcNow;
+        var localToday = await _clock.GetLocalTodayAsync(branchId);
+        var (fromDate, toDate) = await ResolveSessionWindowUtcAsync(branchId, session, localToday);
+        var (effectiveBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
 
         var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
         var openingVisa = session.OpeningVisa;
@@ -1228,13 +1537,18 @@ public class FinanceController : ControllerBase
         session.TotalDayNet = totalDayNet;
         session.ReportJson = reportJson;
 
-        session.ClosedAt = toDate;
+        session.ClosedAt = _clock.UtcNow;
         session.ClosedByUserId = userId;
         session.ClosedByUserName = userName;
         session.ClosingNotes = dto.Notes;
         session.IsSettled = true;
-        session.LastUpdate = toDate;
+        session.IsBackdatedWorkingDay = false;
+        session.LastUpdate = _clock.UtcNow;
 
+        // A historical drawer is a reporting/reconciliation record. Never let
+        // its counted balance overwrite live account balances from today.
+        if (session.ClosingDate.Date >= localToday)
+        {
         var cashAccount = session.Account ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == session.AccountId);
         if (cashAccount != null && diffCash != 0)
         {
@@ -1246,11 +1560,11 @@ public class FinanceController : ControllerBase
                 Amount = Math.Abs(diffCash),
                 BalanceBefore = cashAccount.CurrentBalance,
                 BalanceAfter = dto.ActualCash,
-                TransactionDate = _clock.UtcNow,
+                TransactionDate = effectiveBusinessUtc,
                 Reference = $"تسوية درج النقدية - {(diffCash > 0 ? "فائض / زيادة" : "عجز نقدي")}",
-                Notes = dto.Notes ?? $"تسوية تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
+                Notes = dto.Notes ?? $"تسوية تقفيل وردية يوم {session.ClosingDate:yyyy-MM-dd}",
                 UserName = userName,
-                InsertDate = _clock.UtcNow
+                InsertDate = effectiveBusinessUtc
             };
             cashAccount.CurrentBalance = dto.ActualCash;
             cashAccount.LastUpdate = _clock.UtcNow;
@@ -1268,11 +1582,11 @@ public class FinanceController : ControllerBase
                 Amount = Math.Abs(diffVisa),
                 BalanceBefore = bankAccount.CurrentBalance,
                 BalanceAfter = dto.ActualVisa,
-                TransactionDate = _clock.UtcNow,
+                TransactionDate = effectiveBusinessUtc,
                 Reference = $"تسوية جهاز الفيزا / البنك - {(diffVisa > 0 ? "فائض" : "عجز")}",
-                Notes = dto.Notes ?? $"تسوية فيزا تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
+                Notes = dto.Notes ?? $"تسوية فيزا تقفيل وردية يوم {session.ClosingDate:yyyy-MM-dd}",
                 UserName = userName,
-                InsertDate = _clock.UtcNow
+                InsertDate = effectiveBusinessUtc
             };
             bankAccount.CurrentBalance = dto.ActualVisa;
             bankAccount.LastUpdate = _clock.UtcNow;
@@ -1290,15 +1604,17 @@ public class FinanceController : ControllerBase
                 Amount = Math.Abs(diffInstaPay),
                 BalanceBefore = instaPayAccount.CurrentBalance,
                 BalanceAfter = dto.ActualInstaPay,
-                TransactionDate = _clock.UtcNow,
+                TransactionDate = effectiveBusinessUtc,
                 Reference = $"تسوية محفظة إنستاباي - {(diffInstaPay > 0 ? "فائض" : "عجز")}",
-                Notes = dto.Notes ?? $"تسوية إنستاباي تقفيل وردية يوم {session.OpenedAt:yyyy-MM-dd}",
+                Notes = dto.Notes ?? $"تسوية إنستاباي تقفيل وردية يوم {session.ClosingDate:yyyy-MM-dd}",
                 UserName = userName,
-                InsertDate = _clock.UtcNow
+                InsertDate = effectiveBusinessUtc
             };
             instaPayAccount.CurrentBalance = dto.ActualInstaPay;
             instaPayAccount.LastUpdate = _clock.UtcNow;
             await _context.FinancialTransactions.AddAsync(adjTx);
+        }
+
         }
 
         _auditTrail.Record(
@@ -1371,13 +1687,16 @@ public class FinanceController : ControllerBase
         var list = await _context.DailyClosings
             .Include(c => c.Account)
             .Where(c => c.BranchId == branchId && !c.IsDeleted)
-            .OrderByDescending(c => c.OpenedAt)
-            .Take(50)
+            .OrderByDescending(c => c.ClosingDate)
+            .ThenByDescending(c => c.OpenedAt)
+            .Take(60)
             .Select(c => new CashDrawerSessionDto
             {
                 Id = c.Id,
                 AccountId = c.AccountId,
                 AccountName = c.Account != null ? c.Account.Name : "درج الكاش",
+                ClosingDate = c.ClosingDate,
+                IsBackdatedWorkingDay = c.IsBackdatedWorkingDay,
                 Status = c.Status,
                 OpenedAt = c.OpenedAt,
                 OpenedByUserName = c.OpenedByUserName,

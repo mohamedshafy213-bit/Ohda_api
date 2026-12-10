@@ -327,6 +327,13 @@ public class PosController : ControllerBase
             SerialNumbers = it.SerialNumbers
         }).ToList();
 
+        // Inventory allocation, invoice lines, payments and drawer balances are one posting.
+        // Keep them in the same database transaction so a failure cannot leave stock or
+        // financial balances changed without a complete invoice.
+        await using var postingTransaction = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync()
+            : null;
+
         // Step 1: Pre-allocate stock via Centralized Engine
         var localNow = await _clock.GetLocalNowAsync(branchId);
         var localDayStart = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Unspecified);
@@ -378,11 +385,13 @@ public class PosController : ControllerBase
         bool isSplit = dto.SplitCashAmount.HasValue && dto.SplitCashAmount.Value > 0 &&
                        dto.SplitBankAmount.HasValue && dto.SplitBankAmount.Value > 0;
 
+        var (effectiveBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+
         var invoice = new PosInvoice
         {
             BranchId = branchId,
             InvoiceNumber = invoiceNumber,
-            InvoiceDate = _clock.UtcNow,
+            InvoiceDate = effectiveBusinessUtc,
             ClientId = client?.Id,
             DailyClosingId = activeDrawer.Id,
             FinancialAccountId = account?.Id,
@@ -397,7 +406,7 @@ public class PosController : ControllerBase
                 ? ((!string.IsNullOrWhiteSpace(dto.Notes) ? dto.Notes + " | " : "") + $"سداد مجزأ: {dto.SplitCashAmount.Value:0.00} كاش + {dto.SplitBankAmount.Value:0.00} فيزا/بنك")
                 : dto.Notes,
             CreatedByUserName = userName,
-            InsertDate = _clock.UtcNow
+            InsertDate = effectiveBusinessUtc
         };
 
         await _context.PosInvoices.AddAsync(invoice);
@@ -464,11 +473,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Income,
                     Amount = cashPortion,
                     BalanceAfter = cashAcc.CurrentBalance,
-                    TransactionDate = _clock.UtcNow,
+                    TransactionDate = effectiveBusinessUtc,
                     Reference = invoiceNumber,
                     Notes = $"متحصلات مبيعات POS (جزء نقدي/كاش) - فاتورة {invoiceNumber}",
                     UserName = userName,
-                    InsertDate = _clock.UtcNow
+                    InsertDate = effectiveBusinessUtc
                 });
             }
 
@@ -486,11 +495,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Income,
                     Amount = bankPortion,
                     BalanceAfter = bankAcc.CurrentBalance,
-                    TransactionDate = _clock.UtcNow,
+                    TransactionDate = effectiveBusinessUtc,
                     Reference = invoiceNumber,
                     Notes = $"متحصلات مبيعات POS (جزء فيزا/بنك) - فاتورة {invoiceNumber}",
                     UserName = userName,
-                    InsertDate = _clock.UtcNow
+                    InsertDate = effectiveBusinessUtc
                 });
             }
 
@@ -515,11 +524,11 @@ public class PosController : ControllerBase
                     TransactionType = FinancialTransactionType.Income,
                     Amount = netAmount,
                     BalanceAfter = account.CurrentBalance,
-                    TransactionDate = _clock.UtcNow,
+                    TransactionDate = effectiveBusinessUtc,
                     Reference = invoiceNumber,
                     Notes = $"متحصلات مبيعات نقطة بيع (POS) - فاتورة {invoiceNumber}",
                     UserName = userName,
-                    InsertDate = _clock.UtcNow
+                    InsertDate = effectiveBusinessUtc
                 });
             }
 
@@ -548,6 +557,8 @@ public class PosController : ControllerBase
         }
 
         await _context.SaveChangesAsync();
+        if (postingTransaction != null)
+            await postingTransaction.CommitAsync();
 
         var loadedInvoice = await _context.PosInvoices
             .Include(i => i.Client)

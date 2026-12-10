@@ -57,7 +57,8 @@ public sealed class BranchOperationsController(
         }
 
         if (await context.Periods.AnyAsync(
-            period => period.BranchId == branchId && period.Year == year && period.Month == month,
+            period => period.BranchId == branchId && !period.IsDeleted
+                && period.Year == year && period.Month == month,
             cancellationToken))
             return Conflict(new { message = "هذا الشهر مسجل مسبقاً. أعد فتحه من إجراءات الإقفال إذا كان مغلقاً." });
 

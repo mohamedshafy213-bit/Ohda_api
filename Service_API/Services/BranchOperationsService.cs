@@ -36,20 +36,29 @@ public sealed class BranchOperationsService : IBranchOperationsService
             .Where(branch => branch.Id == branchId)
             .Select(branch => new { branch.AllowOvernightShifts })
             .FirstOrDefaultAsync(cancellationToken);
-        var drawerToday = await _context.DailyClosings.AsNoTracking()
+        var activeBackdatedDrawer = await _context.DailyClosings.AsNoTracking()
+            .Where(item => item.BranchId == branchId && !item.IsDeleted
+                && item.Status == CashDrawerStatus.Open && item.IsBackdatedWorkingDay)
+            .OrderByDescending(item => item.ClosingDate)
+            .FirstOrDefaultAsync(cancellationToken);
+        var drawerToday = activeBackdatedDrawer != null || await _context.DailyClosings.AsNoTracking()
             .AnyAsync(item => item.BranchId == branchId && !item.IsDeleted
                 && item.ClosingDate == today && item.Status == CashDrawerStatus.Open, cancellationToken);
-        var previousDrawerOpen = await _context.DailyClosings.AsNoTracking()
+        var previousDrawerOpen = activeBackdatedDrawer == null && await _context.DailyClosings.AsNoTracking()
             .AnyAsync(item => item.BranchId == branchId && !item.IsDeleted
-                && item.ClosingDate < today && item.Status == CashDrawerStatus.Open, cancellationToken);
+                && item.ClosingDate < today && item.Status == CashDrawerStatus.Open && !item.IsBackdatedWorkingDay, cancellationToken);
         var previousClosed = await _context.DailyClosings.AsNoTracking()
             .Where(item => item.BranchId == branchId && !item.IsDeleted
                 && item.ClosingDate < today && item.Status == CashDrawerStatus.Closed)
             .OrderByDescending(item => item.ClosingDate)
             .Select(item => (decimal?)item.ActualCash)
             .FirstOrDefaultAsync(cancellationToken);
-        var monthOpen = period != null && period.StartDate.Date <= today;
-        var monthEnded = period != null && today > period.EndDate.Date;
+
+        var effectiveBusinessDate = activeBackdatedDrawer?.ClosingDate.Date ?? today;
+        var isBackdatedActive = activeBackdatedDrawer != null;
+
+        var monthOpen = isBackdatedActive || (period != null && period.StartDate.Date <= today);
+        var monthEnded = !isBackdatedActive && period != null && today > period.EndDate.Date;
         var required = monthEnded ? "MONTH_ENDED"
             : !monthOpen ? "MONTH_NOT_OPEN"
             : previousDrawerOpen && !(branchSettings?.AllowOvernightShifts ?? false) ? "PREVIOUS_DRAWER_OPEN"
@@ -66,7 +75,9 @@ public sealed class BranchOperationsService : IBranchOperationsService
             branchSettings?.AllowOvernightShifts ?? false,
             today,
             previousClosed.HasValue,
-            previousClosed ?? 0m);
+            previousClosed ?? 0m,
+            effectiveBusinessDate,
+            isBackdatedActive);
         _cache.Set(cacheKey, status, CacheDuration);
         return status;
     }
@@ -77,7 +88,7 @@ public sealed class BranchOperationsService : IBranchOperationsService
         CancellationToken cancellationToken = default)
     {
         var status = await GetStatusAsync(branchId, cancellationToken);
-        if (status.MonthEnd.HasValue && await _clock.GetLocalTodayAsync(branchId, cancellationToken) > status.MonthEnd.Value)
+        if (!status.IsBackdatedActive && status.MonthEnd.HasValue && await _clock.GetLocalTodayAsync(branchId, cancellationToken) > status.MonthEnd.Value)
             return new PostingGateFailure("MONTH_ENDED", "انتهى الشهر المفتوح. اغلق الشهر السابق وافتح الشهر الجديد.", "/ohda/month-closing");
         if (!status.MonthOpen)
             return new PostingGateFailure("MONTH_NOT_OPEN", "لا يوجد شهر مفتوح يغطي تاريخ اليوم. افتح الشهر أولاً.", "/ohda/open-month");
