@@ -53,6 +53,17 @@ public class JobCardController : ControllerBase
         return 1;
     }
 
+    private async Task<string?> GetUnavailableTechnicianMessage(int branchId, DateTime date, List<int> employeeIds)
+    {
+        if (employeeIds.Count == 0) return null;
+        var unavailableName = await _context.EmployeeAttendances
+            .Where(a => a.BranchId == branchId && employeeIds.Contains(a.EmployeeId) && !a.IsDeleted && a.AttendanceDate.Date == date.Date &&
+                        (a.Status == AttendanceStatus.Absent || a.Status == AttendanceStatus.OnLeave || a.Status == AttendanceStatus.PaidLeave || a.Status == AttendanceStatus.UnpaidLeave))
+            .Select(a => a.Employee!.Name)
+            .FirstOrDefaultAsync();
+        return unavailableName == null ? null : $"لا يمكن إسناد العمل إلى الموظف {unavailableName} في هذا التاريخ لأنه مسجل غائباً أو في إجازة. اختر فنيًا آخر.";
+    }
+
     private int? GetResolvedBranchId()
     {
         if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
@@ -252,6 +263,11 @@ public class JobCardController : ControllerBase
                 ReturnMessage = "هذا الحجز مرتبط مسبقاً بأمر شغل آخر."
             });
         }
+
+        var assignedTechnicians = dto.Services?.Where(x => x.TechnicianId.HasValue).Select(x => x.TechnicianId!.Value).Distinct().ToList() ?? new();
+        if (booking.TechnicianEmployeeId.HasValue) assignedTechnicians.Add(booking.TechnicianEmployeeId.Value);
+        var unavailable = await GetUnavailableTechnicianMessage(currentBranchId, booking.BookingDate, assignedTechnicians);
+        if (unavailable != null) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = unavailable });
 
         var createGate = await _operations.CheckPostingGateAsync(currentBranchId, requiresDrawer: true, cancellationToken: HttpContext.RequestAborted);
         if (createGate != null)
@@ -622,6 +638,10 @@ public class JobCardController : ControllerBase
             // Replace Services
             if (dto.Services != null)
             {
+                var bookingForDate = await _context.Bookings.FirstOrDefaultAsync(x => x.Id == job.BookingId && !x.IsDeleted);
+                var assignedTechnicians = dto.Services.Where(x => x.TechnicianId.HasValue).Select(x => x.TechnicianId!.Value).Distinct().ToList();
+                var unavailable = await GetUnavailableTechnicianMessage(job.BranchId, bookingForDate?.BookingDate ?? job.BusinessDate ?? _clock.UtcNow, assignedTechnicians);
+                if (unavailable != null) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = unavailable });
                 foreach (var s in job.Services.Where(x => !x.IsDeleted))
                 {
                     s.IsDeleted = true;

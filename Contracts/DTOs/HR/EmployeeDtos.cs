@@ -12,6 +12,7 @@ public class EmployeeDto
     public DateTime HireDate { get; set; }
     public decimal BaseSalary { get; set; }
     public decimal CommissionRate { get; set; }
+    public int AnnualPaidLeaveDays { get; set; } = 21;
     public bool IsActive { get; set; }
     public string? NationalId { get; set; }
     public string? Notes { get; set; }
@@ -34,6 +35,7 @@ public class EmployeeCreateDto
     public DateTime? HireDate { get; set; }
     public decimal BaseSalary { get; set; } = 0;
     public decimal CommissionRate { get; set; } = 0;
+    public int AnnualPaidLeaveDays { get; set; } = 21;
     public bool IsActive { get; set; } = true;
     public string? NationalId { get; set; }
     public string? Notes { get; set; }
@@ -51,6 +53,7 @@ public class EmployeeUpdateDto
     public DateTime? HireDate { get; set; }
     public decimal BaseSalary { get; set; }
     public decimal CommissionRate { get; set; }
+    public int AnnualPaidLeaveDays { get; set; } = 21;
     public bool IsActive { get; set; }
     public string? NationalId { get; set; }
     public string? Notes { get; set; }
@@ -77,6 +80,11 @@ public class AttendanceRecordDto
     };
     public string? CheckInTime { get; set; }
     public string? CheckOutTime { get; set; }
+    public int LateMinutes { get; set; }
+    public int EarlyLeaveMinutes { get; set; }
+    public decimal WorkedHours { get; set; }
+    public decimal OvertimeHours { get; set; }
+    public string? EnteredBy { get; set; }
     public string? Notes { get; set; }
 }
 
@@ -113,6 +121,7 @@ public class PayrollDto
     public decimal DeductionsAmount { get; set; }
     public decimal AdvancesAmount { get; set; }
     public decimal NetSalary { get; set; }
+    public decimal PaidAmount { get; set; }
     public bool IsPaid { get; set; }
     public DateTime? PaymentDate { get; set; }
     public PaymentMethod PaymentMethod { get; set; }
@@ -156,6 +165,79 @@ public class EmployeeQuickPayDto
     public string? Notes { get; set; }
 }
 
+public class EmployeeLoanCreateDto
+{
+    public decimal Amount { get; set; }
+    public decimal MonthlyInstallment { get; set; }
+    public DateTime? LoanDate { get; set; }
+    public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public string? Reason { get; set; }
+}
+
+public class EmployeeLoanRepaymentDto
+{
+    public decimal Amount { get; set; }
+    public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
+    public DateTime? PaymentDate { get; set; }
+    public string? Notes { get; set; }
+}
+
+public class EmployeeLoanDto
+{
+    public int Id { get; set; }
+    public int EmployeeId { get; set; }
+    public string EmployeeName { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public decimal RemainingBalance { get; set; }
+    public decimal MonthlyInstallment { get; set; }
+    public DateTime LoanDate { get; set; }
+    public PaymentMethod PaymentMethod { get; set; }
+    public string? Reason { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public List<EmployeeLoanInstallmentDto> Installments { get; set; } = new();
+}
+
+public class EmployeeLoanInstallmentDto
+{
+    public decimal Amount { get; set; }
+    public DateTime InstallmentDate { get; set; }
+    public PaymentMethod PaymentMethod { get; set; }
+    public string Type { get; set; } = string.Empty;
+    public string? Notes { get; set; }
+}
+
+public class EmployeeLeaveRequestDto
+{
+    public int Id { get; set; }
+    public int EmployeeId { get; set; }
+    public string EmployeeName { get; set; } = string.Empty;
+    public DateTime FromDate { get; set; }
+    public DateTime ToDate { get; set; }
+    public bool IsPaid { get; set; }
+    public string? Reason { get; set; }
+    public string Status { get; set; } = "Pending";
+    public string? DecidedBy { get; set; }
+    public DateTime? DecisionDate { get; set; }
+}
+
+public class EmployeeLeaveRequestCreateDto
+{
+    public DateTime FromDate { get; set; }
+    public DateTime ToDate { get; set; }
+    public bool IsPaid { get; set; } = true;
+    public string? Reason { get; set; }
+}
+
+public class EmployeeLeaveDecisionDto
+{
+    public bool Approve { get; set; }
+}
+
+public class EmployeeLeaveReturnDto
+{
+    public DateTime ReturnDate { get; set; }
+}
+
 public class EmployeeJobCardsHistoryDto
 {
     public int EmployeeId { get; set; }
@@ -168,6 +250,14 @@ public class EmployeeJobCardsHistoryDto
     public int TotalJobsCount { get; set; }
     public decimal TotalLaborRevenue { get; set; }
     public decimal TotalCommissionEarned { get; set; }
+    public int LateDays { get; set; }
+    public int LateMinutes { get; set; }
+    public int AbsenceDays { get; set; }
+    public decimal TotalPaidSalary { get; set; }
+    public decimal TotalLoanAmount { get; set; }
+    public decimal TotalLoanRepaid { get; set; }
+    public decimal OutstandingLoanBalance { get; set; }
+    public List<EmployeeLoanDto> Loans { get; set; } = new();
     public List<EmployeeJobCardDetailDto> JobCards { get; set; } = new();
 }
 

@@ -251,7 +251,7 @@ public class MonthClosingController : ControllerBase
             .ToListAsync();
 
         decimal payrollTotal = payrolls.Sum(p => p.NetSalary);
-        decimal totalSalariesPaid = payrolls.Where(p => p.IsPaid).Sum(p => p.NetSalary);
+        decimal totalSalariesPaid = payrolls.Sum(p => p.PaidAmount);
         decimal paidPayrollAmount = totalSalariesPaid;
 
         // Check if salary expenses were recorded in Expenses table
@@ -539,7 +539,7 @@ public class MonthClosingController : ControllerBase
             .Where(p => p.BranchId == branchId && !p.IsDeleted && p.Month == dto.Month && p.Year == dto.Year)
             .ToListAsync();
         decimal payrollTotal = payrolls.Sum(p => p.NetSalary);
-        decimal paidPayroll = payrolls.Where(p => p.IsPaid).Sum(p => p.NetSalary);
+        decimal paidPayroll = payrolls.Sum(p => p.PaidAmount);
         decimal recordedSalaryExpenses = expenses.Where(e => e.ExpenseType == ExpenseType.Salaries).Sum(e => e.Amount);
         decimal effectiveSalaries = MonthProfitCalculator.EffectiveSalaryExpense(
             paidPayroll, payrollTotal, recordedSalaryExpenses);

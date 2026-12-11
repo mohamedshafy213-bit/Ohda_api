@@ -50,6 +50,7 @@ public class EmployeeController : ControllerBase
                 HireDate = e.HireDate,
                 BaseSalary = e.BaseSalary,
                 CommissionRate = e.CommissionRate,
+                AnnualPaidLeaveDays = e.AnnualPaidLeaveDays,
                 IsActive = e.IsActive,
                 NationalId = e.NationalId,
                 Notes = e.Notes,
@@ -92,6 +93,7 @@ public class EmployeeController : ControllerBase
                 HireDate = emp.HireDate,
                 BaseSalary = emp.BaseSalary,
                 CommissionRate = emp.CommissionRate,
+                AnnualPaidLeaveDays = emp.AnnualPaidLeaveDays,
                 IsActive = emp.IsActive,
                 NationalId = emp.NationalId,
                 Notes = emp.Notes,
@@ -137,6 +139,7 @@ public class EmployeeController : ControllerBase
             HireDate = dto.HireDate ?? DateTime.UtcNow,
             BaseSalary = dto.BaseSalary,
             CommissionRate = dto.CommissionRate,
+            AnnualPaidLeaveDays = Math.Clamp(dto.AnnualPaidLeaveDays, 0, 365),
             IsActive = dto.IsActive,
             NationalId = dto.NationalId?.Trim(),
             Notes = dto.Notes?.Trim(),
@@ -167,6 +170,7 @@ public class EmployeeController : ControllerBase
                 HireDate = emp.HireDate,
                 BaseSalary = emp.BaseSalary,
                 CommissionRate = emp.CommissionRate,
+                AnnualPaidLeaveDays = emp.AnnualPaidLeaveDays,
                 IsActive = emp.IsActive,
                 NationalId = emp.NationalId,
                 Notes = emp.Notes,
@@ -211,6 +215,7 @@ public class EmployeeController : ControllerBase
         if (dto.HireDate.HasValue) emp.HireDate = dto.HireDate.Value;
         emp.BaseSalary = dto.BaseSalary;
         emp.CommissionRate = dto.CommissionRate;
+        emp.AnnualPaidLeaveDays = Math.Clamp(dto.AnnualPaidLeaveDays, 0, 365);
         emp.IsActive = dto.IsActive;
         emp.NationalId = dto.NationalId?.Trim();
         emp.Notes = dto.Notes?.Trim();
@@ -244,7 +249,8 @@ public class EmployeeController : ControllerBase
     [HttpGet("attendance")]
     public async Task<IActionResult> GetAttendance([FromQuery] DateTime? date = null)
     {
-        var targetDate = (date ?? DateTime.UtcNow).Date;
+        var branchId = GetCurrentBranchId();
+        var targetDate = date?.Date ?? await _clock.GetLocalTodayAsync(branchId);
 
         var employees = await _context.Employees
             .Where(e => !e.IsDeleted && e.IsActive)
@@ -268,7 +274,12 @@ public class EmployeeController : ControllerBase
                 Status = att?.Status ?? AttendanceStatus.Present,
                 CheckInTime = att?.CheckInTime ?? "09:00",
                 CheckOutTime = att?.CheckOutTime ?? "18:00",
-                Notes = att?.Notes
+                Notes = att?.Notes,
+                LateMinutes = att?.LateMinutes ?? 0,
+                EarlyLeaveMinutes = att?.EarlyLeaveMinutes ?? 0,
+                WorkedHours = att?.WorkedHours ?? 9,
+                OvertimeHours = att?.OvertimeHours ?? 0,
+                EnteredBy = att?.EnteredBy
             };
         }).ToList();
 
@@ -287,6 +298,17 @@ public class EmployeeController : ControllerBase
 
         foreach (var item in dto.Records)
         {
+            if (item.Status is AttendanceStatus.Absent or AttendanceStatus.OnLeave or AttendanceStatus.PaidLeave or AttendanceStatus.UnpaidLeave)
+            {
+                var hasBooking = await _context.Bookings.AnyAsync(b => b.BranchId == GetCurrentBranchId() && !b.IsDeleted &&
+                    b.TechnicianEmployeeId == item.EmployeeId && b.BookingDate.Date == targetDate && b.Status != BookingStatus.Cancelled);
+                var hasJobCard = await _context.JobCardServices.AnyAsync(s => s.TechnicianId == item.EmployeeId && !s.IsDeleted &&
+                    s.JobCard != null && !s.JobCard.IsDeleted && s.JobCard.Booking != null && s.JobCard.Booking.BookingDate.Date == targetDate &&
+                    s.JobCard.Status != JobCardStatus.Cancelled);
+                if (hasBooking || hasJobCard)
+                    return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "هذا الموظف لديه حجز أو أمر شغل في هذا اليوم. أعد إسناد العمل أولاً ثم سجّل الغياب أو الإجازة." });
+            }
+
             var existing = await _context.EmployeeAttendances
                 .FirstOrDefaultAsync(a => a.EmployeeId == item.EmployeeId && a.AttendanceDate == targetDate && !a.IsDeleted);
 
@@ -296,6 +318,8 @@ public class EmployeeController : ControllerBase
                 existing.CheckInTime = item.CheckInTime;
                 existing.CheckOutTime = item.CheckOutTime;
                 existing.Notes = item.Notes;
+                existing.EnteredBy = User.Identity?.Name;
+                ApplyAttendanceMetrics(existing);
                 existing.LastUpdate = DateTime.UtcNow;
             }
             else
@@ -308,9 +332,11 @@ public class EmployeeController : ControllerBase
                     Status = item.Status,
                     CheckInTime = item.CheckInTime,
                     CheckOutTime = item.CheckOutTime,
+                    EnteredBy = User.Identity?.Name,
                     Notes = item.Notes,
                     InsertDate = DateTime.UtcNow
                 };
+                ApplyAttendanceMetrics(att);
                 await _context.EmployeeAttendances.AddAsync(att);
             }
         }
@@ -318,6 +344,27 @@ public class EmployeeController : ControllerBase
         await _context.SaveChangesAsync();
 
         return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم حفظ كشف الحضور والانصراف بنجاح" });
+    }
+
+    private static void ApplyAttendanceMetrics(EmployeeAttendance attendance)
+    {
+        if (attendance.Status is AttendanceStatus.Absent or AttendanceStatus.OnLeave or AttendanceStatus.PaidLeave or AttendanceStatus.UnpaidLeave)
+        {
+            attendance.LateMinutes = 0;
+            attendance.EarlyLeaveMinutes = 0;
+            attendance.WorkedHours = 0;
+            attendance.OvertimeHours = 0;
+            return;
+        }
+        var shiftStart = new TimeSpan(9, 0, 0);
+        var shiftEnd = new TimeSpan(18, 0, 0);
+        var hasIn = TimeSpan.TryParse(attendance.CheckInTime, out var checkIn);
+        var hasOut = TimeSpan.TryParse(attendance.CheckOutTime, out var checkOut);
+        attendance.LateMinutes = hasIn ? Math.Max(0, (int)(checkIn - shiftStart).TotalMinutes) : 0;
+        attendance.EarlyLeaveMinutes = hasOut ? Math.Max(0, (int)(shiftEnd - checkOut).TotalMinutes) : 0;
+        var hours = hasIn && hasOut && checkOut > checkIn ? (decimal)(checkOut - checkIn).TotalHours : 0;
+        attendance.WorkedHours = Math.Round(hours, 2);
+        attendance.OvertimeHours = Math.Round(Math.Max(0, hours - 9m), 2);
     }
 
     // ==========================================
@@ -352,6 +399,7 @@ public class EmployeeController : ControllerBase
                 DeductionsAmount = p.DeductionsAmount,
                 AdvancesAmount = p.AdvancesAmount,
                 NetSalary = p.NetSalary,
+                PaidAmount = p.PaidAmount,
                 IsPaid = p.IsPaid,
                 PaymentDate = p.PaymentDate,
                 PaymentMethod = p.PaymentMethod,
@@ -374,6 +422,10 @@ public class EmployeeController : ControllerBase
         var employees = await _context.Employees
             .Where(e => !e.IsDeleted && e.IsActive)
             .ToListAsync();
+        var openLoansList = await _context.EmployeeLoans
+            .Where(x => x.Status == "Active" && !x.IsDeleted && employees.Select(e => e.Id).Contains(x.EmployeeId))
+            .ToListAsync();
+        var openLoans = openLoansList.GroupBy(x => x.EmployeeId).ToDictionary(x => x.Key, x => x.First());
 
         var existingPayrolls = await _context.Payrolls
             .Where(p => p.Month == dto.Month && p.Year == dto.Year && !p.IsDeleted)
@@ -390,6 +442,7 @@ public class EmployeeController : ControllerBase
                 decimal baseSalary;
                 int daysWorked = 0;
                 decimal dailyRate = 0;
+                decimal loanInstallment = 0;
                 string notes;
 
                 if (emp.SalaryType == SalaryType.Daily)
@@ -398,7 +451,7 @@ public class EmployeeController : ControllerBase
                     daysWorked = await _context.EmployeeAttendances
                         .CountAsync(a => a.EmployeeId == emp.Id && !a.IsDeleted &&
                                          a.AttendanceDate >= startDate && a.AttendanceDate < endDate &&
-                                         (a.Status == AttendanceStatus.Present || a.Status == AttendanceStatus.Late));
+                                         (a.Status == AttendanceStatus.Present || a.Status == AttendanceStatus.Late || a.Status == AttendanceStatus.PaidLeave));
                     baseSalary = daysWorked * dailyRate;
                     notes = $"أجر يومي: {daysWorked} يوم عمل × {dailyRate:N0} ج.م";
                 }
@@ -407,6 +460,16 @@ public class EmployeeController : ControllerBase
                     baseSalary = emp.BaseSalary;
                     notes = $"مسير راتب شهري {dto.Month}/{dto.Year}";
                 }
+
+                var unpaidDays = emp.SalaryType == SalaryType.Monthly
+                    ? await _context.EmployeeAttendances.CountAsync(a => a.EmployeeId == emp.Id && !a.IsDeleted &&
+                        a.AttendanceDate >= startDate && a.AttendanceDate < endDate &&
+                        (a.Status == AttendanceStatus.UnpaidLeave || a.Status == AttendanceStatus.Absent))
+                    : 0;
+                var unpaidLeaveDeduction = emp.SalaryType == SalaryType.Monthly ? Math.Round(baseSalary / 30m * unpaidDays, 2) : 0m;
+
+                if (openLoans.TryGetValue(emp.Id, out var activeLoan))
+                    loanInstallment = PayrollMath.ProposeLoanInstallment(activeLoan.MonthlyInstallment, activeLoan.RemainingBalance, Math.Max(0m, baseSalary - unpaidLeaveDeduction));
 
                 var payroll = new Payroll
                 {
@@ -419,9 +482,9 @@ public class EmployeeController : ControllerBase
                     BaseSalary = baseSalary,
                     BonusAmount = 0,
                     CommissionAmount = 0,
-                    DeductionsAmount = 0,
-                    AdvancesAmount = 0,
-                    NetSalary = baseSalary,
+                    DeductionsAmount = unpaidLeaveDeduction,
+                    AdvancesAmount = loanInstallment,
+                    NetSalary = baseSalary - unpaidLeaveDeduction - loanInstallment,
                     IsPaid = false,
                     Notes = notes,
                     InsertDate = DateTime.UtcNow
@@ -450,11 +513,25 @@ public class EmployeeController : ControllerBase
         if (payroll.IsPaid)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن تعديل راتب تم صرفه وتسجيله في المصروفات." });
 
+        if (dto.BonusAmount < 0 || dto.CommissionAmount < 0 || dto.DeductionsAmount < 0 || dto.AdvancesAmount < 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "يجب أن تكون بنود الراتب غير سالبة." });
+
+        if (dto.AdvancesAmount > 0)
+        {
+            var loanBalance = await _context.EmployeeLoans.Where(x => x.EmployeeId == payroll.EmployeeId && x.Status == "Active" && !x.IsDeleted)
+                .Select(x => (decimal?)x.RemainingBalance).FirstOrDefaultAsync() ?? 0;
+            if (dto.AdvancesAmount > loanBalance)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "قسط السلفة لا يمكن أن يتجاوز رصيد سلفة نشطة." });
+        }
+
+        if (!PayrollMath.TryCalculateNet(payroll.BaseSalary, dto.BonusAmount, dto.CommissionAmount, dto.DeductionsAmount, dto.AdvancesAmount, out var calculatedNet))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن أن يكون صافي الراتب سالباً. قلل الخصومات أو قسط السلفة." });
+
         payroll.BonusAmount = dto.BonusAmount;
         payroll.CommissionAmount = dto.CommissionAmount;
         payroll.DeductionsAmount = dto.DeductionsAmount;
         payroll.AdvancesAmount = dto.AdvancesAmount;
-        payroll.NetSalary = payroll.BaseSalary + payroll.BonusAmount + payroll.CommissionAmount - payroll.DeductionsAmount - payroll.AdvancesAmount;
+        payroll.NetSalary = calculatedNet;
         payroll.Notes = dto.Notes;
         payroll.LastUpdate = DateTime.UtcNow;
 
@@ -467,6 +544,7 @@ public class EmployeeController : ControllerBase
     [PostingGate]
     public async Task<IActionResult> PaySalary([FromBody] PayrollPayDto dto)
     {
+        await using var postingTransaction = await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         var payroll = await _context.Payrolls
             .Include(p => p.Employee)
             .FirstOrDefaultAsync(p => p.Id == dto.PayrollId && !p.IsDeleted);
@@ -485,15 +563,23 @@ public class EmployeeController : ControllerBase
             ? effectiveBusinessUtc
             : dto.PaymentDate ?? _clock.UtcNow;
 
-        if (dto.Amount.HasValue && dto.Amount.Value > 0)
-        {
-            payroll.NetSalary = dto.Amount.Value;
-        }
+        if (payroll.NetSalary < 0)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن صرف راتب بصافي سالب؛ صحح بنود الخصم أولاً." });
 
-        // 1. Mark Payroll as Paid
-        payroll.IsPaid = true;
+        var amountToPay = dto.Amount is > 0 ? dto.Amount.Value : payroll.NetSalary - payroll.PaidAmount;
+        var remainingDue = payroll.NetSalary - payroll.PaidAmount;
+        if (amountToPay <= 0 || amountToPay > remainingDue)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"مبلغ الصرف يجب أن يكون بين 0.01 و{remainingDue:N2} ج.م." });
+        var salarySplits = (dto.Splits ?? new()).Where(s => s.Amount > 0).ToList();
+        if (salarySplits.Count == 0) salarySplits.Add(new Contracts.DTOs.Finance.PaymentSplitDto { Method = dto.PaymentMethod, Amount = amountToPay });
+        if (Math.Abs(salarySplits.Sum(s => s.Amount) - amountToPay) > 0.01m)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مجموع طرق الدفع يجب أن يساوي مبلغ الصرف." });
+
+        // Partial payments keep the remaining due on this payroll row.
+        payroll.PaidAmount += amountToPay;
+        payroll.IsPaid = payroll.PaidAmount >= payroll.NetSalary;
         payroll.PaymentDate = payDate;
-        payroll.PaymentMethod = dto.PaymentMethod;
+        payroll.PaymentMethod = salarySplits[0].Method;
         payroll.LastUpdate = DateTime.UtcNow;
 
         // 2. Automatically record this Salary as an Expense in the Expense table!
@@ -501,11 +587,11 @@ public class EmployeeController : ControllerBase
         {
             BranchId = branchId,
             ExpenseType = ExpenseType.Salaries,
-            Amount = payroll.NetSalary,
+            Amount = amountToPay,
             ExpenseDate = payDate,
-            PaymentMethod = dto.PaymentMethod,
+            PaymentMethod = salarySplits[0].Method,
             SupplierName = payroll.Employee?.Name ?? "موظف",
-            InvoiceNumber = $"PAY-{payroll.Year}{payroll.Month:D2}-EMP{payroll.EmployeeId}",
+            InvoiceNumber = $"PAY-{payroll.Year}{payroll.Month:D2}-EMP{payroll.EmployeeId}-P{payroll.PaidAmount:0.00}",
             Notes = $"صرف راتب شهر {payroll.Month}/{payroll.Year} للموظف: {payroll.Employee?.Name} ({payroll.Employee?.JobTitle})",
             UserName = userName,
             InsertDate = DateTime.UtcNow
@@ -513,58 +599,46 @@ public class EmployeeController : ControllerBase
         await _context.Expenses.AddAsync(expense);
 
         // 3. Financial account deduction & transaction
-        if (payroll.NetSalary > 0)
+        if (amountToPay > 0)
         {
-            var targetAccountType = (dto.PaymentMethod == PaymentMethod.BankTransfer || dto.PaymentMethod == PaymentMethod.Card)
-                ? FinancialAccountType.BankAccount
-                : (dto.PaymentMethod == PaymentMethod.InstaPay)
-                    ? FinancialAccountType.InstaPay
-                    : FinancialAccountType.CashBox;
-
-            var account = await _context.FinancialAccounts
-                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
-                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
-
-            if (account != null)
+            var activeDrawer = await _context.DailyClosings.FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
+            foreach (var split in salarySplits)
             {
-                if (account.AccountType == FinancialAccountType.CashBox && account.CurrentBalance < payroll.NetSalary)
+                var targetAccountType = split.Method is PaymentMethod.BankTransfer or PaymentMethod.Card ? FinancialAccountType.BankAccount
+                    : split.Method == PaymentMethod.InstaPay ? FinancialAccountType.InstaPay : FinancialAccountType.CashBox;
+                var account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted);
+                if (account == null) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يوجد حساب نشط لطريقة الدفع المحددة." });
+                if (account.AccountType == FinancialAccountType.CashBox && account.CurrentBalance < split.Amount)
                 {
                     return BadRequest(new SingleObjectResponseModel
                     {
                         IsDone = false,
-                        ReturnMessage = $"رصيد درج الكاش والخزينة غير كافٍ لصرف الراتب نقداً. الرصيد المتاح: {account.CurrentBalance:N2} ج.م والمطلوب: {payroll.NetSalary:N2} ج.م"
+                        ReturnMessage = $"رصيد درج الكاش والخزينة غير كافٍ. الرصيد المتاح: {account.CurrentBalance:N2} ج.م والمطلوب: {split.Amount:N2} ج.م"
                     });
                 }
 
                 var balBefore = account.CurrentBalance;
-                account.CurrentBalance -= payroll.NetSalary;
+                account.CurrentBalance -= split.Amount;
 
                 var finTx = new FinancialTransaction
                 {
                     BranchId = branchId,
                     AccountId = account.Id,
                     TransactionType = FinancialTransactionType.Expense,
-                    Amount = payroll.NetSalary,
+                    Amount = split.Amount,
                     BalanceBefore = balBefore,
                     BalanceAfter = account.CurrentBalance,
                     TransactionDate = payDate,
                     Reference = $"صرف راتب شهر {payroll.Month}/{payroll.Year} - {payroll.Employee?.Name}",
-                    Notes = $"طريقة الصرف: {dto.PaymentMethod}",
+                    Notes = $"طريقة الصرف: {split.Method}",
                     UserName = userName,
                     InsertDate = DateTime.UtcNow
                 };
                 await _context.FinancialTransactions.AddAsync(finTx);
-            }
-
-            // 4. Update active cash drawer if paid from cash
-            if (dto.PaymentMethod == PaymentMethod.Cash || targetAccountType == FinancialAccountType.CashBox)
-            {
-                var activeDrawer = await _context.DailyClosings
-                    .FirstOrDefaultAsync(d => d.BranchId == branchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
-                if (activeDrawer != null)
+                if (targetAccountType == FinancialAccountType.CashBox && activeDrawer != null)
                 {
-                    activeDrawer.TotalCashOut += payroll.NetSalary;
-                    activeDrawer.ExpectedCash -= payroll.NetSalary;
+                    activeDrawer.TotalCashOut += split.Amount;
+                    activeDrawer.ExpectedCash -= split.Amount;
                     activeDrawer.LastUpdate = DateTime.UtcNow;
                 }
             }
@@ -574,12 +648,24 @@ public class EmployeeController : ControllerBase
 
         // 5. Link ExpenseId to Payroll
         payroll.ExpenseId = expense.Id;
+        if (payroll.IsPaid && payroll.AdvancesAmount > 0)
+        {
+            var loan = await _context.EmployeeLoans.FirstOrDefaultAsync(x => x.EmployeeId == payroll.EmployeeId && x.Status == "Active" && !x.IsDeleted);
+            if (loan == null || loan.RemainingBalance < payroll.AdvancesAmount)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "تعذر تسوية قسط السلفة بسبب عدم تطابق رصيد السلفة." });
+            loan.RemainingBalance -= payroll.AdvancesAmount;
+            if (loan.RemainingBalance == 0) loan.Status = "FullyRepaid";
+            _context.EmployeeLoanInstallments.Add(new EmployeeLoanInstallment { BranchId = branchId, EmployeeLoanId = loan.Id,
+                Amount = payroll.AdvancesAmount, InstallmentDate = payDate, PaymentMethod = dto.PaymentMethod, Type = "PayrollDeduction",
+                Notes = $"قسط سلفة من راتب {payroll.Month}/{payroll.Year}", InsertDate = DateTime.UtcNow });
+        }
         await _context.SaveChangesAsync();
+        await postingTransaction.CommitAsync();
 
         return Ok(new SingleObjectResponseModel
         {
             IsDone = true,
-            ReturnMessage = $"تم صرف الراتب بمبلغ {payroll.NetSalary} ج.م وتسجيله تلقائياً كمصروف في حساب الرواتب"
+            ReturnMessage = $"تم صرف {amountToPay:N2} ج.م من الراتب بنجاح. المتبقي: {Math.Max(0, payroll.NetSalary - payroll.PaidAmount):N2} ج.م."
         });
     }
 
@@ -587,6 +673,7 @@ public class EmployeeController : ControllerBase
     [PostingGate]
     public async Task<IActionResult> QuickPayEmployee([FromBody] EmployeeQuickPayDto dto)
     {
+        await using var postingTransaction = await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         var emp = await _context.Employees.FirstOrDefaultAsync(e => e.Id == dto.EmployeeId && !e.IsDeleted);
         if (emp == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود." });
@@ -638,6 +725,11 @@ public class EmployeeController : ControllerBase
 
         decimal dueTotal = baseSalary + totalCommissions;
         decimal payAmount = dto.Amount > 0 ? dto.Amount : dueTotal;
+        if (payAmount < 0 || payAmount > dueTotal)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مبلغ الصرف غير صالح؛ يجب ألا يتجاوز صافي مستحقات الموظف وألا يكون سالباً." });
+        var requestedSplits = (dto.Splits ?? new()).Where(s => s.Amount > 0).ToList();
+        if (requestedSplits.Count > 0 && Math.Abs(requestedSplits.Sum(s => s.Amount) - payAmount) > 0.01m)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مجموع طرق الدفع يجب أن يساوي مبلغ الراتب المطلوب صرفه." });
 
         if (payroll == null)
         {
@@ -655,7 +747,7 @@ public class EmployeeController : ControllerBase
                 NetSalary = payAmount,
                 IsPaid = true,
                 PaymentDate = payDate,
-                PaymentMethod = dto.PaymentMethod,
+                PaymentMethod = requestedSplits.FirstOrDefault()?.Method ?? dto.PaymentMethod,
                 Notes = dto.Notes ?? (emp.SalaryType == SalaryType.Daily ? $"أجر باليومية: {daysWorked} يوم عمل × {dailyRate:N0} ج.م" : $"راتب شهر {m}/{y}"),
                 InsertDate = DateTime.UtcNow
             };
@@ -665,7 +757,7 @@ public class EmployeeController : ControllerBase
         {
             payroll.IsPaid = true;
             payroll.PaymentDate = payDate;
-            payroll.PaymentMethod = dto.PaymentMethod;
+            payroll.PaymentMethod = requestedSplits.FirstOrDefault()?.Method ?? dto.PaymentMethod;
             payroll.CommissionAmount = totalCommissions;
             payroll.NetSalary = payAmount;
             if (emp.SalaryType == SalaryType.Daily && payroll.DaysWorked == 0)
@@ -722,8 +814,10 @@ public class EmployeeController : ControllerBase
                         : FinancialAccountType.CashBox;
 
                 var account = await _context.FinancialAccounts
-                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
-                    ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted);
+
+                if (account == null)
+                    return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يوجد حساب نشط لطريقة دفع الراتب المحددة." });
 
                 if (account != null)
                 {
@@ -768,12 +862,199 @@ public class EmployeeController : ControllerBase
         await _context.SaveChangesAsync();
         payroll.ExpenseId = expense.Id;
         await _context.SaveChangesAsync();
+        await postingTransaction.CommitAsync();
 
         return Ok(new SingleObjectResponseModel
         {
             IsDone = true,
             ReturnMessage = $"تم صرف راتب الموظف ({emp.Name}) بمبلغ {payAmount:0.00} ج.م بنجاح وتوثيقه في الخزينة والمصروفات."
         });
+    }
+
+    [HttpGet("leaves")]
+    public async Task<IActionResult> GetLeaveRequests([FromQuery] string? status = null)
+    {
+        var branchId = GetCurrentBranchId();
+        var query = _context.EmployeeLeaveRequests.Include(x => x.Employee)
+            .Where(x => x.BranchId == branchId && !x.IsDeleted);
+        if (!string.IsNullOrWhiteSpace(status)) query = query.Where(x => x.Status == status);
+        var rows = await query.OrderByDescending(x => x.FromDate).Select(x => new EmployeeLeaveRequestDto
+        {
+            Id = x.Id, EmployeeId = x.EmployeeId, EmployeeName = x.Employee!.Name,
+            FromDate = x.FromDate, ToDate = x.ToDate, IsPaid = x.IsPaid, Reason = x.Reason,
+            Status = x.Status, DecidedBy = x.DecidedBy, DecisionDate = x.DecisionDate
+        }).ToListAsync();
+        return Ok(new ListOfObjectsResponseModel<EmployeeLeaveRequestDto> { IsDone = true, Objects = rows });
+    }
+
+    [HttpPost("{id}/leaves")]
+    public async Task<IActionResult> CreateLeaveRequest([FromRoute] int id, [FromBody] EmployeeLeaveRequestCreateDto dto)
+    {
+        var from = dto.FromDate.Date; var to = dto.ToDate.Date;
+        if (to < from || (to - from).TotalDays > 90)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "تحقق من تاريخي بداية ونهاية الإجازة (الحد الأقصى 90 يوماً)." });
+        var employee = await _context.Employees.FirstOrDefaultAsync(e => e.Id == id && e.IsActive && !e.IsDeleted);
+        if (employee == null) return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود أو غير نشط." });
+        var branchId = employee.BranchId > 0 ? employee.BranchId : GetCurrentBranchId();
+        var overlap = await _context.EmployeeLeaveRequests.AnyAsync(x => x.BranchId == branchId && x.EmployeeId == id && !x.IsDeleted && x.Status != "Rejected" && x.Status != "Cancelled" && x.FromDate <= to && x.ToDate >= from);
+        if (overlap) return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "تتداخل هذه الفترة مع طلب إجازة آخر للموظف." });
+        var request = new EmployeeLeaveRequest { BranchId = branchId, EmployeeId = id, FromDate = from, ToDate = to, IsPaid = true, Reason = dto.Reason?.Trim(), Status = "Pending", InsertDate = _clock.UtcNow };
+        _context.EmployeeLeaveRequests.Add(request);
+        await _context.SaveChangesAsync();
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم تسجيل طلب الإجازة للمراجعة." });
+    }
+
+    [HttpPost("leaves/{leaveId}/decision")]
+    [Authorize(Roles = "Admin,Manager,SuperAdmin")]
+    public async Task<IActionResult> DecideLeaveRequest([FromRoute] int leaveId, [FromBody] EmployeeLeaveDecisionDto dto)
+    {
+        var branchId = GetCurrentBranchId();
+        var request = await _context.EmployeeLeaveRequests.Include(x => x.Employee).FirstOrDefaultAsync(x => x.Id == leaveId && x.BranchId == branchId && !x.IsDeleted);
+        if (request == null) return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "طلب الإجازة غير موجود." });
+        if (request.Status != "Pending") return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "تم اتخاذ قرار بشأن هذا الطلب مسبقاً." });
+        if (dto.Approve)
+        {
+            var daysToCheck = Enumerable.Range(0, (request.ToDate.Date - request.FromDate.Date).Days + 1)
+                .Select(offset => request.FromDate.Date.AddDays(offset)).ToArray();
+            foreach (var day in daysToCheck)
+            {
+                var assignedBooking = await _context.Bookings.AnyAsync(b => b.BranchId == branchId && !b.IsDeleted &&
+                    b.TechnicianEmployeeId == request.EmployeeId && b.BookingDate.Date == day && b.Status != BookingStatus.Cancelled);
+                var assignedJob = await _context.JobCardServices.AnyAsync(s => s.TechnicianId == request.EmployeeId && !s.IsDeleted &&
+                    s.JobCard != null && !s.JobCard.IsDeleted && s.JobCard.Booking != null && s.JobCard.Booking.BookingDate.Date == day &&
+                    s.JobCard.Status != JobCardStatus.Cancelled);
+                if (assignedBooking || assignedJob)
+                    return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"يوجد عمل مسند للموظف بتاريخ {day:yyyy-MM-dd}. أعد إسناده قبل اعتماد الإجازة." });
+            }
+        }
+        request.IsPaid = true;
+        request.Status = dto.Approve ? "Approved" : "Rejected";
+        request.DecidedBy = User.Identity?.Name;
+        request.DecisionDate = _clock.UtcNow;
+        if (dto.Approve)
+        {
+            var days = Enumerable.Range(0, (request.ToDate.Date - request.FromDate.Date).Days + 1).Select(offset => request.FromDate.Date.AddDays(offset)).ToArray();
+            foreach (var day in days)
+            {
+                var attendance = await _context.EmployeeAttendances.FirstOrDefaultAsync(a => a.BranchId == branchId && a.EmployeeId == request.EmployeeId && a.AttendanceDate.Date == day && !a.IsDeleted);
+                if (attendance == null)
+                    _context.EmployeeAttendances.Add(new EmployeeAttendance { BranchId = branchId, EmployeeId = request.EmployeeId, AttendanceDate = day, Status = AttendanceStatus.PaidLeave, EnteredBy = User.Identity?.Name, Notes = $"إجازة معتمدة #{request.Id}" });
+                else { attendance.Status = AttendanceStatus.PaidLeave; attendance.EnteredBy = User.Identity?.Name; attendance.Notes = $"إجازة معتمدة #{request.Id}"; }
+            }
+        }
+        await _context.SaveChangesAsync();
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = dto.Approve ? "تم اعتماد الإجازة وتسجيلها في الحضور." : "تم رفض طلب الإجازة." });
+    }
+
+    [HttpPost("leaves/{leaveId}/return")]
+    public async Task<IActionResult> ReturnFromLeaveEarly([FromRoute] int leaveId, [FromBody] EmployeeLeaveReturnDto dto)
+    {
+        var branchId = GetCurrentBranchId();
+        var request = await _context.EmployeeLeaveRequests.FirstOrDefaultAsync(x => x.Id == leaveId && x.BranchId == branchId && !x.IsDeleted && x.Status == "Approved");
+        if (request == null) return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الإجازة المعتمدة غير موجودة." });
+        var returnDate = dto.ReturnDate.Date;
+        if (returnDate <= request.FromDate.Date || returnDate > request.ToDate.Date)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "يجب أن يكون تاريخ العودة بعد بداية الإجازة وضمن مدتها." });
+        var oldEnd = request.ToDate.Date;
+        var remainingLeaveAttendance = await _context.EmployeeAttendances.Where(a => a.BranchId == branchId && a.EmployeeId == request.EmployeeId &&
+            a.AttendanceDate >= returnDate && a.AttendanceDate <= oldEnd && !a.IsDeleted && a.Notes == $"إجازة معتمدة #{request.Id}").ToListAsync();
+        _context.EmployeeAttendances.RemoveRange(remainingLeaveAttendance);
+        request.ToDate = returnDate.AddDays(-1);
+        request.LastUpdate = _clock.UtcNow;
+        request.UpdateUserCode = User.Identity?.Name;
+        await _context.SaveChangesAsync();
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم تقصير الإجازة وتسجيل العودة للعمل." });
+    }
+
+    [HttpGet("{id}/loans")]
+    public async Task<IActionResult> GetEmployeeLoans([FromRoute] int id)
+    {
+        var loans = await _context.EmployeeLoans.Include(x => x.Employee).Include(x => x.Installments)
+            .Where(x => x.EmployeeId == id && !x.IsDeleted).OrderByDescending(x => x.LoanDate)
+            .Select(x => new EmployeeLoanDto
+            {
+                Id = x.Id, EmployeeId = x.EmployeeId, EmployeeName = x.Employee!.Name,
+                Amount = x.Amount, RemainingBalance = x.RemainingBalance, MonthlyInstallment = x.MonthlyInstallment,
+                LoanDate = x.LoanDate, PaymentMethod = x.PaymentMethod, Reason = x.Reason, Status = x.Status,
+                Installments = x.Installments.Where(i => !i.IsDeleted).OrderBy(i => i.InstallmentDate)
+                    .Select(i => new EmployeeLoanInstallmentDto { Amount = i.Amount, InstallmentDate = i.InstallmentDate, PaymentMethod = i.PaymentMethod, Type = i.Type, Notes = i.Notes }).ToList()
+            }).ToListAsync();
+        return Ok(new ListOfObjectsResponseModel<EmployeeLoanDto> { IsDone = true, Objects = loans });
+    }
+
+    [HttpPost("{id}/loans")]
+    [Authorize(Roles = "Admin,Manager,SuperAdmin")]
+    [PostingGate]
+    public async Task<IActionResult> GiveEmployeeLoan([FromRoute] int id, [FromBody] EmployeeLoanCreateDto dto)
+    {
+        await using var tx = await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+        if (dto.Amount <= 0 || dto.MonthlyInstallment <= 0 || dto.MonthlyInstallment > dto.Amount)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أدخل مبلغ سلفة وقسطاً شهرياً صحيحين." });
+        if (dto.PaymentMethod is not (PaymentMethod.Cash or PaymentMethod.InstaPay))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "طريقة صرف السلفة يجب أن تكون نقداً أو إنستاباي." });
+
+        var employee = await _context.Employees.FirstOrDefaultAsync(x => x.Id == id && x.IsActive && !x.IsDeleted);
+        if (employee == null) return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الموظف غير موجود أو غير نشط." });
+        var branchId = employee.BranchId > 0 ? employee.BranchId : GetCurrentBranchId();
+        if (await _context.EmployeeLoans.AnyAsync(x => x.EmployeeId == id && x.BranchId == branchId && x.Status == "Active" && !x.IsDeleted))
+            return Conflict(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لدى الموظف سلفة نشطة بالفعل. يجب سدادها قبل إنشاء سلفة جديدة." });
+
+        var accountType = dto.PaymentMethod == PaymentMethod.InstaPay ? FinancialAccountType.InstaPay : FinancialAccountType.CashBox;
+        var account = await _context.FinancialAccounts.FirstOrDefaultAsync(x => x.BranchId == branchId && x.AccountType == accountType && x.IsActive && !x.IsDeleted);
+        if (account == null) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يوجد حساب نشط لطريقة الدفع المحددة." });
+        if (accountType == FinancialAccountType.CashBox && account.CurrentBalance < dto.Amount)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رصيد الخزينة النقدية غير كافٍ لصرف السلفة." });
+
+        var (businessDate, _, _, drawer) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+        var when = drawer?.IsBackdatedWorkingDay == true ? businessDate : _clock.UtcNow;
+        var before = account.CurrentBalance;
+        account.CurrentBalance -= dto.Amount;
+        var loan = new EmployeeLoan { BranchId = branchId, EmployeeId = id, Amount = dto.Amount, RemainingBalance = dto.Amount,
+            MonthlyInstallment = dto.MonthlyInstallment, LoanDate = when, PaymentMethod = dto.PaymentMethod,
+            Reason = dto.Reason?.Trim(), CreatedBy = User.Identity?.Name, Status = "Active", InsertDate = _clock.UtcNow };
+        _context.EmployeeLoans.Add(loan);
+        _context.FinancialTransactions.Add(new FinancialTransaction { BranchId = branchId, AccountId = account.Id,
+            TransactionType = FinancialTransactionType.Expense, Amount = dto.Amount, BalanceBefore = before, BalanceAfter = account.CurrentBalance,
+            TransactionDate = when, Reference = $"سلفة موظف #{id}", Notes = "سلفة موظف (ذمم موظفين - ليست مصروفاً)", UserName = User.Identity?.Name, InsertDate = _clock.UtcNow });
+        _context.Expenses.Add(new Expense { BranchId = branchId, ExpenseType = ExpenseType.Other, Amount = dto.Amount,
+            ExpenseDate = when, PaymentMethod = dto.PaymentMethod, UserName = User.Identity?.Name,
+            Notes = $"سلفة موظف #{id} (ذمة على الموظف، ليست تكلفة تشغيلية) - {dto.Reason?.Trim()}" });
+        if (accountType == FinancialAccountType.CashBox && drawer != null) { drawer.TotalCashOut += dto.Amount; drawer.ExpectedCash -= dto.Amount; }
+        await _context.SaveChangesAsync();
+        await tx.CommitAsync();
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = "تم صرف السلفة وتسجيلها كذمة على الموظف." });
+    }
+
+    [HttpPost("loans/{loanId:int}/repay")]
+    [Authorize(Roles = "Admin,Manager,SuperAdmin")]
+    [PostingGate]
+    public async Task<IActionResult> RepayEmployeeLoan([FromRoute] int loanId, [FromBody] EmployeeLoanRepaymentDto dto)
+    {
+        await using var tx = await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+        if (dto.Amount <= 0) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أدخل مبلغ سداد أكبر من صفر." });
+        if (dto.PaymentMethod is not (PaymentMethod.Cash or PaymentMethod.InstaPay))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "طريقة السداد يجب أن تكون نقداً أو إنستاباي." });
+        var loan = await _context.EmployeeLoans.FirstOrDefaultAsync(x => x.Id == loanId && x.Status == "Active" && !x.IsDeleted);
+        if (loan == null) return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "السلفة غير نشطة أو غير موجودة." });
+        if (dto.Amount > loan.RemainingBalance) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مبلغ السداد أكبر من الرصيد المتبقي." });
+        var type = dto.PaymentMethod == PaymentMethod.InstaPay ? FinancialAccountType.InstaPay : FinancialAccountType.CashBox;
+        var account = await _context.FinancialAccounts.FirstOrDefaultAsync(x => x.BranchId == loan.BranchId && x.AccountType == type && x.IsActive && !x.IsDeleted);
+        if (account == null) return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يوجد حساب نشط لطريقة السداد المحددة." });
+        var (businessDate, _, _, drawer) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, loan.BranchId);
+        var when = drawer?.IsBackdatedWorkingDay == true ? businessDate : dto.PaymentDate ?? _clock.UtcNow;
+        var before = account.CurrentBalance;
+        account.CurrentBalance += dto.Amount;
+        loan.RemainingBalance -= dto.Amount;
+        if (loan.RemainingBalance == 0) loan.Status = "FullyRepaid";
+        _context.EmployeeLoanInstallments.Add(new EmployeeLoanInstallment { BranchId = loan.BranchId, EmployeeLoanId = loan.Id,
+            Amount = dto.Amount, InstallmentDate = when, PaymentMethod = dto.PaymentMethod, Type = "Repayment", Notes = dto.Notes, InsertDate = _clock.UtcNow });
+        _context.FinancialTransactions.Add(new FinancialTransaction { BranchId = loan.BranchId, AccountId = account.Id,
+            TransactionType = FinancialTransactionType.Income, Amount = dto.Amount, BalanceBefore = before, BalanceAfter = account.CurrentBalance,
+            TransactionDate = when, Reference = $"سداد سلفة #{loan.Id}", Notes = dto.Notes, UserName = User.Identity?.Name, InsertDate = _clock.UtcNow });
+        if (type == FinancialAccountType.CashBox && drawer != null) { drawer.TotalCashIn += dto.Amount; drawer.ExpectedCash += dto.Amount; }
+        await _context.SaveChangesAsync();
+        await tx.CommitAsync();
+        return Ok(new SingleObjectResponseModel { IsDone = true, ReturnMessage = loan.Status == "FullyRepaid" ? "تم سداد السلفة بالكامل." : "تم تسجيل سداد جزء من السلفة." });
     }
 
     [HttpGet("{id}/jobcards-history")]
@@ -834,6 +1115,20 @@ public class EmployeeController : ControllerBase
             });
         }
 
+        var attendanceQuery = _context.EmployeeAttendances.Where(a => a.EmployeeId == id && !a.IsDeleted);
+        if (month.HasValue && year.HasValue)
+            attendanceQuery = attendanceQuery.Where(a => a.AttendanceDate.Month == month && a.AttendanceDate.Year == year);
+        var lateDays = await attendanceQuery.CountAsync(a => a.Status == AttendanceStatus.Late || a.LateMinutes > 0);
+        var lateMinutes = await attendanceQuery.SumAsync(a => (int?)a.LateMinutes) ?? 0;
+        var absenceDays = await attendanceQuery.CountAsync(a => a.Status == AttendanceStatus.Absent);
+        var totalPaidSalary = await _context.Payrolls.Where(p => p.EmployeeId == id && !p.IsDeleted && (!month.HasValue || p.Month == month) && (!year.HasValue || p.Year == year)).SumAsync(p => (decimal?)p.PaidAmount) ?? 0m;
+        var loans = await _context.EmployeeLoans.Include(x => x.Installments).Where(x => x.EmployeeId == id && !x.IsDeleted)
+            .OrderByDescending(x => x.LoanDate).Select(x => new EmployeeLoanDto { Id = x.Id, EmployeeId = x.EmployeeId, EmployeeName = emp.Name,
+                Amount = x.Amount, RemainingBalance = x.RemainingBalance, MonthlyInstallment = x.MonthlyInstallment, LoanDate = x.LoanDate,
+                PaymentMethod = x.PaymentMethod, Reason = x.Reason, Status = x.Status,
+                Installments = x.Installments.Where(i => !i.IsDeleted).OrderBy(i => i.InstallmentDate)
+                    .Select(i => new EmployeeLoanInstallmentDto { Amount = i.Amount, InstallmentDate = i.InstallmentDate, PaymentMethod = i.PaymentMethod, Type = i.Type, Notes = i.Notes }).ToList() }).ToListAsync();
+
         var result = new EmployeeJobCardsHistoryDto
         {
             EmployeeId = emp.Id,
@@ -846,6 +1141,9 @@ public class EmployeeController : ControllerBase
             TotalJobsCount = cardDetails.Count,
             TotalLaborRevenue = cardDetails.Sum(c => c.TotalLaborAmount),
             TotalCommissionEarned = cardDetails.Sum(c => c.TotalCommissionAmount),
+            LateDays = lateDays, LateMinutes = lateMinutes, AbsenceDays = absenceDays, TotalPaidSalary = totalPaidSalary,
+            TotalLoanAmount = loans.Sum(l => l.Amount), TotalLoanRepaid = loans.Sum(l => l.Amount - l.RemainingBalance),
+            OutstandingLoanBalance = loans.Sum(l => l.RemainingBalance), Loans = loans,
             JobCards = cardDetails
         };
 

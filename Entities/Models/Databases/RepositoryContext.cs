@@ -50,6 +50,9 @@ public class RepositoryContext : DbContext
     public virtual DbSet<Employee> Employees { get; set; } = null!;
     public virtual DbSet<EmployeeAttendance> EmployeeAttendances { get; set; } = null!;
     public virtual DbSet<Payroll> Payrolls { get; set; } = null!;
+    public virtual DbSet<EmployeeLoan> EmployeeLoans { get; set; } = null!;
+    public virtual DbSet<EmployeeLoanInstallment> EmployeeLoanInstallments { get; set; } = null!;
+    public virtual DbSet<EmployeeLeaveRequest> EmployeeLeaveRequests { get; set; } = null!;
     public virtual DbSet<FinancialAccount> FinancialAccounts { get; set; } = null!;
     public virtual DbSet<FinancialTransaction> FinancialTransactions { get; set; } = null!;
     public virtual DbSet<DailyClosing> DailyClosings { get; set; } = null!;

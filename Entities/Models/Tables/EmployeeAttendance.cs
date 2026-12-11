@@ -12,5 +12,10 @@ public class EmployeeAttendance : TenantBaseTable
     public AttendanceStatus Status { get; set; } = AttendanceStatus.Present;
     public string? CheckInTime { get; set; }
     public string? CheckOutTime { get; set; }
+    public int LateMinutes { get; set; }
+    public int EarlyLeaveMinutes { get; set; }
+    public decimal WorkedHours { get; set; }
+    public decimal OvertimeHours { get; set; }
+    public string? EnteredBy { get; set; }
     public string? Notes { get; set; }
 }

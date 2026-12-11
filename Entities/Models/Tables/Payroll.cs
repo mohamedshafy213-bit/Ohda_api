@@ -21,6 +21,7 @@ public class Payroll : TenantBaseTable
     public decimal DeductionsAmount { get; set; } = 0;
     public decimal AdvancesAmount { get; set; } = 0;
     public decimal NetSalary { get; set; }
+    public decimal PaidAmount { get; set; } = 0;
 
     public bool IsPaid { get; set; } = false;
     public DateTime? PaymentDate { get; set; }

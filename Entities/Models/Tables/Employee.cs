@@ -11,6 +11,7 @@ public class Employee : TenantBaseTable
     public DateTime HireDate { get; set; } = DateTime.UtcNow;
     public decimal BaseSalary { get; set; } = 0;
     public decimal CommissionRate { get; set; } = 0;
+    public int AnnualPaidLeaveDays { get; set; } = 21;
     public bool IsActive { get; set; } = true;
     public string? NationalId { get; set; }
     public string? Notes { get; set; }

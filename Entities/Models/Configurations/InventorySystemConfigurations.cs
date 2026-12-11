@@ -669,7 +669,6 @@ public class JobCardConfiguration : IEntityTypeConfiguration<JobCard>
         builder.Property(j => j.Discount).HasPrecision(18, 2);
         builder.Property(j => j.Tax).HasPrecision(18, 2);
         builder.Property(j => j.TotalAmount).HasPrecision(18, 2);
-        builder.Property(j => j.PaidAmount).HasPrecision(18, 2);
         builder.Property(j => j.RemainingBalance).HasPrecision(18, 2);
 
         builder.HasMany(j => j.Services)
@@ -824,6 +823,22 @@ public class EmployeeAttendanceConfiguration : IEntityTypeConfiguration<Employee
         builder.Property(a => a.CheckInTime).HasMaxLength(20);
         builder.Property(a => a.CheckOutTime).HasMaxLength(20);
         builder.Property(a => a.Notes).HasMaxLength(300);
+        builder.Property(a => a.WorkedHours).HasPrecision(5, 2);
+        builder.Property(a => a.OvertimeHours).HasPrecision(5, 2);
+        builder.Property(a => a.EnteredBy).HasMaxLength(100);
+    }
+}
+
+public class EmployeeLeaveRequestConfiguration : IEntityTypeConfiguration<EmployeeLeaveRequest>
+{
+    public void Configure(EntityTypeBuilder<EmployeeLeaveRequest> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.HasIndex(x => new { x.BranchId, x.EmployeeId, x.FromDate, x.ToDate });
+        builder.Property(x => x.Status).HasMaxLength(20);
+        builder.Property(x => x.Reason).HasMaxLength(500);
+        builder.Property(x => x.DecidedBy).HasMaxLength(100);
+        builder.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
     }
 }
 
@@ -841,12 +856,42 @@ public class PayrollConfiguration : IEntityTypeConfiguration<Payroll>
         builder.Property(p => p.DeductionsAmount).HasPrecision(18, 2);
         builder.Property(p => p.AdvancesAmount).HasPrecision(18, 2);
         builder.Property(p => p.NetSalary).HasPrecision(18, 2);
+        builder.Property(p => p.PaidAmount).HasPrecision(18, 2);
         builder.Property(p => p.Notes).HasMaxLength(500);
 
         builder.HasOne(p => p.Expense)
             .WithMany()
             .HasForeignKey(p => p.ExpenseId)
             .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class EmployeeLoanConfiguration : IEntityTypeConfiguration<EmployeeLoan>
+{
+    public void Configure(EntityTypeBuilder<EmployeeLoan> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.HasIndex(x => new { x.BranchId, x.EmployeeId, x.Status });
+        builder.Property(x => x.Amount).HasPrecision(18, 2);
+        builder.Property(x => x.RemainingBalance).HasPrecision(18, 2);
+        builder.Property(x => x.MonthlyInstallment).HasPrecision(18, 2);
+        builder.Property(x => x.Reason).HasMaxLength(500);
+        builder.Property(x => x.Status).HasMaxLength(20).IsRequired();
+        builder.Property(x => x.CreatedBy).HasMaxLength(100);
+        builder.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasMany(x => x.Installments).WithOne(x => x.Loan).HasForeignKey(x => x.EmployeeLoanId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class EmployeeLoanInstallmentConfiguration : IEntityTypeConfiguration<EmployeeLoanInstallment>
+{
+    public void Configure(EntityTypeBuilder<EmployeeLoanInstallment> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.HasIndex(x => new { x.BranchId, x.EmployeeLoanId, x.InstallmentDate });
+        builder.Property(x => x.Amount).HasPrecision(18, 2);
+        builder.Property(x => x.Type).HasMaxLength(30).IsRequired();
+        builder.Property(x => x.Notes).HasMaxLength(500);
     }
 }
 

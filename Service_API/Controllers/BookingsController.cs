@@ -503,6 +503,14 @@ public class BookingsController : ControllerBase
                 bookingNumber = $"{prefix}-{(seq + 1):D4}";
             }
 
+            var proposedTechnicians = dto.TechnicianEmployeeId.HasValue ? new List<int> { dto.TechnicianEmployeeId.Value } : new List<int>();
+            var unavailableTechnician = await _context.EmployeeAttendances
+                .Where(a => a.BranchId == branchId && proposedTechnicians.Contains(a.EmployeeId) && !a.IsDeleted && a.AttendanceDate.Date == dateUtc.Date &&
+                            (a.Status == AttendanceStatus.Absent || a.Status == AttendanceStatus.OnLeave || a.Status == AttendanceStatus.PaidLeave || a.Status == AttendanceStatus.UnpaidLeave))
+                .Select(a => a.Employee!.Name).FirstOrDefaultAsync();
+            if (unavailableTechnician != null)
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = $"لا يمكن حجز الفني {unavailableTechnician} في هذا اليوم لأنه مسجل غائباً أو في إجازة. اختر فنيًا آخر." });
+
             var booking = new Booking
             {
                 BookingNumber = bookingNumber,
@@ -992,6 +1000,14 @@ public class BookingsController : ControllerBase
                 if (parts.Length >= 3 && int.TryParse(parts[2], out int num) && num > maxBkSeq) maxBkSeq = num;
             }
             var bookingNumber = $"{bkPrefix}-{(maxBkSeq + 1):D4}";
+
+            if (dto.TechnicianId.HasValue)
+            {
+                var unavailableToday = await _context.EmployeeAttendances.AnyAsync(a => a.BranchId == branchId && a.EmployeeId == dto.TechnicianId.Value &&
+                    !a.IsDeleted && a.AttendanceDate.Date == DateTime.UtcNow.Date && (a.Status == AttendanceStatus.Absent || a.Status == AttendanceStatus.OnLeave || a.Status == AttendanceStatus.PaidLeave || a.Status == AttendanceStatus.UnpaidLeave));
+                if (unavailableToday)
+                    return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "لا يمكن تعيين هذا الفني؛ فهو مسجل غائباً أو في إجازة اليوم." });
+            }
 
             // 5. Create Booking (WalkIn, InProgress)
             var nowTime = DateTime.UtcNow.TimeOfDay;

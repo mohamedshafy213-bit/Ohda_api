@@ -109,7 +109,11 @@ public enum AttendanceStatus
     Present = 1,   // حاضر
     Absent = 2,    // غائب
     Late = 3,      // متأخر
-    OnLeave = 4    // إجازة
+    OnLeave = 4,   // إجازة
+    PaidLeave = 5,
+    UnpaidLeave = 6,
+    Holiday = 7,
+    RestDay = 8
 }
 
 public enum FinancialAccountType
