@@ -10,6 +10,8 @@ public class ProductExitRequest : TenantBaseTable
 
     public long? RecipientMilitaryNumber { get; set; }
     public MilitaryRank? RecipientRank { get; set; }
+    public string? RecipientPosition { get; set; }
+    public string? IssuerPosition { get; set; }
     public string RecipientName { get; set; } = string.Empty;
     public int? DepartmentId { get; set; }
     public Department? Department { get; set; }

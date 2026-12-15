@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Helpers/ExitForm.docx" LogicalName="ExitForm.docx" />
     <Compile Remove="buildingBlocks\globalUsed\PaginationExtensions.cs" />
   </ItemGroup>
 

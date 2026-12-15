@@ -194,82 +194,81 @@ public class ExcelController : ControllerBase
 
     [HttpGet("export/template/products")]
     [Authorize]
-    public IActionResult ExportProductTemplate()
+    public async Task<IActionResult> ExportProductTemplate()
     {
         using var workbook = new XLWorkbook();
-        var worksheet = workbook.Worksheets.Add("Product Template");
+        var worksheet = workbook.Worksheets.Add("المنتجات - Products");
 
-        // Headers with * for required fields
+        // Simplified Headers: Only Name, Category (ID or Name), and Serials
         worksheet.Cell(1, 1).Value = "اسم الصنف / Product Name *";
-        worksheet.Cell(1, 2).Value = "التصنيف / Category Name *";
+        worksheet.Cell(1, 2).Value = "رقم أو اسم التصنيف / Category (ID or Name) *";
         worksheet.Cell(1, 3).Value = "الرقم المسلسل للجهاز / Device Serial (S/N)";
-        worksheet.Cell(1, 4).Value = "رمز الصنف / SKU";
-        worksheet.Cell(1, 5).Value = "الباركود / Barcode";
-        worksheet.Cell(1, 6).Value = "اسم المورد / Supplier Name";
-        worksheet.Cell(1, 7).Value = "سعر الشراء / Purchase Price";
-        worksheet.Cell(1, 8).Value = "سعر البيع / Unit Price";
-        worksheet.Cell(1, 9).Value = "نوع المخزون / Inventory Type (1 = مشتريات / 2 = مملوك)";
 
         var headerRow = worksheet.Row(1);
         headerRow.Style.Font.Bold = true;
-        headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(15, 76, 129); // Professional Navy
+        headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(15, 76, 129);
         headerRow.Style.Font.SetFontColor(XLColor.White);
         headerRow.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         headerRow.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
         headerRow.Height = 32;
 
-        // Sample Row 1: Siemens Device (First unit)
+        // Fetch active categories for lookup tab & sample rows
+        var categories = await _context.Categories
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(c => !c.IsDeleted)
+            .OrderBy(c => c.Id)
+            .ToListAsync();
+
+        string sampleCatId = categories.FirstOrDefault()?.Id.ToString() ?? "1";
+
+        // Sample Row 1 & 2: Same product with different serials
         worksheet.Cell(2, 1).Value = "Siemens S7-1200 PLC";
-        worksheet.Cell(2, 2).Value = "أجهزة ومعدات";
+        worksheet.Cell(2, 2).Value = sampleCatId;
         worksheet.Cell(2, 3).Value = "SN-SM-9001";
-        worksheet.Cell(2, 4).Value = "SIEMENS-S7-1200";
-        worksheet.Cell(2, 5).Value = "6281009001";
-        worksheet.Cell(2, 6).Value = "شركة سيمنز التقنية";
-        worksheet.Cell(2, 7).Value = 2500;
-        worksheet.Cell(2, 8).Value = 3000;
-        worksheet.Cell(2, 9).Value = 1;
 
-        // Sample Row 2: Same Siemens Device (Second unit with different serial)
         worksheet.Cell(3, 1).Value = "Siemens S7-1200 PLC";
-        worksheet.Cell(3, 2).Value = "أجهزة ومعدات";
+        worksheet.Cell(3, 2).Value = sampleCatId;
         worksheet.Cell(3, 3).Value = "SN-SM-9002";
-        worksheet.Cell(3, 4).Value = "SIEMENS-S7-1200";
-        worksheet.Cell(3, 5).Value = "6281009001";
-        worksheet.Cell(3, 6).Value = "شركة سيمنز التقنية";
-        worksheet.Cell(3, 7).Value = 2500;
-        worksheet.Cell(3, 8).Value = 3000;
-        worksheet.Cell(3, 9).Value = 1;
 
-        // Sample Row 3: Same Siemens Device (Third unit with different serial)
-        worksheet.Cell(4, 1).Value = "Siemens S7-1200 PLC";
-        worksheet.Cell(4, 2).Value = "أجهزة ومعدات";
-        worksheet.Cell(4, 3).Value = "SN-SM-9003";
-        worksheet.Cell(4, 4).Value = "SIEMENS-S7-1200";
-        worksheet.Cell(4, 5).Value = "6281009001";
-        worksheet.Cell(4, 6).Value = "شركة سيمنز التقنية";
-        worksheet.Cell(4, 7).Value = 2500;
-        worksheet.Cell(4, 8).Value = 3000;
-        worksheet.Cell(4, 9).Value = 1;
+        worksheet.Cell(4, 1).Value = "جهاز حاسب آلي مكتبي Dell OptiPlex 7090";
+        worksheet.Cell(4, 2).Value = sampleCatId;
+        worksheet.Cell(4, 3).Value = "SN-DELL-884920";
 
-        // Sample Row 4: Another device (Fixed Asset / Owned = 2)
-        worksheet.Cell(5, 1).Value = "جهاز حاسب آلي مكتبي Dell OptiPlex 7090";
-        worksheet.Cell(5, 2).Value = "أجهزة حاسب آلي";
-        worksheet.Cell(5, 3).Value = "SN-DELL-884920";
-        worksheet.Cell(5, 4).Value = "DELL-OPT-7090";
-        worksheet.Cell(5, 5).Value = "6281001001";
-        worksheet.Cell(5, 6).Value = "شركة تقنية النظم";
-        worksheet.Cell(5, 7).Value = 3500;
-        worksheet.Cell(5, 8).Value = 4200;
-        worksheet.Cell(5, 9).Value = 2;
-
-        // Light background for sample rows to distinguish them
-        var sampleRange = worksheet.Range(2, 1, 5, 9);
+        var sampleRange = worksheet.Range(2, 1, 4, 3);
         sampleRange.Style.Fill.BackgroundColor = XLColor.FromArgb(245, 247, 250);
         sampleRange.Style.Font.SetFontColor(XLColor.FromArgb(70, 80, 95));
 
         worksheet.RightToLeft = true;
         worksheet.SheetView.FreezeRows(1);
-        worksheet.Columns().AdjustToContents(18.0, 45.0);
+        worksheet.Columns().AdjustToContents(20.0, 48.0);
+
+        // Second Tab: Category Numbers & Names Lookup Sheet
+        var catSheet = workbook.Worksheets.Add("أرقام التصنيفات - Categories");
+        catSheet.RightToLeft = true;
+        catSheet.Cell(1, 1).Value = "رقم التصنيف (Category ID)";
+        catSheet.Cell(1, 2).Value = "اسم التصنيف (Category Name)";
+        catSheet.Cell(1, 3).Value = "الوصف (Description)";
+
+        var catHeader = catSheet.Row(1);
+        catHeader.Style.Font.Bold = true;
+        catHeader.Style.Fill.BackgroundColor = XLColor.FromArgb(37, 99, 235);
+        catHeader.Style.Font.SetFontColor(XLColor.White);
+        catHeader.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        catHeader.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        catHeader.Height = 28;
+
+        int catRow = 2;
+        foreach (var cat in categories)
+        {
+            catSheet.Cell(catRow, 1).Value = cat.Id;
+            catSheet.Cell(catRow, 2).Value = cat.Name;
+            catSheet.Cell(catRow, 3).Value = cat.Description ?? "-";
+            catRow++;
+        }
+
+        catSheet.SheetView.FreezeRows(1);
+        catSheet.Columns().AdjustToContents(18.0, 45.0);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
@@ -322,11 +321,11 @@ public class ExcelController : ControllerBase
         }
 
         var headerRow = rows[headerRowIndex];
-        int nameCol = 1, catCol = 2, serialCol = 3, skuCol = 4, barcodeCol = 5;
-        int supplierCol = 6, purchaseCol = 7, unitCol = 8, typeCol = 9;
+        int totalColumns = headerRow.LastCellUsed()?.Address.ColumnNumber ?? 3;
+        int nameCol = 1, catCol = 2, serialCol = 3;
+        int skuCol = 0, barcodeCol = 0, supplierCol = 0, purchaseCol = 0, unitCol = 0, typeCol = 0;
         int qtyCol = 0, minCol = 0, maxCol = 0;
 
-        int totalColumns = headerRow.LastCellUsed()?.Address.ColumnNumber ?? 9;
         for (int c = 1; c <= totalColumns; c++)
         {
             string h = GetCellString(headerRow.Cell(c)).ToLower();
@@ -419,12 +418,24 @@ public class ExcelController : ControllerBase
                     if (int.TryParse(qStr, out var iq) && iq > rowQty) rowQty = iq;
                 }
 
-                // 1. Resolve Category (find or auto-create directly in database)
+                // 1. Resolve Category (supports Category ID number OR Category Name, auto-creates if new name)
                 int categoryId;
                 if (!string.IsNullOrWhiteSpace(categoryName))
                 {
-                    var cat = await _context.Categories
-                        .FirstOrDefaultAsync(c => c.Name.Trim().ToLower() == categoryName.Trim().ToLower() && !c.IsDeleted);
+                    Category? cat = null;
+                    if (int.TryParse(categoryName.Trim(), out int parsedCatId) && parsedCatId > 0)
+                    {
+                        cat = await _context.Categories
+                            .IgnoreQueryFilters()
+                            .FirstOrDefaultAsync(c => c.Id == parsedCatId && !c.IsDeleted);
+                    }
+
+                    if (cat == null)
+                    {
+                        cat = await _context.Categories
+                            .IgnoreQueryFilters()
+                            .FirstOrDefaultAsync(c => c.Name.Trim().ToLower() == categoryName.Trim().ToLower() && !c.IsDeleted);
+                    }
 
                     if (cat == null)
                     {
@@ -442,7 +453,7 @@ public class ExcelController : ControllerBase
                 }
                 else
                 {
-                    var firstCat = await _context.Categories.FirstOrDefaultAsync(c => !c.IsDeleted);
+                    var firstCat = await _context.Categories.IgnoreQueryFilters().FirstOrDefaultAsync(c => !c.IsDeleted);
                     if (firstCat == null)
                     {
                         firstCat = new Category

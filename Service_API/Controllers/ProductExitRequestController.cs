@@ -38,6 +38,28 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
         _backgroundQueue = backgroundQueue;
     }
 
+    [HttpGet("{id:int}/document")]
+    [ResponseCache(NoStore = true)]
+    public async Task<IActionResult> DownloadDocument(int id)
+    {
+        var request = await _repositoryWrapper.ProductExitRequests.GetByIdAsync(id);
+        if (request == null) return NotFound();
+        if (request.Status != RequestStatus.Approved || !request.IsRequesterConfirmed)
+            return Conflict("??? ????? ???????? ?????? ????? ?????");
+
+        var last = WorkflowHelper.ParseTrail(request.ApprovalTrail).LastOrDefault(step => step.Action == "Approved");
+        var approver = last == null ? request.Manager :
+            await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.MilitaryNumber == last.UserId);
+        var categories = await _context.Categories.Where(c => !c.IsDeleted)
+            .ToDictionaryAsync(c => c.Id, c => c.Name);
+        var history = await _context.Compasses
+            .Where(c => c.ProductExitRequestId == id && c.Type == CompassType.Exit && !c.IsDeleted)
+            .OrderBy(c => c.Id).Select(c => new { c.ProductName, c.SerialNumber }).ToListAsync();
+        var serials = history.ToLookup(c => c.ProductName, c => c.SerialNumber);
+        var file = ExitForm.Render(request, categories, serials, approver, last?.PersonName ?? last?.UserName);
+        return File(file, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", $"Exit-{id}.docx");
+    }
+
     [HttpPost("request")]
     [Authorize]
     public async Task<IActionResult> CreateExitRequest([FromBody] ProductExitCreateDto requestDto)
@@ -645,6 +667,7 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
             if (productItemsGrouped.TryGetValue(pId, out var itemsForProduct))
             {
                 itemsToExit = itemsForProduct.Take(item.Quantity).ToList();
+                itemsForProduct.RemoveRange(0, itemsToExit.Count);
             }
 
             int currentCount = itemsToExit.Count;
@@ -689,6 +712,8 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
                 }
             }
 
+            // Preserve the issue record even after returns and reassignment.
+            item.IssuedSerials = System.Text.Json.JsonSerializer.Serialize(itemsToExit.Select(pi => pi.SerialNumber));
             foreach (var pi in itemsToExit)
             {
                 pi.Status = ProductItemStatus.Exited;
@@ -858,6 +883,8 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
             RecipientRank = request.RecipientRank,
             RecipientRankName = request.RecipientRank?.ToString(),
             RecipientName = request.RecipientName,
+            RecipientPosition = request.RecipientPosition,
+            IssuerPosition = request.IssuerPosition,
             DepartmentId = request.DepartmentId,
             DepartmentName = request.Department?.Name,
             Purpose = request.Purpose,
@@ -887,6 +914,8 @@ public class ProductExitRequestController : BaseController<ProductExitRequest, P
                 PackageId = i.PackageId,
                 PackageName = i.PackageName,
                 Quantity = i.Quantity,
+                Unit = i.Unit,
+                SerialDisplay = i.SerialDisplay,
                 Status = i.Status,
                 Notes = i.Notes
             }).ToList()

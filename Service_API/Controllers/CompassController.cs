@@ -816,55 +816,116 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
     public async Task<IActionResult> DownloadTemplate()
     {
         using var workbook = new XLWorkbook();
-        
-        // 1. Main Data Entry Sheet
-        var dataSheet = workbook.Worksheets.Add("بيانات البوصلة والتسجيل");
+
+        var categories = await _context.Categories.IgnoreQueryFilters().AsNoTracking().Where(c => !c.IsDeleted).OrderBy(c => c.Id).ToListAsync();
+        var departments = await _context.Departments.IgnoreQueryFilters().AsNoTracking().Where(d => !d.IsDeleted).OrderBy(d => d.Id).ToListAsync();
+        var states = await _context.ProductStates.IgnoreQueryFilters().AsNoTracking().Where(s => !s.IsDeleted).OrderBy(s => s.Id).ToListAsync();
+        var branches = await _context.Branches.AsNoTracking().Where(b => !b.IsDeleted).OrderBy(b => b.Id).ToListAsync();
+
+        string sampleCat = categories.FirstOrDefault()?.Id.ToString() ?? "1";
+        string sampleDept = departments.FirstOrDefault()?.Name ?? "مكتب النظم والمعلومات";
+        string sampleState = states.FirstOrDefault()?.Id.ToString() ?? "1";
+
+        // 1. Main Data Entry Sheet (Simplified & Direct)
+        var dataSheet = workbook.Worksheets.Add("بيانات البوصلة - Compass Data");
         dataSheet.RightToLeft = true;
 
-        dataSheet.Cell(1, 1).Value = "رقم الفرع (Branch ID) *";
-        dataSheet.Cell(1, 2).Value = "رقم التصنيف (Category ID)";
-        dataSheet.Cell(1, 3).Value = "اسم الصنف / الجهاز (Product Name) *";
-        dataSheet.Cell(1, 4).Value = "الرقم التسلسلي (Serial Number) *";
-        dataSheet.Cell(1, 5).Value = "رقم الحالة الفنية (State ID)";
-        dataSheet.Cell(1, 6).Value = "المستلم / حامل العهدة (Recipient Name)";
-        dataSheet.Cell(1, 7).Value = "مكان التواجد / القسم (Place / Dept)";
-        dataSheet.Cell(1, 8).Value = "تاريخ القيد / الخروج (Date - YYYY-MM-DD)";
-        dataSheet.Cell(1, 9).Value = "نوع الحركة (1=دخول/مخزن, 2=خروج/عهدة)";
-        dataSheet.Cell(1, 10).Value = "ملاحظات وبيان (Notes)";
+        dataSheet.Cell(1, 1).Value = "اسم الصنف / الجهاز (Product Name) *";
+        dataSheet.Cell(1, 2).Value = "الرقم التسلسلي (Serial Number) *";
+        dataSheet.Cell(1, 3).Value = "التصنيف (رقم أو اسم) / Category";
+        dataSheet.Cell(1, 4).Value = "المستلم / حامل العهدة (Recipient Name)";
+        dataSheet.Cell(1, 5).Value = "القسم / مكان التواجد (رقم أو اسم) / Dept";
+        dataSheet.Cell(1, 6).Value = "الحالة الفنية (رقم أو اسم) / State";
+        dataSheet.Cell(1, 7).Value = "نوع الحركة (1=مخزن / 2=عهدة منصرفة)";
+        dataSheet.Cell(1, 8).Value = "التاريخ (YYYY-MM-DD)";
+        dataSheet.Cell(1, 9).Value = "ملاحظات / مواصفات (Notes)";
 
         var headerRow = dataSheet.Row(1);
         headerRow.Style.Font.Bold = true;
         headerRow.Style.Fill.BackgroundColor = XLColor.FromHtml("#1E293B");
         headerRow.Style.Font.SetFontColor(XLColor.White);
         headerRow.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+        headerRow.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        headerRow.Height = 30;
 
         // Sample guide rows
-        dataSheet.Cell(2, 1).Value = 1;
-        dataSheet.Cell(2, 2).Value = 1;
-        dataSheet.Cell(2, 3).Value = "طابعة HP LaserJet 2015";
-        dataSheet.Cell(2, 4).Value = "CNB1234567";
-        dataSheet.Cell(2, 5).Value = 1;
-        dataSheet.Cell(2, 6).Value = "ملازم أول / أحمد علي";
-        dataSheet.Cell(2, 7).Value = "مكتب النظم والمعلومات";
+        dataSheet.Cell(2, 1).Value = "طابعة HP LaserJet 2015";
+        dataSheet.Cell(2, 2).Value = "CNB1234567";
+        dataSheet.Cell(2, 3).Value = sampleCat;
+        dataSheet.Cell(2, 4).Value = "ملازم أول / أحمد علي";
+        dataSheet.Cell(2, 5).Value = sampleDept;
+        dataSheet.Cell(2, 6).Value = sampleState;
+        dataSheet.Cell(2, 7).Value = 2;
         dataSheet.Cell(2, 8).Value = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        dataSheet.Cell(2, 9).Value = 2;
-        dataSheet.Cell(2, 10).Value = "عهدة تشغيلية للمكتب";
+        dataSheet.Cell(2, 9).Value = "عهدة تشغيلية للمكتب";
 
-        dataSheet.Cell(3, 1).Value = 1;
-        dataSheet.Cell(3, 2).Value = 2;
-        dataSheet.Cell(3, 3).Value = "Switch 3Com 4200 24-Port";
-        dataSheet.Cell(3, 4).Value = "SW-3COM-98765";
-        dataSheet.Cell(3, 5).Value = 1;
-        dataSheet.Cell(3, 6).Value = "أمين المخزن";
-        dataSheet.Cell(3, 7).Value = "المخزن الرئيسي";
+        dataSheet.Cell(3, 1).Value = "Switch 3Com 4200 24-Port";
+        dataSheet.Cell(3, 2).Value = "SW-3COM-98765";
+        dataSheet.Cell(3, 3).Value = sampleCat;
+        dataSheet.Cell(3, 4).Value = "أمين المخزن";
+        dataSheet.Cell(3, 5).Value = "المخزن الرئيسي";
+        dataSheet.Cell(3, 6).Value = sampleState;
+        dataSheet.Cell(3, 7).Value = 1;
         dataSheet.Cell(3, 8).Value = DateTime.UtcNow.ToString("yyyy-MM-dd");
-        dataSheet.Cell(3, 9).Value = 1;
-        dataSheet.Cell(3, 10).Value = "رصيد وارد للمستودع";
+        dataSheet.Cell(3, 9).Value = "رصيد وارد للمستودع";
 
-        dataSheet.Columns().AdjustToContents();
+        var sampleRange = dataSheet.Range(2, 1, 3, 9);
+        sampleRange.Style.Fill.BackgroundColor = XLColor.FromArgb(245, 247, 250);
+        sampleRange.Style.Font.SetFontColor(XLColor.FromArgb(70, 80, 95));
 
-        // 2. Branches Lookup Sheet
-        var branches = await _context.Branches.AsNoTracking().Where(b => !b.IsDeleted).ToListAsync();
+        dataSheet.SheetView.FreezeRows(1);
+        dataSheet.Columns().AdjustToContents(18.0, 45.0);
+
+        // 2. Categories Lookup Sheet
+        var catSheet = workbook.Worksheets.Add("أرقام التصنيفات (Categories)");
+        catSheet.RightToLeft = true;
+        catSheet.Cell(1, 1).Value = "رقم التصنيف (Category ID)";
+        catSheet.Cell(1, 2).Value = "اسم التصنيف (Category Name)";
+        catSheet.Cell(1, 3).Value = "الوصف (Description)";
+        StyleLookupHeader(catSheet.Row(1), "#2563EB");
+        int cIdx = 2;
+        foreach (var c in categories)
+        {
+            catSheet.Cell(cIdx, 1).Value = c.Id;
+            catSheet.Cell(cIdx, 2).Value = c.Name;
+            catSheet.Cell(cIdx, 3).Value = c.Description ?? "-";
+            cIdx++;
+        }
+        catSheet.Columns().AdjustToContents(18.0, 45.0);
+
+        // 3. Departments Lookup Sheet
+        var deptSheet = workbook.Worksheets.Add("دليل الأقسام (Departments)");
+        deptSheet.RightToLeft = true;
+        deptSheet.Cell(1, 1).Value = "رقم القسم (Department ID)";
+        deptSheet.Cell(1, 2).Value = "اسم القسم (Department Name)";
+        StyleLookupHeader(deptSheet.Row(1), "#D97706");
+        int dIdx = 2;
+        foreach (var d in departments)
+        {
+            deptSheet.Cell(dIdx, 1).Value = d.Id;
+            deptSheet.Cell(dIdx, 2).Value = d.Name;
+            dIdx++;
+        }
+        deptSheet.Columns().AdjustToContents(18.0, 45.0);
+
+        // 4. Product States Lookup Sheet
+        var stateSheet = workbook.Worksheets.Add("دليل الحالات (States)");
+        stateSheet.RightToLeft = true;
+        stateSheet.Cell(1, 1).Value = "رقم الحالة (State ID)";
+        stateSheet.Cell(1, 2).Value = "اسم الحالة (State Name)";
+        stateSheet.Cell(1, 3).Value = "الكود (Code)";
+        StyleLookupHeader(stateSheet.Row(1), "#4F46E5");
+        int sIdx = 2;
+        foreach (var s in states)
+        {
+            stateSheet.Cell(sIdx, 1).Value = s.Id;
+            stateSheet.Cell(sIdx, 2).Value = s.Name;
+            stateSheet.Cell(sIdx, 3).Value = s.Code ?? "-";
+            sIdx++;
+        }
+        stateSheet.Columns().AdjustToContents(18.0, 45.0);
+
+        // 5. Branches Lookup Sheet
         var branchSheet = workbook.Worksheets.Add("دليل الفروع (Branches)");
         branchSheet.RightToLeft = true;
         branchSheet.Cell(1, 1).Value = "رقم الفرع (Branch ID)";
@@ -879,82 +940,7 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
             branchSheet.Cell(bIdx, 3).Value = b.Name;
             bIdx++;
         }
-        branchSheet.Columns().AdjustToContents();
-
-        // 3. Categories Lookup Sheet
-        var categories = await _context.Categories.IgnoreQueryFilters().AsNoTracking().Where(c => !c.IsDeleted).ToListAsync();
-        var catSheet = workbook.Worksheets.Add("دليل التصنيفات (Categories)");
-        catSheet.RightToLeft = true;
-        catSheet.Cell(1, 1).Value = "رقم التصنيف (Category ID)";
-        catSheet.Cell(1, 2).Value = "اسم التصنيف (Category Name)";
-        catSheet.Cell(1, 3).Value = "الوصف (Description)";
-        StyleLookupHeader(catSheet.Row(1), "#2563EB");
-        int cIdx = 2;
-        foreach (var c in categories)
-        {
-            catSheet.Cell(cIdx, 1).Value = c.Id;
-            catSheet.Cell(cIdx, 2).Value = c.Name;
-            catSheet.Cell(cIdx, 3).Value = c.Description ?? "-";
-            cIdx++;
-        }
-        catSheet.Columns().AdjustToContents();
-
-        // 4. Departments Lookup Sheet
-        var departments = await _context.Departments.IgnoreQueryFilters().AsNoTracking().Where(d => !d.IsDeleted).ToListAsync();
-        var deptSheet = workbook.Worksheets.Add("دليل الأقسام (Departments)");
-        deptSheet.RightToLeft = true;
-        deptSheet.Cell(1, 1).Value = "رقم القسم (Department ID)";
-        deptSheet.Cell(1, 2).Value = "اسم القسم (Department Name)";
-        StyleLookupHeader(deptSheet.Row(1), "#D97706");
-        int dIdx = 2;
-        foreach (var d in departments)
-        {
-            deptSheet.Cell(dIdx, 1).Value = d.Id;
-            deptSheet.Cell(dIdx, 2).Value = d.Name;
-            dIdx++;
-        }
-        deptSheet.Columns().AdjustToContents();
-
-        // 5. Product States Lookup Sheet
-        var states = await _context.ProductStates.IgnoreQueryFilters().AsNoTracking().Where(s => !s.IsDeleted).ToListAsync();
-        var stateSheet = workbook.Worksheets.Add("دليل الحالات الفنية (States)");
-        stateSheet.RightToLeft = true;
-        stateSheet.Cell(1, 1).Value = "رقم الحالة (State ID)";
-        stateSheet.Cell(1, 2).Value = "اسم الحالة (State Name)";
-        stateSheet.Cell(1, 3).Value = "الكود (Code)";
-        StyleLookupHeader(stateSheet.Row(1), "#4F46E5");
-        int sIdx = 2;
-        foreach (var s in states)
-        {
-            stateSheet.Cell(sIdx, 1).Value = s.Id;
-            stateSheet.Cell(sIdx, 2).Value = s.Name;
-            stateSheet.Cell(sIdx, 3).Value = s.Code ?? "-";
-            sIdx++;
-        }
-        stateSheet.Columns().AdjustToContents();
-
-        // 6. Existing Products Lookup Sheet (if any)
-        var products = await _context.Products.Include(p => p.Category).IgnoreQueryFilters().AsNoTracking().Where(p => !p.IsDeleted).Take(500).ToListAsync();
-        if (products.Any())
-        {
-            var prodSheet = workbook.Worksheets.Add("دليل المنتجات (Products)");
-            prodSheet.RightToLeft = true;
-            prodSheet.Cell(1, 1).Value = "رقم المنتج (Product ID)";
-            prodSheet.Cell(1, 2).Value = "اسم المنتج (Product Name)";
-            prodSheet.Cell(1, 3).Value = "التصنيف (Category)";
-            prodSheet.Cell(1, 4).Value = "كود المنتج (SKU)";
-            StyleLookupHeader(prodSheet.Row(1), "#475569");
-            int pIdx = 2;
-            foreach (var p in products)
-            {
-                prodSheet.Cell(pIdx, 1).Value = p.Id;
-                prodSheet.Cell(pIdx, 2).Value = p.Name;
-                prodSheet.Cell(pIdx, 3).Value = p.Category?.Name ?? "-";
-                prodSheet.Cell(pIdx, 4).Value = p.SKU;
-                pIdx++;
-            }
-            prodSheet.Columns().AdjustToContents();
-        }
+        branchSheet.Columns().AdjustToContents(18.0, 45.0);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
@@ -969,6 +955,40 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
         row.Style.Fill.BackgroundColor = XLColor.FromHtml(hexColor);
         row.Style.Font.SetFontColor(XLColor.White);
         row.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+    }
+
+    private static string GetCellString(IXLCell cell)
+    {
+        if (cell == null || cell.IsEmpty()) return string.Empty;
+        try
+        {
+            return cell.Value.ToString()?.Trim() ?? string.Empty;
+        }
+        catch
+        {
+            return cell.GetFormattedString()?.Trim() ?? string.Empty;
+        }
+    }
+
+    private static DateTime ParseUtcDate(IXLCell cell, DateTime fallback)
+    {
+        if (cell == null || cell.IsEmpty()) return fallback;
+        try
+        {
+            if (cell.DataType == XLDataType.DateTime)
+            {
+                var dt = cell.GetDateTime();
+                return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+            }
+        }
+        catch { }
+
+        string str = GetCellString(cell);
+        if (DateTime.TryParse(str, out var parsed))
+        {
+            return DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+        }
+        return fallback;
     }
 
     [HttpPost("import")]
@@ -1000,16 +1020,68 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
                 });
             }
 
-            var headerCells = rows[0].Cells().Select(c => c.GetValue<string>().Trim()).ToList();
-            bool isNewTemplate = headerCells.Count >= 7 || headerCells.Any(h => h.Contains("Branch") || h.Contains("الفرع") || h.Contains("Category") || h.Contains("التصنيف"));
+            // Detect header row dynamically
+            int headerRowIndex = 0;
+            for (int r = 0; r < Math.Min(5, rows.Count); r++)
+            {
+                var text = string.Join(" ", rows[r].CellsUsed().Select(c => GetCellString(c).ToLower()));
+                if (text.Contains("صنف") || text.Contains("جهاز") || text.Contains("product") || text.Contains("serial") || text.Contains("تسلسلي"))
+                {
+                    headerRowIndex = r;
+                    break;
+                }
+            }
+
+            var headerRow = rows[headerRowIndex];
+            int totalCols = headerRow.LastCellUsed()?.Address.ColumnNumber ?? 9;
+
+            int branchCol = 0, catCol = 0, productCol = 0, serialCol = 0;
+            int stateCol = 0, recipientCol = 0, placeCol = 0, dateCol = 0, typeCol = 0, notesCol = 0;
+
+            for (int c = 1; c <= totalCols; c++)
+            {
+                string h = GetCellString(headerRow.Cell(c)).ToLower();
+                if (h.Contains("فرع") || h.Contains("branch")) branchCol = c;
+                else if (h.Contains("تصنيف") || h.Contains("category") || h.Contains("فئة")) catCol = c;
+                else if (h.Contains("اسم الصنف") || h.Contains("الجهاز") || h.Contains("product")) productCol = c;
+                else if (h.Contains("تسلسلي") || h.Contains("مسلسل") || h.Contains("سيريال") || h.Contains("serial")) serialCol = c;
+                else if (h.Contains("حالة") || h.Contains("state")) stateCol = c;
+                else if (h.Contains("مستلم") || h.Contains("حامل") || h.Contains("recipient")) recipientCol = c;
+                else if (h.Contains("قسم") || h.Contains("تواجد") || h.Contains("مكان") || h.Contains("place") || h.Contains("dept")) placeCol = c;
+                else if (h.Contains("تاريخ") || h.Contains("date")) dateCol = c;
+                else if (h.Contains("نوع") || h.Contains("حركة") || h.Contains("type")) typeCol = c;
+                else if (h.Contains("ملاحظات") || h.Contains("مواصفات") || h.Contains("notes")) notesCol = c;
+            }
+
+            // Fallback positional mapping if headers weren't matched
+            if (productCol == 0 && serialCol == 0)
+            {
+                if (totalCols >= 10)
+                {
+                    branchCol = 1; catCol = 2; productCol = 3; serialCol = 4; stateCol = 5;
+                    recipientCol = 6; placeCol = 7; dateCol = 8; typeCol = 9; notesCol = 10;
+                }
+                else if (totalCols >= 7)
+                {
+                    productCol = 1; serialCol = 2; catCol = 3; recipientCol = 4; placeCol = 5;
+                    stateCol = 6; typeCol = 7; dateCol = 8; notesCol = 9;
+                }
+                else
+                {
+                    serialCol = 1; productCol = 2; recipientCol = 3; placeCol = 4; dateCol = 5; notesCol = 6;
+                }
+            }
 
             var allBranches = await _context.Branches.AsNoTracking().Where(b => !b.IsDeleted).ToListAsync();
             var allCategories = await _context.Categories.IgnoreQueryFilters().AsNoTracking().Where(c => !c.IsDeleted).ToListAsync();
             var allDepartments = await _context.Departments.IgnoreQueryFilters().AsNoTracking().Where(d => !d.IsDeleted).ToListAsync();
             var allStates = await _context.ProductStates.IgnoreQueryFilters().AsNoTracking().Where(s => !s.IsDeleted).ToListAsync();
 
-            int defaultBranchId = _context.CurrentBranchId ?? allBranches.FirstOrDefault()?.Id ?? 1;
-            int defaultCategoryId = allCategories.FirstOrDefault()?.Id ?? 1;
+            var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+            int defaultBranchId = (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
+                ? _context.CurrentBranchId.Value
+                : (int.TryParse(branchClaim, out var claimBId) && claimBId > 0 ? claimBId : (allBranches.FirstOrDefault()?.Id ?? 1));
+            int defaultCategoryId = allCategories.FirstOrDefault()?.Id ?? 0;
             int defaultStateId = allStates.FirstOrDefault()?.Id ?? 1;
 
             var currentUsername = User.Identity?.Name ?? "CompassImporter";
@@ -1022,24 +1094,14 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
             int createdInventoriesCount = 0;
             int importedCompassCount = 0;
 
-            var dataRows = rows.Skip(1);
+            var dataRows = rows.Skip(headerRowIndex + 1);
 
             foreach (var row in dataRows)
             {
                 int branchId = defaultBranchId;
-                int categoryId = defaultCategoryId;
-                string productName = "";
-                string serialNumber = "";
-                int stateId = defaultStateId;
-                string recipientName = "";
-                string place = "";
-                DateTime exitDate = DateTime.UtcNow;
-                CompassType type = CompassType.Exit;
-                string notes = "";
-
-                if (isNewTemplate)
+                if (branchCol > 0)
                 {
-                    string branchVal = row.Cell(1).GetValue<string>().Trim();
+                    string branchVal = GetCellString(row.Cell(branchCol));
                     if (int.TryParse(branchVal, out int bId) && allBranches.Any(b => b.Id == bId))
                     {
                         branchId = bId;
@@ -1049,15 +1111,28 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
                         var foundBranch = allBranches.FirstOrDefault(b => b.Code.Equals(branchVal, StringComparison.OrdinalIgnoreCase) || b.Name.Equals(branchVal, StringComparison.OrdinalIgnoreCase));
                         if (foundBranch != null) branchId = foundBranch.Id;
                     }
+                }
 
-                    string catVal = row.Cell(2).GetValue<string>().Trim();
+                string productName = productCol > 0 ? GetCellString(row.Cell(productCol)) : string.Empty;
+                string serialNumber = serialCol > 0 ? GetCellString(row.Cell(serialCol)) : string.Empty;
+
+                if (string.IsNullOrWhiteSpace(productName) && string.IsNullOrWhiteSpace(serialNumber))
+                {
+                    continue;
+                }
+
+                // Resolve Category by ID or Name
+                int categoryId = defaultCategoryId;
+                if (catCol > 0)
+                {
+                    string catVal = GetCellString(row.Cell(catCol));
                     if (int.TryParse(catVal, out int cId) && allCategories.Any(c => c.Id == cId))
                     {
                         categoryId = cId;
                     }
                     else if (!string.IsNullOrWhiteSpace(catVal))
                     {
-                        var foundCat = allCategories.FirstOrDefault(c => c.Name.Equals(catVal, StringComparison.OrdinalIgnoreCase));
+                        var foundCat = allCategories.FirstOrDefault(c => c.Name.Trim().Equals(catVal, StringComparison.OrdinalIgnoreCase));
                         if (foundCat != null)
                         {
                             categoryId = foundCat.Id;
@@ -1071,11 +1146,13 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
                             categoryId = newCat.Id;
                         }
                     }
+                }
 
-                    productName = row.Cell(3).GetValue<string>().Trim();
-                    serialNumber = row.Cell(4).GetValue<string>().Trim();
-
-                    string stateVal = row.Cell(5).GetValue<string>().Trim();
+                // Resolve State by ID or Name
+                int stateId = defaultStateId;
+                if (stateCol > 0)
+                {
+                    string stateVal = GetCellString(row.Cell(stateCol));
                     if (int.TryParse(stateVal, out int sId) && allStates.Any(s => s.Id == sId))
                     {
                         stateId = sId;
@@ -1085,46 +1162,23 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
                         var foundState = allStates.FirstOrDefault(s => s.Name.Contains(stateVal, StringComparison.OrdinalIgnoreCase));
                         if (foundState != null) stateId = foundState.Id;
                     }
+                }
 
-                    recipientName = row.Cell(6).GetValue<string>().Trim();
-                    place = row.Cell(7).GetValue<string>().Trim();
+                string recipientName = recipientCol > 0 ? GetCellString(row.Cell(recipientCol)) : string.Empty;
+                string place = placeCol > 0 ? GetCellString(row.Cell(placeCol)) : string.Empty;
+                DateTime exitDate = dateCol > 0 ? ParseUtcDate(row.Cell(dateCol), DateTime.UtcNow) : DateTime.UtcNow;
 
-                    string dateVal = row.Cell(8).GetValue<string>().Trim();
-                    if (DateTime.TryParse(dateVal, out var parsedDate))
-                    {
-                        exitDate = parsedDate;
-                    }
-
-                    string typeVal = row.Cell(9).GetValue<string>().Trim();
+                CompassType type = CompassType.Exit;
+                if (typeCol > 0)
+                {
+                    string typeVal = GetCellString(row.Cell(typeCol));
                     if (typeVal == "1" || typeVal.Contains("دخول") || typeVal.Equals("Entry", StringComparison.OrdinalIgnoreCase) || typeVal.Contains("مخزن"))
                     {
                         type = CompassType.Entry;
                     }
-                    else
-                    {
-                        type = CompassType.Exit;
-                    }
-
-                    notes = row.Cell(10).GetValue<string>().Trim();
-                }
-                else
-                {
-                    serialNumber = row.Cell(1).GetValue<string>().Trim();
-                    productName = row.Cell(2).GetValue<string>().Trim();
-                    recipientName = row.Cell(3).GetValue<string>().Trim();
-                    place = row.Cell(4).GetValue<string>().Trim();
-                    string dateVal = row.Cell(5).GetValue<string>().Trim();
-                    if (DateTime.TryParse(dateVal, out var parsedDate))
-                    {
-                        exitDate = parsedDate;
-                    }
-                    notes = row.Cell(6).GetValue<string>().Trim();
                 }
 
-                if (string.IsNullOrWhiteSpace(productName) && string.IsNullOrWhiteSpace(serialNumber))
-                {
-                    continue;
-                }
+                string notes = notesCol > 0 ? GetCellString(row.Cell(notesCol)) : string.Empty;
 
                 if (string.IsNullOrWhiteSpace(productName))
                 {
@@ -1136,13 +1190,26 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
                     serialNumber = $"SN-{Guid.NewGuid().ToString().Substring(0, 8).ToUpper()}";
                 }
 
+                // Resolve Department by ID or Name
                 int? departmentId = null;
                 if (!string.IsNullOrWhiteSpace(place))
                 {
-                    var foundDept = allDepartments.FirstOrDefault(d => d.Name.Equals(place, StringComparison.OrdinalIgnoreCase) || place.Contains(d.Name));
-                    if (foundDept != null)
+                    if (int.TryParse(place, out int dId))
                     {
-                        departmentId = foundDept.Id;
+                        var foundById = allDepartments.FirstOrDefault(d => d.Id == dId);
+                        if (foundById != null)
+                        {
+                            departmentId = foundById.Id;
+                            place = foundById.Name;
+                        }
+                    }
+                    else
+                    {
+                        var foundDept = allDepartments.FirstOrDefault(d => d.Name.Equals(place, StringComparison.OrdinalIgnoreCase) || place.Contains(d.Name));
+                        if (foundDept != null)
+                        {
+                            departmentId = foundDept.Id;
+                        }
                     }
                 }
 
@@ -1302,6 +1369,11 @@ public class CompassController : BaseController<Compass, CompassDto, CompassCrea
             }
 
             await _context.SaveChangesAsync();
+
+            _repositoryWrapper.Compasses.InvalidateCache();
+            _repositoryWrapper.Products.InvalidateCache();
+            _repositoryWrapper.Inventories.InvalidateCache();
+            _repositoryWrapper.ProductItems.InvalidateCache();
 
             string summaryMsg = $"تمت العملية بنجاح! تم تسجيل {importedCompassCount} حركة بوصلة، وإنشاء {createdProductsCount} صنف جديد بجدول المنتجات، وتسجيل {createdProductItemsCount} سيريال جديد، وتحديث {updatedProductItemsCount} جهاز قائم.";
 

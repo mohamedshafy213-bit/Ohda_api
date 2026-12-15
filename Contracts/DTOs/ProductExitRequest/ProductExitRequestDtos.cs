@@ -15,6 +15,8 @@ namespace Contracts.DTOs.ProductExitRequest
         public string? UntrackedItemName { get; set; }
         public int? PackageId { get; set; }
         public string? PackageName { get; set; }
+        public string? Unit { get; set; }
+        public string? SerialDisplay { get; set; }
         public int Quantity { get; set; }
         public int? BinId { get; set; }
         public string? BinCode { get; set; }
@@ -30,6 +32,8 @@ namespace Contracts.DTOs.ProductExitRequest
         public string? UntrackedItemName { get; set; }
         public int? PackageId { get; set; }
         public string? PackageName { get; set; }
+        public string? Unit { get; set; }
+        public string? SerialDisplay { get; set; }
         public int Quantity { get; set; } = 1;
         public string? Notes { get; set; }
     }
@@ -49,6 +53,8 @@ namespace Contracts.DTOs.ProductExitRequest
         public long? RecipientMilitaryNumber { get; set; }
         public MilitaryRank? RecipientRank { get; set; }
         public string? RecipientRankName { get; set; }
+        public string? RecipientPosition { get; set; }
+        public string? IssuerPosition { get; set; }
         public string RecipientName { get; set; } = string.Empty;
         public int? DepartmentId { get; set; }
         public string? DepartmentName { get; set; }
@@ -85,6 +91,8 @@ namespace Contracts.DTOs.ProductExitRequest
         public List<ProductExitRequestItemCreateDto> Items { get; set; } = new();
         public long? RecipientMilitaryNumber { get; set; }
         public MilitaryRank? RecipientRank { get; set; }
+        public string? RecipientPosition { get; set; }
+        public string? IssuerPosition { get; set; }
         public string RecipientName { get; set; } = string.Empty;
         public int? DepartmentId { get; set; }
         public string? Purpose { get; set; }

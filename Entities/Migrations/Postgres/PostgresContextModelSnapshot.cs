@@ -1399,6 +1399,14 @@ namespace Entities.Migrations.Postgres
 
             modelBuilder.Entity("Entities.Models.Tables.ProductExitRequest", b =>
                 {
+                    b.Property<string>("IssuerPosition")
+                        .HasColumnType("text")
+                        .HasColumnName("issuer_position");
+
+                    b.Property<string>("RecipientPosition")
+                        .HasColumnType("text")
+                        .HasColumnName("recipient_position");
+
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -1502,6 +1510,18 @@ namespace Entities.Migrations.Postgres
 
             modelBuilder.Entity("Entities.Models.Tables.ProductExitRequestItem", b =>
                 {
+                    b.Property<string>("IssuedSerials")
+                        .HasColumnType("text")
+                        .HasColumnName("issued_serials");
+
+                    b.Property<string>("SerialDisplay")
+                        .HasColumnType("text")
+                        .HasColumnName("serial_display");
+
+                    b.Property<string>("Unit")
+                        .HasColumnType("text")
+                        .HasColumnName("unit");
+
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")

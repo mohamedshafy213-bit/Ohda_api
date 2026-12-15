@@ -1270,6 +1270,12 @@ namespace Entities.Migrations
 
             modelBuilder.Entity("Entities.Models.Tables.ProductExitRequest", b =>
                 {
+                    b.Property<string>("IssuerPosition")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("RecipientPosition")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int");
@@ -1360,6 +1366,15 @@ namespace Entities.Migrations
 
             modelBuilder.Entity("Entities.Models.Tables.ProductExitRequestItem", b =>
                 {
+                    b.Property<string>("IssuedSerials")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SerialDisplay")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Unit")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int");

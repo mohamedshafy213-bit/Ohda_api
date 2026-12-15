@@ -17,6 +17,9 @@ public class ProductExitRequestItem : TenantBaseTable
     public int? PackageId { get; set; }
     public string? PackageName { get; set; }
 
+    public string? Unit { get; set; }
+    public string? SerialDisplay { get; set; }
+    public string? IssuedSerials { get; set; }
     public int Quantity { get; set; } = 1;
     public RequestStatus Status { get; set; } = RequestStatus.Pending;
     public string? Notes { get; set; }
