@@ -92,9 +92,15 @@ public class MonthClosingController : ControllerBase
         int totalDaysInPeriod = (periodEndDay.Date - periodStartDay.Date).Days + 1;
         int workingDaysCount = 0;
         int vacationDaysCount = 0;
+        var configuredWorkingDays = await _context.WorkingHoursConfigs
+            .Where(w => w.BranchId == branchId && !w.IsDeleted)
+            .ToDictionaryAsync(w => w.DayOfWeek, w => w.IsWorkingDay);
         for (var curr = periodStartDay.Date; curr <= periodEndDay.Date; curr = curr.AddDays(1))
         {
-            if (curr.DayOfWeek == DayOfWeek.Friday)
+            var isWorkingDay = configuredWorkingDays.TryGetValue((int)curr.DayOfWeek, out var configured)
+                ? configured
+                : curr.DayOfWeek != DayOfWeek.Sunday;
+            if (!isWorkingDay)
                 vacationDaysCount++;
             else
                 workingDaysCount++;

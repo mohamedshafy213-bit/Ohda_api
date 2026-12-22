@@ -469,6 +469,23 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         if (dto.NumberingPrefix != null) branch.NumberingPrefix = dto.NumberingPrefix;
         if (dto.InvoiceLanguage != null) branch.InvoiceLanguage = dto.InvoiceLanguage;
         if (dto.SignatureLines != null) branch.SignatureLines = dto.SignatureLines;
+        if (dto.InvoiceProfilesJson != null)
+        {
+            try
+            {
+                using var _ = System.Text.Json.JsonDocument.Parse(dto.InvoiceProfilesJson);
+                branch.InvoiceProfilesJson = dto.InvoiceProfilesJson;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return BadRequest(new SingleObjectResponseModel
+                {
+                    ErrorCode = ErrorCatalog.ObjectNotFound,
+                    IsDone = false,
+                    ReturnMessage = "إعدادات أنواع الفواتير غير صالحة"
+                });
+            }
+        }
 
         // Operational Thresholds
         if (dto.ExpiryAlertDays.HasValue && dto.ExpiryAlertDays.Value > 0) branch.ExpiryAlertDays = dto.ExpiryAlertDays.Value;

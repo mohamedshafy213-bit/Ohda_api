@@ -37,9 +37,15 @@ public class BookingsController : ControllerBase
 
     private int GetUserBranchId()
     {
-        var branchClaim = User.FindFirst("BranchId")?.Value;
-        if (!string.IsNullOrEmpty(branchClaim) && int.TryParse(branchClaim, out int branchId))
+        if (_context.CurrentBranchId is > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("BranchId")?.Value
+            ?? User.FindFirst("branch_id")?.Value
+            ?? User.FindFirst("branchId")?.Value;
+        if (!string.IsNullOrEmpty(branchClaim) && int.TryParse(branchClaim, out int branchId) && branchId > 0)
             return branchId;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var header) && int.TryParse(header, out var headerBranchId) && headerBranchId > 0)
+            return headerBranchId;
         return 1;
     }
 
@@ -87,6 +93,20 @@ public class BookingsController : ControllerBase
         int dayOfWeek = (int)dateUtc.DayOfWeek;
         var workingConfig = await _context.WorkingHoursConfigs
             .FirstOrDefaultAsync(w => w.BranchId == branchId && w.DayOfWeek == dayOfWeek && !w.IsDeleted);
+
+        if (workingConfig == null && dateUtc.DayOfWeek == DayOfWeek.Sunday)
+        {
+            return Ok(new SingleObjectResponseModel<CheckAvailabilityResponseDto>
+            {
+                IsDone = true,
+                SingleObject = new CheckAvailabilityResponseDto
+                {
+                    IsAvailable = false,
+                    IsClosedDay = true,
+                    ConflictReason = "Sunday is the default weekly holiday. Configure working hours to change it."
+                }
+            });
+        }
 
         if (workingConfig != null)
         {

@@ -50,4 +50,7 @@ public class Branch : BaseTable
     public string NumberingPrefix { get; set; } = "INV";
     public string InvoiceLanguage { get; set; } = "ar";
     public string? SignatureLines { get; set; }
+
+    // Per-invoice-type print profiles (client / company), stored as JSON.
+    public string? InvoiceProfilesJson { get; set; }
 }

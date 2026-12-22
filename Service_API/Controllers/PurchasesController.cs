@@ -503,14 +503,17 @@ public class PurchasesController : ControllerBase
         await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
-            var payments = await _context.FinancialTransactions.Include(t => t.Account).Where(t => t.BranchId == branchId && !t.IsDeleted && t.PurchaseId == purchase.Id).ToListAsync();
+            // Money rule: never delete the original payment rows (that would change days already
+            // counted and closed). Post reversal rows dated on today's business day instead.
+            var (cancelBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+            var payments = await _context.FinancialTransactions.Include(t => t.Account)
+                .Where(t => t.BranchId == branchId && !t.IsDeleted && t.PurchaseId == purchase.Id
+                    && t.TransactionType == FinancialTransactionType.Expense)
+                .ToListAsync();
             foreach (var payment in payments)
             {
                 if (payment.Account == null) throw new InvalidOperationException("حساب مالي غير موجود لعكس دفعة الفاتورة.");
-                payment.Account.CurrentBalance += payment.Amount;
-                payment.IsDeleted = true;
-                payment.DeleteDate = _clock.UtcNow;
-                payment.DeleteUserCode = User.Identity?.Name;
+                await LedgerReversal.ReverseAsync(_context, payment, cancelBusinessUtc, $"إلغاء فاتورة الشراء {purchase.InvoiceNumber}", User.Identity?.Name, _clock.UtcNow);
             }
 
             var expenses = await _context.Expenses.Where(e => e.BranchId == branchId && !e.IsDeleted && e.ExpenseType == ExpenseType.SupplierPurchase && e.SupplierId == purchase.SupplierId && e.InvoiceNumber == purchase.InvoiceNumber).ToListAsync();
@@ -927,8 +930,7 @@ public class PurchasesController : ControllerBase
                                 ? FinancialAccountType.InstaPay
                                 : FinancialAccountType.CashBox);
 
-                        account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
-                            ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+                        account = await PaymentAccountResolver.ResolveAsync(_context, branchId, split.Method);
                     }
 
                     if (account != null)

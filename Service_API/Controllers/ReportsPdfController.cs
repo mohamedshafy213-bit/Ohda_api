@@ -43,22 +43,33 @@ public class ReportsPdfController : ControllerBase
             ?? new Entities.Models.Tables.Branch { Id = branchId, Name = "مركز الصيانة", Currency = "EGP" };
     }
 
+    // Imported/old job cards have BookingId = 0 (no booking). The JobCard -> Booking
+    // relation is configured as required, so Include() becomes an INNER JOIN and hides
+    // those job cards entirely (404 when printing). Load the booking separately instead.
+    private async Task LoadBookingWithTechnicianAsync(JobCard jc)
+    {
+        if (jc.BookingId <= 0 || jc.Booking != null) return;
+        jc.Booking = await _context.Bookings.AsNoTracking()
+            .Include(b => b.Technician)
+            .FirstOrDefaultAsync(b => b.Id == jc.BookingId);
+    }
+
     private FileContentResult PdfFile(byte[] bytes, string fileName) =>
         File(bytes, "application/pdf", fileName);
 
     [HttpGet("jobcard/{id:int}")]
-    public async Task<IActionResult> JobCardPdf(int id, [FromQuery] string? paperSize = null)
+    public async Task<IActionResult> JobCardPdf(int id, [FromQuery] string? paperSize = null, [FromQuery] string? invoiceType = null)
     {
         int branchId = GetBranchId();
         var branch = await GetBranchAsync(branchId);
         var jc = await _context.JobCards
             .Include(j => j.Client)
             .Include(j => j.Vehicle)
-            .Include(j => j.Booking!).ThenInclude(b => b.Technician)
             .Include(j => j.Services.Where(s => !s.IsDeleted))
             .Include(j => j.Products.Where(p => !p.IsDeleted))
             .FirstOrDefaultAsync(j => j.Id == id && j.BranchId == branchId && !j.IsDeleted);
         if (jc == null) return NotFound();
+        await LoadBookingWithTechnicianAsync(jc);
 
         string curr = branch.Currency ?? "EGP";
 
@@ -120,9 +131,11 @@ public class ReportsPdfController : ControllerBase
         totals.Add(new("المدفوع", $"{jc.PaidAmount:0.00} {curr}"));
         totals.Add(new("المتبقي", $"{jc.RemainingBalance:0.00} {curr}"));
 
+        var profile = InvoiceProfile.Resolve(branch, invoiceType);
         var model = new PdfDocumentModel
         {
-            DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
+            Profile = profile,
+            DocTitle = profile.Title ?? branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
             DocNumber = jc.JobNumber,
             DocDate = (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize,
@@ -149,7 +162,7 @@ public class ReportsPdfController : ControllerBase
 
     [AllowAnonymous]
     [HttpGet("public/jobcard/{token}")]
-    public async Task<IActionResult> PublicJobCardPdf([FromRoute] string token, [FromQuery] string? paperSize = null)
+    public async Task<IActionResult> PublicJobCardPdf([FromRoute] string token, [FromQuery] string? paperSize = null, [FromQuery] string? invoiceType = null)
     {
         if (string.IsNullOrWhiteSpace(token)) return NotFound();
 
@@ -157,12 +170,12 @@ public class ReportsPdfController : ControllerBase
             .AsNoTracking()
             .Include(j => j.Client)
             .Include(j => j.Vehicle)
-            .Include(j => j.Booking!).ThenInclude(b => b.Technician)
             .Include(j => j.Services.Where(s => !s.IsDeleted))
             .Include(j => j.Products.Where(p => !p.IsDeleted))
             .FirstOrDefaultAsync(j => j.DocumentToken == token && !j.IsDeleted);
 
         if (jc == null) return NotFound("رابط الفاتورة غير صحيح أو غير متوفر.");
+        await LoadBookingWithTechnicianAsync(jc);
 
         var branch = await GetBranchAsync(jc.BranchId);
         string curr = branch.Currency ?? "EGP";
@@ -224,9 +237,11 @@ public class ReportsPdfController : ControllerBase
         publicTotals.Add(new("المدفوع", $"{jc.PaidAmount:0.00} {curr}"));
         publicTotals.Add(new("المتبقي", $"{jc.RemainingBalance:0.00} {curr}"));
 
+        var profile = InvoiceProfile.Resolve(branch, invoiceType);
         var model = new PdfDocumentModel
         {
-            DocTitle = branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
+            Profile = profile,
+            DocTitle = profile.Title ?? branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
             DocNumber = jc.JobNumber,
             DocDate = (jc.ClosedDate ?? jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize ?? branch.DefaultPaperSize ?? "A4",
@@ -252,7 +267,7 @@ public class ReportsPdfController : ControllerBase
     }
 
     [HttpGet("pos/{id:int}")]
-    public async Task<IActionResult> PosReceiptPdf(int id, [FromQuery] string? paperSize = "Thermal80mm")
+    public async Task<IActionResult> PosReceiptPdf(int id, [FromQuery] string? paperSize = "Thermal80mm", [FromQuery] string? invoiceType = null)
     {
         int branchId = GetBranchId();
         var branch = await GetBranchAsync(branchId);
@@ -263,9 +278,11 @@ public class ReportsPdfController : ControllerBase
         if (inv == null) return NotFound();
 
         string curr = branch.Currency ?? "EGP";
+        var profile = InvoiceProfile.Resolve(branch, invoiceType);
         var model = new PdfDocumentModel
         {
-            DocTitle = "إيصال مبيعات نقطة البيع (POS)",
+            Profile = profile,
+            DocTitle = string.IsNullOrWhiteSpace(invoiceType) ? "إيصال مبيعات نقطة البيع (POS)" : (profile.Title ?? "إيصال مبيعات نقطة البيع (POS)"),
             DocNumber = inv.InvoiceNumber,
             DocDate = inv.InvoiceDate.ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize ?? "Thermal80mm",
@@ -687,10 +704,18 @@ public class ReportsPdfController : ControllerBase
 
         int workingDaysCount = 0;
         int vacationDaysCount = 0;
-        for (var d = startDate.Date; d <= endDate.Date; d = d.AddDays(1))
+        var configuredWorkingDays = await _context.WorkingHoursConfigs
+            .Where(w => w.BranchId == branchId && !w.IsDeleted)
+            .ToDictionaryAsync(w => w.DayOfWeek, w => w.IsWorkingDay);
+        var localStartDate = fromDate?.Date ?? new DateTime(year, month, 1);
+        var localEndDate = toDate?.Date ?? new DateTime(year, month, DateTime.DaysInMonth(year, month));
+        for (var d = localStartDate; d <= localEndDate; d = d.AddDays(1))
         {
-            if (d.DayOfWeek == DayOfWeek.Friday) vacationDaysCount++;
-            else workingDaysCount++;
+            var isWorkingDay = configuredWorkingDays.TryGetValue((int)d.DayOfWeek, out var configured)
+                ? configured
+                : d.DayOfWeek != DayOfWeek.Sunday;
+            if (isWorkingDay) workingDaysCount++;
+            else vacationDaysCount++;
         }
 
         var localPrintDate = (await _clock.GetLocalNowAsync(branchId)).ToString("yyyy/MM/dd HH:mm");

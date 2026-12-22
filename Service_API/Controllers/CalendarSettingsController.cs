@@ -23,9 +23,15 @@ public class CalendarSettingsController : ControllerBase
 
     private int GetUserBranchId()
     {
-        var branchClaim = User.FindFirst("BranchId")?.Value;
-        if (!string.IsNullOrEmpty(branchClaim) && int.TryParse(branchClaim, out int branchId))
+        if (_context.CurrentBranchId is > 0)
+            return _context.CurrentBranchId.Value;
+        var branchClaim = User.FindFirst("BranchId")?.Value
+            ?? User.FindFirst("branch_id")?.Value
+            ?? User.FindFirst("branchId")?.Value;
+        if (!string.IsNullOrEmpty(branchClaim) && int.TryParse(branchClaim, out int branchId) && branchId > 0)
             return branchId;
+        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var header) && int.TryParse(header, out var headerBranchId) && headerBranchId > 0)
+            return headerBranchId;
         return 1;
     }
 
@@ -52,7 +58,7 @@ public class CalendarSettingsController : ControllerBase
                 {
                     DayOfWeek = i,
                     DayName = dayNames[i],
-                    IsWorkingDay = i != 5, // Friday off by default
+                    IsWorkingDay = i != 0, // Sunday off by default
                     OpenTime = new TimeSpan(9, 0, 0),
                     CloseTime = new TimeSpan(21, 0, 0),
                     SlotDurationMinutes = 30,
@@ -93,31 +99,40 @@ public class CalendarSettingsController : ControllerBase
 
         foreach (var dayDto in dto.Days)
         {
-            var config = await _context.WorkingHoursConfigs
-                .FirstOrDefaultAsync(w => w.Id == dayDto.Id && w.BranchId == branchId && !w.IsDeleted);
+            if (dayDto.DayOfWeek < 0 || dayDto.DayOfWeek > 6)
+                continue;
 
-            if (config != null)
+            var config = dayDto.Id > 0
+                ? await _context.WorkingHoursConfigs.FirstOrDefaultAsync(w => w.Id == dayDto.Id && w.BranchId == branchId && !w.IsDeleted)
+                : await _context.WorkingHoursConfigs.FirstOrDefaultAsync(w => w.DayOfWeek == dayDto.DayOfWeek && w.BranchId == branchId && !w.IsDeleted);
+            config ??= await _context.WorkingHoursConfigs.FirstOrDefaultAsync(w => w.DayOfWeek == dayDto.DayOfWeek && w.BranchId == branchId && !w.IsDeleted);
+
+            if (config == null)
             {
-                config.IsWorkingDay = dayDto.IsWorkingDay;
-                if (TimeSpan.TryParse(dayDto.OpenTime, out var openTime))
-                    config.OpenTime = openTime;
-                if (TimeSpan.TryParse(dayDto.CloseTime, out var closeTime))
-                    config.CloseTime = closeTime;
-
-                if (!string.IsNullOrEmpty(dayDto.LunchBreakStart) && TimeSpan.TryParse(dayDto.LunchBreakStart, out var lStart))
-                    config.LunchBreakStart = lStart;
-                else
-                    config.LunchBreakStart = null;
-
-                if (!string.IsNullOrEmpty(dayDto.LunchBreakEnd) && TimeSpan.TryParse(dayDto.LunchBreakEnd, out var lEnd))
-                    config.LunchBreakEnd = lEnd;
-                else
-                    config.LunchBreakEnd = null;
-
-                config.SlotDurationMinutes = dayDto.SlotDurationMinutes > 0 ? dayDto.SlotDurationMinutes : 30;
-                config.LastUpdate = DateTime.UtcNow;
-                config.UpdateUserCode = userCode;
+                config = new WorkingHoursConfig
+                {
+                    BranchId = branchId,
+                    DayOfWeek = dayDto.DayOfWeek,
+                    DayName = dayDto.DayName,
+                    InsertDate = DateTime.UtcNow
+                };
+                await _context.WorkingHoursConfigs.AddAsync(config);
             }
+
+            config.DayName = string.IsNullOrWhiteSpace(dayDto.DayName) ? config.DayName : dayDto.DayName;
+            config.IsWorkingDay = dayDto.IsWorkingDay;
+            if (TimeSpan.TryParse(dayDto.OpenTime, out var openTime))
+                config.OpenTime = openTime;
+            if (TimeSpan.TryParse(dayDto.CloseTime, out var closeTime))
+                config.CloseTime = closeTime;
+
+            config.LunchBreakStart = !string.IsNullOrEmpty(dayDto.LunchBreakStart) && TimeSpan.TryParse(dayDto.LunchBreakStart, out var lStart)
+                ? lStart : null;
+            config.LunchBreakEnd = !string.IsNullOrEmpty(dayDto.LunchBreakEnd) && TimeSpan.TryParse(dayDto.LunchBreakEnd, out var lEnd)
+                ? lEnd : null;
+            config.SlotDurationMinutes = dayDto.SlotDurationMinutes > 0 ? dayDto.SlotDurationMinutes : 30;
+            config.LastUpdate = DateTime.UtcNow;
+            config.UpdateUserCode = userCode;
         }
 
         await _context.SaveChangesAsync();

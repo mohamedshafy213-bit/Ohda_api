@@ -841,8 +841,7 @@ public class ReturnsController : ControllerBase
                 ? FinancialAccountType.BankAccount
                 : FinancialAccountType.CashBox;
 
-        return await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetType && !a.IsDeleted)
-            ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+        return await PaymentAccountResolver.ResolveAsync(_context, branchId, channel);
     }
 
     private async Task<ReturnableInvoiceSearchResultDto> BuildJobCardReturnableAsync(JobCard j, int windowDays, DateTime utcNow)

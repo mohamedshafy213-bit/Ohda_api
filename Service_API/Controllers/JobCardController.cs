@@ -483,10 +483,7 @@ public class JobCardController : ControllerBase
                         ? FinancialAccountType.InstaPay
                         : FinancialAccountType.CashBox);
 
-                var account = await _context.FinancialAccounts
-                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
-                    ?? await _context.FinancialAccounts
-                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive && !a.IsDeleted);
+                var account = await PaymentAccountResolver.ResolveAsync(_context, branchId, split.Method);
 
                 if (account != null)
                 {
@@ -577,11 +574,13 @@ public class JobCardController : ControllerBase
         try
         {
             var job = await _context.JobCards
-                .Include(j => j.Booking)
                 .Include(j => j.Services)
                 .Include(j => j.Products)
                 .Include(j => j.Payments)
                 .FirstOrDefaultAsync(j => j.Id == id && !j.IsDeleted);
+            // Not Include(): BookingId = 0 on imported jobs would turn it into an INNER JOIN.
+            if (job != null && job.BookingId > 0)
+                await _context.Entry(job).Reference(j => j.Booking).LoadAsync();
 
             if (job == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
@@ -1121,11 +1120,13 @@ public class JobCardController : ControllerBase
         try
         {
             var job = await _context.JobCards
-                .Include(j => j.Booking)
                 .Include(j => j.Services.Where(s => !s.IsDeleted))
                 .Include(j => j.Products.Where(p => !p.IsDeleted))
                 .Include(j => j.Payments.Where(p => !p.IsDeleted))
                 .FirstOrDefaultAsync(j => j.Id == dto.Id && !j.IsDeleted);
+            // Not Include(): BookingId = 0 on imported jobs would turn it into an INNER JOIN.
+            if (job != null && job.BookingId > 0)
+                await _context.Entry(job).Reference(j => j.Booking).LoadAsync();
 
             if (job == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أمر الشغل غير موجود." });
@@ -1318,6 +1319,28 @@ public class JobCardController : ControllerBase
                 job.BranchId,
                 HttpContext.RequestAborted);
 
+            // Money rule: a payment cannot be dated before its invoice. The payment takes the date of
+            // the open drawer day; if an earlier day is open, the money would land in a day in which
+            // the invoice did not exist yet (that is how a payment was once dated before its job card).
+            // Imported historical job cards are excluded: their dates come from the import file.
+            if (!job.IsHistorical)
+            {
+                var invoiceUtc = job.BusinessDate ?? job.InsertDate;
+                if (invoiceUtc.HasValue)
+                {
+                    var invoiceLocalDate = (await _clock.ToLocalAsync(job.BranchId, invoiceUtc.Value, HttpContext.RequestAborted)).Date;
+                    var paymentLocalDate = (await _clock.ToLocalAsync(job.BranchId, effectiveBusinessUtc, HttpContext.RequestAborted)).Date;
+                    if (paymentLocalDate < invoiceLocalDate)
+                    {
+                        return BadRequest(new SingleObjectResponseModel
+                        {
+                            IsDone = false,
+                            ReturnMessage = $"لا يمكن تسجيل دفعة بتاريخ {paymentLocalDate:yyyy-MM-dd} على فاتورة تاريخها {invoiceLocalDate:yyyy-MM-dd}. اليومية المفتوحة حالياً أقدم من الفاتورة؛ أغلقها وافتح يوم الفاتورة أو اليوم الحالي ثم سجّل الدفعة."
+                        });
+                    }
+                }
+            }
+
             var activeDrawer = await _context.DailyClosings
                 .FirstOrDefaultAsync(d => d.BranchId == job.BranchId && d.Status == CashDrawerStatus.Open && !d.IsDeleted);
 
@@ -1343,10 +1366,7 @@ public class JobCardController : ControllerBase
                         ? FinancialAccountType.InstaPay
                         : FinancialAccountType.CashBox);
 
-                var account = await _context.FinancialAccounts
-                    .FirstOrDefaultAsync(a => a.BranchId == job.BranchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
-                    ?? await _context.FinancialAccounts
-                    .FirstOrDefaultAsync(a => a.BranchId == job.BranchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive && !a.IsDeleted);
+                var account = await PaymentAccountResolver.ResolveAsync(_context, job.BranchId, split.Method);
 
                 if (account != null)
                 {

@@ -159,9 +159,7 @@ public class ExpenseController : ControllerBase
                         ? FinancialAccountType.InstaPay
                         : FinancialAccountType.CashBox;
 
-                var account = await _context.FinancialAccounts
-                    .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
-                    ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+                var account = await PaymentAccountResolver.ResolveAsync(_context, branchId, split.Method);
 
                 if (account != null)
                 {
@@ -479,9 +477,7 @@ public class ExpenseController : ControllerBase
                     ? FinancialAccountType.InstaPay
                     : FinancialAccountType.CashBox;
 
-            var account = await _context.FinancialAccounts
-                .FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && !a.IsDeleted)
-                ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
+            var account = await PaymentAccountResolver.ResolveAsync(_context, branchId, dto.PaymentMethod);
 
             if (existing == null)
             {
@@ -646,6 +642,21 @@ public class ExpenseController : ControllerBase
         if (expense == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المصروف غير موجود." });
 
+        // Money rule: a paid expense already moved money out of an account. Changing its amount,
+        // payment method or date here would leave the ledger (cash drawer) unchanged and make the
+        // expense report disagree with the money. Delete it (money is returned) and record it again.
+        var moneyChanged = dto.Amount != expense.Amount
+            || dto.PaymentMethod != expense.PaymentMethod
+            || (dto.ExpenseDate.HasValue && dto.ExpenseDate.Value != expense.ExpenseDate);
+        if (moneyChanged)
+        {
+            return BadRequest(new SingleObjectResponseModel
+            {
+                IsDone = false,
+                ReturnMessage = "لا يمكن تعديل المبلغ أو طريقة الدفع أو التاريخ لمصروف تم صرفه، لأن ذلك لا ينعكس على الخزينة. احذف المصروف (سيُرد المبلغ للحساب) ثم سجّله من جديد."
+            });
+        }
+
         expense.ExpenseType = dto.ExpenseType;
         expense.Amount = dto.Amount;
         if (dto.ExpenseDate.HasValue) expense.ExpenseDate = dto.ExpenseDate.Value;
@@ -676,15 +687,42 @@ public class ExpenseController : ControllerBase
         if (expense == null)
             return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المصروف غير موجود." });
 
+        // Expenses created by other workflows must be undone there, so both sides stay in step.
+        if (expense.ExpenseType == ExpenseType.SupplierPurchase)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "هذا المصروف ناتج عن فاتورة شراء. ألغِ الفاتورة من شاشة المشتريات ليُرد المبلغ ويُعكس المخزون معاً." });
+        if (expense.Notes != null && expense.Notes.StartsWith("EMPLOYEE_LOAN_ADVANCE | "))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "هذا المصروف ناتج عن سلفة موظف ولا يُحذف من هنا. تتم تسويته بسداد السلفة." });
+        if (await _context.Payrolls.AnyAsync(p => p.ExpenseId == expense.Id && !p.IsDeleted))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "هذا المصروف مرتبط بصرف راتب. عدّل الراتب من شاشة الرواتب." });
+
+        var branchId = expense.BranchId;
+        var (businessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
+        var isMonthLocked = await _context.MonthClosings.AnyAsync(c => c.BranchId == branchId && !c.IsDeleted && c.IsLocked && c.Month == businessUtc.Month && c.Year == businessUtc.Year);
+        if (isMonthLocked)
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الشهر الحالي مغلق ومعتمد، لا يمكن عكس حركات مالية فيه." });
+
+        await using var transaction = await _context.Database.BeginTransactionAsync();
+        // Money rule: return the paid amount to the same account(s) with a visible reversal entry
+        // dated today, instead of hiding the expense while the money stays deducted.
+        var postings = await _context.FinancialTransactions.Include(t => t.Account)
+            .Where(t => t.ExpenseId == expense.Id && !t.IsDeleted && t.TransactionType == FinancialTransactionType.Expense)
+            .ToListAsync();
+        foreach (var posting in postings)
+        {
+            await LedgerReversal.ReverseAsync(_context, posting, businessUtc, $"حذف المصروف رقم {expense.Id}", User.Identity?.Name, _clock.UtcNow);
+        }
+
         expense.IsDeleted = true;
         expense.DeleteDate = DateTime.UtcNow;
+        expense.DeleteUserCode = User.Identity?.Name;
 
         await _context.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return Ok(new SingleObjectResponseModel
         {
             IsDone = true,
-            ReturnMessage = "تم حذف المصروف بنجاح."
+            ReturnMessage = "تم حذف المصروف ورد المبلغ إلى الحساب المالي."
         });
     }
 

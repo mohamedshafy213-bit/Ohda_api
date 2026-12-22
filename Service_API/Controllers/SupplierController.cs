@@ -288,8 +288,7 @@ public class SupplierController : BaseController<Supplier, SupplierDto, Supplier
                             ? FinancialAccountType.InstaPay
                             : FinancialAccountType.CashBox);
 
-                    account = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == targetAccountType && a.IsActive && !a.IsDeleted)
-                        ?? await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && a.IsActive);
+                    account = await PaymentAccountResolver.ResolveAsync(_context, branchId, split.Method);
                 }
 
                 if (account != null)

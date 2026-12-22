@@ -93,6 +93,7 @@ public class BranchSettingsDto
     public string? NumberingPrefix { get; set; }
     public string? InvoiceLanguage { get; set; }
     public string? SignatureLines { get; set; }
+    public string? InvoiceProfilesJson { get; set; }
 
     // Operational Thresholds
     public int? ExpiryAlertDays { get; set; }

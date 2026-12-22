@@ -27,6 +27,8 @@ public class PdfDocumentModel
     public List<List<string>> Rows { get; set; } = new();
     public List<KeyValuePair<string, string>> Totals { get; set; } = new();
     public string? Notes { get; set; }
+    // Invoice-type print profile (client / company). Null = branch general settings.
+    public InvoiceProfile? Profile { get; set; }
 }
 
 public class PdfRenderService
@@ -49,11 +51,12 @@ public class PdfRenderService
         bool isThermal = paper.Contains("80", StringComparison.OrdinalIgnoreCase) || paper.Contains("58", StringComparison.OrdinalIgnoreCase) || paper.Equals("Thermal", StringComparison.OrdinalIgnoreCase);
         bool isLandscape = paper.Contains("Landscape", StringComparison.OrdinalIgnoreCase);
         string color = string.IsNullOrWhiteSpace(branch.PrimaryColor) ? "#7C3AED" : branch.PrimaryColor;
+        var profile = doc.Profile ?? InvoiceProfile.FromBranch(branch);
         string branchName = WebUtility.HtmlEncode(branch.Name);
         string title = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(doc.DocTitle) ? (branch.InvoiceTitle ?? "فاتورة رسمية") : doc.DocTitle);
         string dir = branch.InvoiceLanguage == "en" ? "ltr" : "rtl";
 
-        string qrSvg = branch.ShowQR && !string.IsNullOrWhiteSpace(doc.QrToken)
+        string qrSvg = profile.ShowQR && !string.IsNullOrWhiteSpace(doc.QrToken)
             ? GenerateQrSvg(doc.QrToken)
             : string.Empty;
 
@@ -163,16 +166,22 @@ public class PdfRenderService
   <div class=""header"">
     <div class=""brand"">");
 
-        if (branch.ShowLogo && !string.IsNullOrWhiteSpace(branch.LogoUrl))
+        if (profile.ShowLogo && !string.IsNullOrWhiteSpace(branch.LogoUrl))
         {
             sb.Append($@"<img class=""logo"" src=""{WebUtility.HtmlEncode(branch.LogoUrl)}"" alt=""Logo"" />");
         }
 
-        sb.Append($@"<div>
-        <h1 class=""title"">{branchName}</h1>
-        <div class=""muted"">{WebUtility.HtmlEncode(branch.Address ?? "")} {(string.IsNullOrWhiteSpace(branch.ContactPhone) ? "" : " | " + WebUtility.HtmlEncode(branch.ContactPhone))}</div>");
+        sb.Append("<div>");
+        if (profile.ShowBranchName)
+        {
+            sb.Append($@"<h1 class=""title"">{branchName}</h1>");
+        }
+        if (profile.ShowBranchContact && (!string.IsNullOrWhiteSpace(branch.Address) || !string.IsNullOrWhiteSpace(branch.ContactPhone)))
+        {
+            sb.Append($@"<div class=""muted"">{WebUtility.HtmlEncode(branch.Address ?? "")} {(string.IsNullOrWhiteSpace(branch.ContactPhone) ? "" : " | " + WebUtility.HtmlEncode(branch.ContactPhone))}</div>");
+        }
 
-        if (!string.IsNullOrWhiteSpace(branch.TaxNumber) || !string.IsNullOrWhiteSpace(branch.CommercialRegister))
+        if (profile.ShowTaxInfo && (!string.IsNullOrWhiteSpace(branch.TaxNumber) || !string.IsNullOrWhiteSpace(branch.CommercialRegister)))
         {
             sb.Append($@"<div class=""muted"">الرقم الضريبي: {WebUtility.HtmlEncode(branch.TaxNumber ?? "—")} | السجل التجاري: {WebUtility.HtmlEncode(branch.CommercialRegister ?? "—")}</div>");
         }
@@ -181,8 +190,8 @@ public class PdfRenderService
     </div>
     <div class=""doc-box"">
       <div class=""doc-badge"">{title}</div>
-      <div style=""font-family: monospace; font-weight: 800; margin-top: 4px;"">{WebUtility.HtmlEncode(doc.DocNumber)}</div>
-      <div class=""muted"">{WebUtility.HtmlEncode(doc.DocDate)}</div>
+      {(profile.ShowDocNumber ? $@"<div style=""font-family: monospace; font-weight: 800; margin-top: 4px;"">{WebUtility.HtmlEncode(doc.DocNumber)}</div>" : "")}
+      {(profile.ShowDocDate ? $@"<div class=""muted"">{WebUtility.HtmlEncode(doc.DocDate)}</div>" : "")}
     </div>
   </div>");
 
@@ -191,8 +200,9 @@ public class PdfRenderService
             sb.Append(@"<div class=""meta-grid"">");
             foreach (var kv in doc.MetaPairs)
             {
-                if (!doc.ShowCarBlock && (kv.Key.Contains("السيارة") || kv.Key.Contains("اللوحة"))) continue;
-                if (!doc.ShowMechanicBlock && kv.Key.Contains("الفني")) continue;
+                if ((!doc.ShowCarBlock || !profile.ShowCarDetails) && (kv.Key.Contains("السيارة") || kv.Key.Contains("اللوحة") || kv.Key.Contains("اللون") || kv.Key.Contains("العداد"))) continue;
+                if ((!doc.ShowMechanicBlock || !profile.ShowMechanic) && kv.Key.Contains("الفني")) continue;
+                if (!profile.ShowCustomerPhone && kv.Key.Contains("الهاتف")) continue;
                 sb.Append($@"<div class=""meta-item""><span>{WebUtility.HtmlEncode(kv.Key)}</span><strong>{WebUtility.HtmlEncode(kv.Value)}</strong></div>");
             }
             sb.Append("</div>");
@@ -228,10 +238,13 @@ public class PdfRenderService
             sb.Append("<div></div>");
         }
 
-        if (doc.Totals.Any())
+        var totals = profile.ShowPayments
+            ? doc.Totals
+            : doc.Totals.Where(t => t.Key != "المدفوع" && t.Key != "المتبقي").ToList();
+        if (totals.Any())
         {
             sb.Append(@"<div class=""totals"">");
-            foreach (var t in doc.Totals)
+            foreach (var t in totals)
             {
                 sb.Append($@"<div class=""tot-line""><span>{WebUtility.HtmlEncode(t.Key)}</span><span style=""font-family:monospace"">{WebUtility.HtmlEncode(t.Value)}</span></div>");
             }
@@ -239,26 +252,26 @@ public class PdfRenderService
         }
         sb.Append("</div>");
 
-        if (branch.ShowNotes && !string.IsNullOrWhiteSpace(doc.Notes))
+        if (profile.ShowNotes && !string.IsNullOrWhiteSpace(doc.Notes))
         {
             sb.Append($@"<div class=""footer""><strong>ملاحظات:</strong> {WebUtility.HtmlEncode(doc.Notes)}</div>");
         }
 
-        if (!string.IsNullOrWhiteSpace(branch.WarrantyTermsText) || !string.IsNullOrWhiteSpace(branch.FooterText) || !string.IsNullOrWhiteSpace(branch.ThankYouMessage))
+        if (!string.IsNullOrWhiteSpace(profile.WarrantyTermsText) || !string.IsNullOrWhiteSpace(profile.FooterText) || !string.IsNullOrWhiteSpace(profile.ThankYouMessage))
         {
             sb.Append(@"<div class=""footer"">");
-            if (!string.IsNullOrWhiteSpace(branch.WarrantyTermsText))
-                sb.Append($@"<div><strong>الشروط والضمان:</strong> {WebUtility.HtmlEncode(branch.WarrantyTermsText)}</div>");
-            if (!string.IsNullOrWhiteSpace(branch.FooterText))
-                sb.Append($@"<div>{WebUtility.HtmlEncode(branch.FooterText)}</div>");
-            if (!string.IsNullOrWhiteSpace(branch.ThankYouMessage))
-                sb.Append($@"<div style=""text-align:center; font-weight:800; margin-top:4px; color:{color}"">{WebUtility.HtmlEncode(branch.ThankYouMessage)}</div>");
+            if (!string.IsNullOrWhiteSpace(profile.WarrantyTermsText))
+                sb.Append($@"<div><strong>الشروط والضمان:</strong> {WebUtility.HtmlEncode(profile.WarrantyTermsText)}</div>");
+            if (!string.IsNullOrWhiteSpace(profile.FooterText))
+                sb.Append($@"<div>{WebUtility.HtmlEncode(profile.FooterText)}</div>");
+            if (!string.IsNullOrWhiteSpace(profile.ThankYouMessage))
+                sb.Append($@"<div style=""text-align:center; font-weight:800; margin-top:4px; color:{color}"">{WebUtility.HtmlEncode(profile.ThankYouMessage)}</div>");
             sb.Append("</div>");
         }
 
-        if (!isThermal && !string.IsNullOrWhiteSpace(branch.SignatureLines))
+        if (!isThermal && !string.IsNullOrWhiteSpace(profile.SignatureLines))
         {
-            var sigs = branch.SignatureLines.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var sigs = profile.SignatureLines.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (sigs.Any())
             {
                 sb.Append(@"<div class=""sigs"">");
@@ -339,12 +352,13 @@ public class PdfRenderService
             });
         }
 
+        var showPageNumbers = (doc.Profile ?? InvoiceProfile.FromBranch(branch)).ShowPageNumbers;
         return await page.PdfDataAsync(new PdfOptions
         {
             Format = PaperFormat.A4,
             Landscape = isLandscape,
             PrintBackground = true,
-            DisplayHeaderFooter = true,
+            DisplayHeaderFooter = showPageNumbers,
             HeaderTemplate = "<div></div>",
             FooterTemplate = @"<div style=""font-size:8px; width:100%; text-align:center; color:#64748b;"">صفحة <span class=""pageNumber""></span> من <span class=""totalPages""></span></div>",
             MarginOptions = new MarginOptions { Top = "12mm", Bottom = "16mm", Left = "10mm", Right = "10mm" }
