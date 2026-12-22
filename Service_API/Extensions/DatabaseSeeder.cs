@@ -67,9 +67,9 @@ public static class DatabaseSeeder
         {
             defaultBranch = new Branch
             {
-                Name = "مركز الصيانة والعناية بالسيارات",
+                Name = "صالون الحلاقة والتجميل",
                 Code = "MAIN",
-                IndustryTemplate = "AutoRepairWorkshop",
+                IndustryTemplate = "Hairdresser",
                 DefaultLanguage = "ar",
                 Currency = "EGP",
                 TimeZone = "Africa/Cairo",
@@ -78,7 +78,7 @@ public static class DatabaseSeeder
                 MaxProducts = 100000,
                 MaxStorageMB = 51200,
                 IsActive = true,
-                ContactName = "مدير المركز",
+                ContactName = "مدير الصالون",
                 ContactEmail = "workshop@warsha.com",
                 ContactPhone = "+201000000000"
             };
@@ -89,7 +89,7 @@ public static class DatabaseSeeder
         {
             defaultBranch.Currency = "EGP";
             defaultBranch.TimeZone = "Africa/Cairo";
-            defaultBranch.IndustryTemplate = "AutoRepairWorkshop";
+            defaultBranch.IndustryTemplate = "Hairdresser";
             await context.SaveChangesAsync();
         }
 
@@ -121,14 +121,14 @@ public static class DatabaseSeeder
         var defaultPages = new List<Page>
         {
             new Page { Title = "لوحة التحكم والمؤشرات", Path = "/ohda/dashboard", Icon = "LayoutDashboard", SortOrder = 1 },
-            new Page { Title = "أوامر الشغل والفواتير", Path = "/ohda/jobs", Icon = "Wrench", SortOrder = 2 },
-            new Page { Title = "العملاء وسجل المركبات", Path = "/ohda/clients", Icon = "Users", SortOrder = 3 },
-            new Page { Title = "عروض الأسعار والمقايسات", Path = "/ohda/estimates", Icon = "FileText", SortOrder = 4 },
-            new Page { Title = "المتابعات وتذكيرات الصيانة", Path = "/ohda/reminders", Icon = "Bell", SortOrder = 5 },
-            new Page { Title = "تقويم الحجوزات والرافعات", Path = "/ohda/bookings-calendar", Icon = "Calendar", SortOrder = 6 },
-            new Page { Title = "إعدادات الرافعات والمواعيد", Path = "/ohda/bays-settings", Icon = "Sliders", SortOrder = 7 },
-            new Page { Title = "المنتجات وقطع الغيار", Path = "/ohda/products", Icon = "Package", SortOrder = 9 },
-            new Page { Title = "الخدمات وباقات الصيانة", Path = "/ohda/services", Icon = "Sparkles", SortOrder = 10 },
+            new Page { Title = "أوامر الشغل والفواتير", Path = "/ohda/jobs", Icon = "Scissors", SortOrder = 2 },
+            new Page { Title = "الزبائن", Path = "/ohda/clients", Icon = "Users", SortOrder = 3 },
+            new Page { Title = "عروض الأسعار", Path = "/ohda/estimates", Icon = "FileText", SortOrder = 4 },
+            new Page { Title = "تذكيرات الزبائن", Path = "/ohda/reminders", Icon = "Bell", SortOrder = 5 },
+            new Page { Title = "المواعيد والحجوزات", Path = "/ohda/bookings-calendar", Icon = "Calendar", SortOrder = 6 },
+            new Page { Title = "الكراسي ومواعيد العمل", Path = "/ohda/bays-settings", Icon = "Sliders", SortOrder = 7 },
+            new Page { Title = "المنتجات والمستلزمات", Path = "/ohda/products", Icon = "Package", SortOrder = 9 },
+            new Page { Title = "خدمات الصالون والأسعار", Path = "/ohda/services", Icon = "Sparkles", SortOrder = 10 },
             new Page { Title = "فواتير المشتريات والتوريد", Path = "/ohda/purchases", Icon = "ShoppingBag", SortOrder = 11 },
             new Page { Title = "مرتجعات العملاء والموردين", Path = "/ohda/returns", Icon = "RotateCcw", SortOrder = 12 },
             new Page { Title = "المخزون وحركات الأصناف", Path = "/ohda/inventory", Icon = "Boxes", SortOrder = 13 },
@@ -144,7 +144,7 @@ public static class DatabaseSeeder
             new Page { Title = "المستخدمين وإدارة الصلاحيات", Path = "/ohda/users", Icon = "ShieldCheck", SortOrder = 23 },
             new Page { Title = "البيانات الأساسية والتصنيفات", Path = "/ohda/lookups", Icon = "Tag", SortOrder = 24 },
             new Page { Title = "التقارير والإحصائيات الشاملة", Path = "/ohda/reports", Icon = "BarChart3", SortOrder = 25 },
-            new Page { Title = "إعدادات المركز وهوية الفرع", Path = "/ohda/settings", Icon = "Building2", SortOrder = 26 },
+            new Page { Title = "إعدادات الصالون", Path = "/ohda/settings", Icon = "Building2", SortOrder = 26 },
             new Page { Title = "إدارة الفروع (SuperAdmin)", Path = "/ohda/branches", Icon = "Building2", SortOrder = 27 },
             new Page { Title = "لوحة مؤشرات الفروع (SuperAdmin)", Path = "/ohda/branches-dashboard", Icon = "Activity", SortOrder = 28 },
             new Page { Title = "التالف وتواريخ الصلاحية", Path = "/ohda/damage", Icon = "AlertTriangle", SortOrder = 29 },

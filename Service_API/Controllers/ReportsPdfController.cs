@@ -40,7 +40,7 @@ public class ReportsPdfController : ControllerBase
     private async Task<Entities.Models.Tables.Branch> GetBranchAsync(int branchId)
     {
         return await _context.Branches.AsNoTracking().FirstOrDefaultAsync(b => b.Id == branchId)
-            ?? new Entities.Models.Tables.Branch { Id = branchId, Name = "مركز الصيانة", Currency = "EGP" };
+            ?? new Entities.Models.Tables.Branch { Id = branchId, Name = "الصالون", Currency = "EGP" };
     }
 
     // Imported/old job cards have BookingId = 0 (no booking). The JobCard -> Booking
@@ -77,13 +77,10 @@ public class ReportsPdfController : ControllerBase
         {
             new("العميل", !string.IsNullOrWhiteSpace(jc.CustomerName) ? jc.CustomerName : (jc.Client?.Name ?? "—")),
             new("الهاتف", !string.IsNullOrWhiteSpace(jc.CustomerPhone) ? jc.CustomerPhone : (jc.Client?.Phone ?? "—")),
-            new("الفني المسؤول", jc.Booking?.Technician?.Name ?? "—"),
-            new("رقم اللوحة", !string.IsNullOrWhiteSpace(jc.CarPlate) ? jc.CarPlate : (jc.Vehicle?.PlateNumber ?? "—")),
-            new("نوع وموديل السيارة", !string.IsNullOrWhiteSpace(jc.CarModel) ? jc.CarModel : (jc.Vehicle?.Model ?? jc.Vehicle?.Brand ?? "—")),
-            new("اللون", jc.Vehicle?.Color ?? "—"),
-            new("تاريخ الدخول", (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm")),
-            new("تاريخ وساعة الخروج", jc.ClosedDate.HasValue ? jc.ClosedDate.Value.ToString("yyyy-MM-dd HH:mm") : "قيد العمل"),
-            new("قراءة العداد (كم)", (jc.Odometer ?? jc.Vehicle?.CurrentMileage ?? 0).ToString("N0"))
+            new("الحلاق / المختص", jc.Booking?.Technician?.Name ?? "—"),
+            new("رقم الفاتورة", jc.JobNumber),
+            new("التاريخ والوقت", (await _clock.ToLocalAsync(jc.BranchId, jc.InsertDate ?? _clock.UtcNow)).ToString("yyyy-MM-dd HH:mm")),
+            new("حالة الفاتورة", jc.RemainingBalance <= 0 ? "مدفوعة بالكامل" : $"متبقي {jc.RemainingBalance:0.00}")
         };
 
         var rows = new List<List<string>>();
@@ -93,22 +90,18 @@ public class ReportsPdfController : ControllerBase
         {
             bool isExt = s.Category == "أعمال خارجية" || s.ServiceName.Contains("خارج") || (s.Notes?.Contains("خارج") ?? false);
             if (isExt) hasExternal = true;
-            string type = isExt ? "أعمال خارجية" : "خدمة ومصنعية";
+            string type = isExt ? "أعمال خارجية" : "خدمة";
             string desc = string.IsNullOrWhiteSpace(s.Notes) ? s.ServiceName : $"{s.ServiceName} - {s.Notes}";
             rows.Add(new List<string> { type, desc, "1", s.Price.ToString("0.00"), s.Price.ToString("0.00") });
         }
 
         // Ensure default "أعمال خارجية" row always appears in the invoice as requested
-        if (!hasExternal)
-        {
-            rows.Add(new List<string> { "أعمال خارجية", "أعمال خارجية (لا يوجد أعمال خارجية منفذة)", "—", "0.00", "0.00" });
-        }
 
         foreach (var p in jc.Products)
         {
             string pName = p.ProductName ?? "";
             bool isOil = pName.Contains("زيت") || pName.Contains("زيوت") || pName.Contains("شحم") || pName.Contains("شحوم") || pName.ToLower().Contains("oil");
-            string type = isOil ? "زيوت وشحوم" : "قطعة غيار";
+            string type = "منتج";
             rows.Add(new List<string> { type, p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") });
         }
 
@@ -137,7 +130,7 @@ public class ReportsPdfController : ControllerBase
             Profile = profile,
             DocTitle = profile.Title ?? branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
             DocNumber = jc.JobNumber,
-            DocDate = (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm"),
+            DocDate = (await _clock.ToLocalAsync(branch.Id, jc.InsertDate ?? _clock.UtcNow)).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize,
             QrToken = jc.DocumentToken,
             ShowCarBlock = branch.ShowCarDetails,
@@ -184,13 +177,10 @@ public class ReportsPdfController : ControllerBase
         {
             new("العميل", !string.IsNullOrWhiteSpace(jc.CustomerName) ? jc.CustomerName : (jc.Client?.Name ?? "عميل كريم")),
             new("الهاتف", !string.IsNullOrWhiteSpace(jc.CustomerPhone) ? jc.CustomerPhone : (jc.Client?.Phone ?? "—")),
-            new("الفني المسؤول", jc.Booking?.Technician?.Name ?? "—"),
-            new("رقم اللوحة", !string.IsNullOrWhiteSpace(jc.CarPlate) ? jc.CarPlate : (jc.Vehicle?.PlateNumber ?? "—")),
-            new("نوع وموديل السيارة", !string.IsNullOrWhiteSpace(jc.CarModel) ? jc.CarModel : (jc.Vehicle?.Model ?? jc.Vehicle?.Brand ?? "—")),
-            new("اللون", jc.Vehicle?.Color ?? "—"),
-            new("تاريخ الدخول", (jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm")),
-            new("تاريخ وساعة الخروج", jc.ClosedDate.HasValue ? jc.ClosedDate.Value.ToString("yyyy-MM-dd HH:mm") : "قيد العمل"),
-            new("قراءة العداد (كم)", (jc.Odometer ?? jc.Vehicle?.CurrentMileage ?? 0).ToString("N0"))
+            new("الحلاق / المختص", jc.Booking?.Technician?.Name ?? "—"),
+            new("رقم الفاتورة", jc.JobNumber),
+            new("التاريخ والوقت", (await _clock.ToLocalAsync(jc.BranchId, jc.InsertDate ?? _clock.UtcNow)).ToString("yyyy-MM-dd HH:mm")),
+            new("حالة الفاتورة", jc.RemainingBalance <= 0 ? "مدفوعة بالكامل" : $"متبقي {jc.RemainingBalance:0.00}")
         };
 
         var rows = new List<List<string>>();
@@ -200,21 +190,17 @@ public class ReportsPdfController : ControllerBase
         {
             bool isExt = s.Category == "أعمال خارجية" || s.ServiceName.Contains("خارج") || (s.Notes?.Contains("خارج") ?? false);
             if (isExt) hasExternal = true;
-            string type = isExt ? "أعمال خارجية" : "خدمة ومصنعية";
+            string type = isExt ? "أعمال خارجية" : "خدمة";
             string desc = string.IsNullOrWhiteSpace(s.Notes) ? s.ServiceName : $"{s.ServiceName} - {s.Notes}";
             rows.Add(new List<string> { type, desc, "1", s.Price.ToString("0.00"), s.Price.ToString("0.00") });
         }
 
-        if (!hasExternal)
-        {
-            rows.Add(new List<string> { "أعمال خارجية", "أعمال خارجية (لا يوجد أعمال خارجية منفذة)", "—", "0.00", "0.00" });
-        }
 
         foreach (var p in jc.Products)
         {
             string pName = p.ProductName ?? "";
             bool isOil = pName.Contains("زيت") || pName.Contains("زيوت") || pName.Contains("شحم") || pName.Contains("شحوم") || pName.ToLower().Contains("oil");
-            string type = isOil ? "زيوت وشحوم" : "قطع غيار";
+            string type = "منتج";
             rows.Add(new List<string> { type, p.ProductName, p.Quantity.ToString("0.##"), p.UnitPrice.ToString("0.00"), (p.Quantity * p.UnitPrice).ToString("0.00") });
         }
 
@@ -243,7 +229,7 @@ public class ReportsPdfController : ControllerBase
             Profile = profile,
             DocTitle = profile.Title ?? branch.InvoiceTitle ?? "فاتورة صيانة وأمر شغل",
             DocNumber = jc.JobNumber,
-            DocDate = (jc.ClosedDate ?? jc.InsertDate ?? _clock.UtcNow).ToString("yyyy-MM-dd HH:mm"),
+            DocDate = (await _clock.ToLocalAsync(branch.Id, jc.ClosedDate ?? jc.InsertDate ?? _clock.UtcNow)).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize ?? branch.DefaultPaperSize ?? "A4",
             QrToken = jc.DocumentToken,
             ShowCarBlock = branch.ShowCarDetails,
@@ -284,8 +270,8 @@ public class ReportsPdfController : ControllerBase
             Profile = profile,
             DocTitle = string.IsNullOrWhiteSpace(invoiceType) ? "إيصال مبيعات نقطة البيع (POS)" : (profile.Title ?? "إيصال مبيعات نقطة البيع (POS)"),
             DocNumber = inv.InvoiceNumber,
-            DocDate = inv.InvoiceDate.ToString("yyyy-MM-dd HH:mm"),
-            PaperSize = paperSize ?? "Thermal80mm",
+            DocDate = (await _clock.ToLocalAsync(branch.Id, inv.InvoiceDate)).ToString("yyyy-MM-dd HH:mm"),
+            PaperSize = paperSize ?? "A4",
             QrToken = inv.DocumentToken,
             ShowCarBlock = false,
             ShowMechanicBlock = false,
@@ -343,7 +329,7 @@ public class ReportsPdfController : ControllerBase
         {
             DocTitle = ret.ReturnType == ProductReturnType.ClientReturn ? "إشعار دائن / مرتجع عميل" : "إشعار مرتجع مورد",
             DocNumber = ret.ReturnNumber,
-            DocDate = ret.ReturnDate.ToString("yyyy-MM-dd HH:mm"),
+            DocDate = (await _clock.ToLocalAsync(branch.Id, ret.ReturnDate)).ToString("yyyy-MM-dd HH:mm"),
             PaperSize = paperSize,
             QrToken = ret.DocumentToken,
             MetaPairs = new()
@@ -477,7 +463,7 @@ public class ReportsPdfController : ControllerBase
     }
 
     [HttpGet("cash-closing/{id:int}")]
-    public async Task<IActionResult> CashClosingPdf(int id, [FromQuery] string? paperSize = "Thermal80mm")
+    public async Task<IActionResult> CashClosingPdf(int id, [FromQuery] string? paperSize = "A4")
     {
         int branchId = GetBranchId();
         var branch = await GetBranchAsync(branchId);
@@ -485,26 +471,62 @@ public class ReportsPdfController : ControllerBase
         if (dc == null) return NotFound();
 
         string curr = branch.Currency ?? "EGP";
+
+        // Older sessions stored the user id in the name fields: show the person's name instead.
+        async Task<string> UserDisplayAsync(string? stored)
+        {
+            if (string.IsNullOrWhiteSpace(stored)) return "—";
+            if (!long.TryParse(stored, out var uid)) return stored;
+            var u = await _context.Users.IgnoreQueryFilters().Where(x => x.Id == uid).Select(x => new { x.PersonName, x.Username }).FirstOrDefaultAsync();
+            return u == null ? stored : (string.IsNullOrWhiteSpace(u.PersonName) ? u.Username : u.PersonName);
+        }
+
+        // Internal report: no customer thank-you / warranty footer.
+        var reportProfile = InvoiceProfile.FromBranch(branch);
+        reportProfile.ThankYouMessage = null;
+        reportProfile.WarrantyTermsText = null;
+        reportProfile.FooterText = null;
+
+        string M(decimal v) => $"{v:0.00} {curr}";
+        decimal totalDiff = dc.Difference + dc.DifferenceVisa + dc.DifferenceInstaPay;
         var model = new PdfDocumentModel
         {
-            DocTitle = "تقرير تقفيل وردية درج النقدية",
+            Profile = reportProfile,
+            DocTitle = "تقرير إقفال اليوم (الخزينة)",
             DocNumber = $"SHIFT-{dc.Id}",
-            DocDate = (dc.ClosedAt ?? dc.ClosingDate).ToString("yyyy-MM-dd HH:mm"),
-            PaperSize = paperSize ?? "Thermal80mm",
+            DocDate = (await _clock.ToLocalAsync(branch.Id, dc.ClosedAt ?? dc.ClosingDate)).ToString("yyyy-MM-dd HH:mm"),
+            PaperSize = paperSize ?? "A4",
             MetaPairs = new()
             {
                 new("الخزينة", dc.Account?.Name ?? "درج الكاش"),
-                new("فتحها", dc.OpenedByUserName ?? "—"),
-                new("قفلها", dc.ClosedByUserName ?? "—")
+                new("يوم العمل", dc.ClosingDate.ToString("yyyy-MM-dd")),
+                new("فتحها", await UserDisplayAsync(dc.OpenedByUserName)),
+                new("قفلها", await UserDisplayAsync(dc.ClosedByUserName))
+            },
+            // One table row per payment channel, so card and InstaPay money appear next to the cash.
+            Columns = new()
+            {
+                new() { Header = "طريقة الدفع", Align = "right" },
+                new() { Header = "البداية", Align = "left" },
+                new() { Header = "داخل", Align = "left" },
+                new() { Header = "خارج", Align = "left" },
+                new() { Header = "المتوقع", Align = "left" },
+                new() { Header = "الفعلي", Align = "left" },
+                new() { Header = "الفرق", Align = "left" },
+            },
+            Rows = new()
+            {
+                new() { "نقدي (كاش)", M(dc.OpeningCash), M(dc.TotalCashIn), M(dc.TotalCashOut), M(dc.ExpectedCash), M(dc.ActualCash), M(dc.Difference) },
+                new() { "بطاقة / تحويل", M(dc.OpeningVisa), M(dc.TotalVisaIn), M(dc.TotalVisaOut), M(dc.ExpectedVisa), M(dc.ActualVisa), M(dc.DifferenceVisa) },
+                new() { "إنستاباي / محفظة", M(dc.OpeningInstaPay), M(dc.TotalInstaPayIn), M(dc.TotalInstaPayOut), M(dc.ExpectedInstaPay), M(dc.ActualInstaPay), M(dc.DifferenceInstaPay) }
             },
             Totals = new()
             {
-                new("رصيد البداية", $"{dc.OpeningBalance:0.00} {curr}"),
-                new("إجمالي الداخل", $"{dc.TotalCashIn:0.00} {curr}"),
-                new("إجمالي الخارج", $"{dc.TotalCashOut:0.00} {curr}"),
-                new("الرصيد المتوقع", $"{dc.ExpectedCash:0.00} {curr}"),
-                new("الجرد الفعلي", $"{dc.ActualCash:0.00} {curr}"),
-                new("العجز / الزيادة", $"{dc.Difference:0.00} {curr}")
+                new("إجمالي الداخل", M(dc.TotalCashIn + dc.TotalVisaIn + dc.TotalInstaPayIn)),
+                new("إجمالي الخارج", M(dc.TotalCashOut + dc.TotalVisaOut + dc.TotalInstaPayOut)),
+                new("إجمالي المتوقع", M(dc.ExpectedCash + dc.ExpectedVisa + dc.ExpectedInstaPay)),
+                new("إجمالي الفعلي", M(dc.ActualCash + dc.ActualVisa + dc.ActualInstaPay)),
+                new(totalDiff < 0 ? "إجمالي العجز" : totalDiff > 0 ? "إجمالي الزيادة" : "العجز / الزيادة", M(totalDiff))
             },
             Notes = dc.ClosingNotes
         };
@@ -557,38 +579,32 @@ public class ReportsPdfController : ControllerBase
 
         string curr = branch.Currency ?? "EGP";
 
-        DateTime startDate;
-        DateTime endDate;
-        if (fromDate.HasValue && toDate.HasValue)
-        {
-            startDate = DateTime.SpecifyKind(fromDate.Value.Date, DateTimeKind.Utc);
-            endDate = DateTime.SpecifyKind(toDate.Value.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
-        }
-        else
-        {
-            int daysInM = DateTime.DaysInMonth(year, month);
-            startDate = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
-            endDate = new DateTime(year, month, daysInM, 23, 59, 59, 999, DateTimeKind.Utc);
-        }
+        // The headline figures come from the same calculation as the month-closing screen and the locked month,
+        // so the PDF can never disagree with them. The period is the branch's local (Cairo) month.
+        var monthCalc = ActivatorUtilities.CreateInstance<MonthClosingController>(HttpContext.RequestServices);
+        var summary = await monthCalc.BuildMonthSummaryAsync(branchId, month, year, fromDate, toDate);
+        DateTime startDate = summary.StartDate ?? DateTime.UtcNow;
+        DateTime endDate = summary.EndDate ?? DateTime.UtcNow;
 
-        // Query Comprehensive Data
+        // Detail lists (same filters as the calculation: business date, no imported archives)
         var jobs = await _context.JobCards
             .Include(j => j.Products)
-            .Where(j => j.BranchId == branchId && !j.IsDeleted && j.Status != JobCardStatus.Cancelled &&
-                        j.InsertDate.HasValue && j.InsertDate.Value >= startDate && j.InsertDate.Value <= endDate)
-            .OrderByDescending(j => j.InsertDate)
+            .Where(j => j.BranchId == branchId && !j.IsDeleted && !j.IsHistorical && j.Status != JobCardStatus.Cancelled &&
+                        ((j.BusinessDate.HasValue && j.BusinessDate.Value >= startDate && j.BusinessDate.Value <= endDate) ||
+                         (!j.BusinessDate.HasValue && j.InsertDate.HasValue && j.InsertDate.Value >= startDate && j.InsertDate.Value <= endDate)))
+            .OrderByDescending(j => j.BusinessDate ?? j.InsertDate)
             .ToListAsync();
 
         var posInvoices = await _context.PosInvoices
             .Include(p => p.Client)
             .Where(p => p.BranchId == branchId && !p.IsDeleted &&
-                        p.InsertDate.HasValue && p.InsertDate.Value >= startDate && p.InsertDate.Value <= endDate)
-            .OrderByDescending(p => p.InsertDate)
+                        p.InvoiceDate >= startDate && p.InvoiceDate <= endDate)
+            .OrderByDescending(p => p.InvoiceDate)
             .ToListAsync();
 
         var clientPayments = await _context.ClientPayments
             .Include(p => p.Client)
-            .Where(p => !p.IsDeleted && p.PaymentDate >= startDate && p.PaymentDate <= endDate)
+            .Where(p => p.BranchId == branchId && !p.IsDeleted && p.PaymentDate >= startDate && p.PaymentDate <= endDate)
             .OrderByDescending(p => p.PaymentDate)
             .ToListAsync();
 
@@ -655,6 +671,7 @@ public class ReportsPdfController : ControllerBase
         var stockVal = await _context.ProductBatches
             .Where(b => b.BranchId == branchId && !b.IsDeleted && b.QuantityRemaining > 0 && (!b.ExpiryDate.HasValue || b.ExpiryDate.Value.Date > branchToday))
             .SumAsync(b => b.QuantityRemaining * b.CostPerBaseUnit);
+        if (summary.StockValue > 0) stockVal = summary.StockValue;
         if (stockVal == 0)
         {
             stockVal = await _context.Products
@@ -664,20 +681,20 @@ public class ReportsPdfController : ControllerBase
 
         // Core Financial Calculations
         decimal totalJobCardsIncome = jobs.Sum(j => j.TotalAmount);
-        decimal totalPosSales = posInvoices.Sum(p => p.NetAmount);
-        decimal totalInvoiced = totalJobCardsIncome + totalPosSales;
+        decimal totalPosSales = summary.TotalPosSales;
+        decimal totalInvoiced = summary.TotalInvoiced;
 
-        decimal jobsCollected = jobs.Sum(j => j.PaidAmount);
+        // money actually received during the period (not "paid so far" on this month's invoices)
+        decimal jobsCollected = summary.TotalJobCardsIncome;
         decimal posCollected = posInvoices.Sum(p => p.PaidAmount);
-        decimal clientDebtCollected = clientPayments.Sum(p => p.Amount);
+        decimal clientDebtCollected = summary.TotalClientPayments;
         decimal supplierRefunds = returns.Where(r => r.ReturnType == ProductReturnType.SupplierReturn).Sum(r => r.TotalAmount);
         decimal totalInflows = jobsCollected + posCollected + clientDebtCollected + supplierRefunds;
 
-        decimal totalUnpaid = jobs.Sum(j => j.RemainingBalance) + posInvoices.Sum(p => Math.Max(0, p.NetAmount - p.PaidAmount));
+        decimal totalUnpaid = summary.TotalUnpaid;
 
-        decimal totalPurchases = purchases.Sum(p => p.TotalAmount);
-        // Exclude SupplierPurchases and Salaries from general operating expenses
-        decimal operatingExpenses = expenses.Where(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase).Sum(e => e.Amount);
+        decimal totalPurchases = summary.TotalPurchases;
+        decimal operatingExpenses = summary.TotalOperatingExpenses;
 
         decimal paidSalaries = payrolls.Where(p => p.IsPaid).Sum(p => p.NetSalary);
         decimal recordedSalariesExp = expenses.Where(e => e.ExpenseType == ExpenseType.Salaries).Sum(e => e.Amount);
@@ -692,15 +709,17 @@ public class ReportsPdfController : ControllerBase
         });
         decimal totalCommissions = jobServices.Sum(s => s.CommissionAmount);
         decimal dueSalaries = totalBasicSalaries + totalCommissions;
-        decimal effectiveSalaries = paidSalaries > 0 ? paidSalaries : (payrolls.Sum(p => p.NetSalary) > 0 ? payrolls.Sum(p => p.NetSalary) : dueSalaries);
+        decimal effectiveSalaries = summary.TotalSalaries;
+        dueSalaries = summary.TotalSalariesDue;
 
-        decimal clientRefunds = returns.Where(r => r.ReturnType == ProductReturnType.ClientReturn).Sum(r => r.TotalAmount);
-        decimal damageLosses = damages.Sum(d => d.TotalCostValue);
-        decimal totalOutflows = totalPurchases + operatingExpenses + effectiveSalaries + clientRefunds + damageLosses;
+        decimal clientRefunds = summary.TotalClientReturns;
+        decimal damageLosses = summary.TotalDamageLoss;
+        decimal paidPurchases = purchases.Sum(p => p.PaidAmount); // cash actually paid; on-credit purchases are a payable, not cash out
+        decimal totalOutflows = paidPurchases + operatingExpenses + effectiveSalaries + clientRefunds + damageLosses;
 
         decimal netCashFlow = totalInflows - totalOutflows;
-        decimal partsCost = jobs.SelectMany(j => j.Products).Sum(p => p.Quantity * p.CostPrice);
-        decimal netProfit = totalInvoiced - (partsCost + operatingExpenses + effectiveSalaries + damageLosses + clientRefunds);
+        decimal partsCost = summary.EstimatedPartsCost;
+        decimal netProfit = summary.NetProfit;
 
         int workingDaysCount = 0;
         int vacationDaysCount = 0;
@@ -727,7 +746,7 @@ public class ReportsPdfController : ControllerBase
             totalJobCardsIncome, totalPosSales, totalInvoiced,
             jobsCollected, posCollected, clientDebtCollected, supplierRefunds, totalInflows,
             totalUnpaid, totalPurchases, operatingExpenses, effectiveSalaries, paidSalaries, dueSalaries,
-            clientRefunds, damageLosses, totalOutflows, netCashFlow, partsCost, netProfit, stockVal, localPrintDate);
+            clientRefunds, damageLosses, totalOutflows, netCashFlow, partsCost, netProfit, stockVal, localPrintDate, paidPurchases);
 
         var bytes = await _pdf.RenderHtmlAsync(html);
         return PdfFile(bytes, $"Month_Closing_Report_{year}_{month:D2}.pdf");
@@ -774,7 +793,7 @@ public class ReportsPdfController : ControllerBase
         decimal jobsCollected, decimal posCollected, decimal clientDebtCollected, decimal supplierRefunds, decimal totalInflows,
         decimal totalUnpaid, decimal totalPurchases, decimal operatingExpenses, decimal effectiveSalaries, decimal paidSalaries, decimal dueSalaries,
         decimal clientRefunds, decimal damageLosses, decimal totalOutflows, decimal netCashFlow, decimal partsCost, decimal netProfit, decimal stockVal,
-        string localPrintDate)
+        string localPrintDate, decimal paidPurchases)
     {
         string color = string.IsNullOrWhiteSpace(branch.PrimaryColor) ? "#6366F1" : branch.PrimaryColor;
         string branchName = System.Net.WebUtility.HtmlEncode(branch.Name);
@@ -792,7 +811,7 @@ public class ReportsPdfController : ControllerBase
   }}
   * {{ box-sizing: border-box; }}
   body {{
-    font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, 'Noto Sans Arabic', 'Noto Naskh Arabic', 'DejaVu Sans', Arial, sans-serif;
     color: #0f172a;
     margin: 0;
     padding: 0;
@@ -832,7 +851,7 @@ public class ReportsPdfController : ControllerBase
     font-size: 12px;
     text-align: center;
   }}
-  .header-meta {{ font-size: 10px; color: #64748b; margin-top: 3px; font-family: monospace; text-align: left; }}
+  .header-meta {{ font-size: 10px; color: #64748b; margin-top: 3px; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; text-align: left; }}
   
   .section-title {{
     font-size: 13px;
@@ -871,7 +890,7 @@ public class ReportsPdfController : ControllerBase
     border-color: #fde68a;
   }}
   .kpi-label {{ font-size: 10px; color: #64748b; font-weight: 600; display: block; }}
-  .kpi-val {{ font-size: 15px; font-weight: 800; color: #0f172a; margin-top: 2px; font-family: monospace; display: block; }}
+  .kpi-val {{ font-size: 15px; font-weight: 800; color: #0f172a; margin-top: 2px; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; display: block; }}
   .kpi-sub {{ font-size: 9px; color: #94a3b8; margin-top: 2px; display: block; }}
 
   table {{
@@ -899,7 +918,7 @@ public class ReportsPdfController : ControllerBase
     vertical-align: middle;
   }}
   td.center {{ text-align: center; }}
-  td.left {{ text-align: left; font-family: monospace; }}
+  td.left {{ text-align: left; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }}
   tr:nth-child(even) td {{ background: #f8fafc; }}
   
   .badge-paid {{ background: #dcfce7; color: #15803d; padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 700; }}
@@ -989,7 +1008,7 @@ public class ReportsPdfController : ControllerBase
       <span class=""kpi-sub"">الوارد الفعلي - المنصرف الفعلي بالخزائن</span>
     </div>
     <div class=""kpi-card"">
-      <span class=""kpi-label"">تكلفة قطع الغيار المستهلكة (COGS)</span>
+      <span class=""kpi-label"">تكلفة المنتجات والمستلزمات المستهلكة</span>
       <span class=""kpi-val"">{partsCost:0.00} {curr}</span>
       <span class=""kpi-sub"">قيمة المخزون عند الإقفال: {stockVal:0.00} {curr}</span>
     </div>
@@ -1012,7 +1031,7 @@ public class ReportsPdfController : ControllerBase
     </thead>
     <tbody>
       <tr>
-        <td><strong>مقبوضات أوامر الشغل والصيانة</strong></td>
+        <td><strong>مقبوضات أوامر الشغل</strong></td>
         <td class=""center""><span class=""badge-paid"">وارد نقد/بنك</span></td>
         <td class=""left"" style=""color:#15803d;"">+{jobsCollected:0.00}</td>
         <td>المبالغ المحصلة من إجمالي أوامر شغل بقيمة {jobCardsTotal:0.00} {curr}</td>
@@ -1021,7 +1040,7 @@ public class ReportsPdfController : ControllerBase
         <td><strong>مبيعات نقطة البيع المباشرة (POS)</strong></td>
         <td class=""center""><span class=""badge-paid"">وارد فوري</span></td>
         <td class=""left"" style=""color:#15803d;"">+{posCollected:0.00}</td>
-        <td>مبيعات زيوت وفلاتر ومستهلكات مباشرة</td>
+        <td>مبيعات المنتجات المباشرة للزبائن</td>
       </tr>
       <tr>
         <td><strong>تحصيلات وسدادات ديون العملاء السابقة</strong></td>
@@ -1039,22 +1058,22 @@ public class ReportsPdfController : ControllerBase
         <td>إجمالي التدفقات الواردة (Total Cash Inflows)</td>
         <td class=""center"">إجمالي الوارد</td>
         <td class=""left"" style=""color:#15803d; font-size:12px;"">{totalInflows:0.00}</td>
-        <td>كافة الأموال الداخلة لحسابات وخزائن الورشة</td>
+        <td>كافة الأموال الداخلة لحسابات وخزائن الصالون</td>
       </tr>
       <tr>
-        <td><strong>مشتريات بضاعة وقطع غيار ومهمات</strong></td>
+        <td><strong>مشتريات المنتجات والمستلزمات</strong></td>
         <td class=""center""><span class=""badge-unpaid"">منصرف مشتريات</span></td>
-        <td class=""left"" style=""color:#b91c1c;"">-{totalPurchases:0.00}</td>
+        <td class=""left"" style=""color:#b91c1c;"">-{paidPurchases:0.00}</td>
         <td>فواتير الشراء المسددة للموردين خلال الشهر</td>
       </tr>
       <tr>
         <td><strong>المصروفات العامة والتشغيلية والفواتير</strong></td>
         <td class=""center""><span class=""badge-unpaid"">منصرف تشغيل</span></td>
         <td class=""left"" style=""color:#b91c1c;"">-{operatingExpenses:0.00}</td>
-        <td>إيجار الورشة، فواتير الكهرباء والمياه، الصيانة والنثريات</td>
+        <td>إيجار الصالون، فواتير الكهرباء والمياه، الصيانة والنثريات</td>
       </tr>
       <tr>
-        <td><strong>رواتب وأجور ومستحقات العاملين والفنيين</strong></td>
+        <td><strong>رواتب وأجور ومستحقات العاملين</strong></td>
         <td class=""center""><span class=""badge-unpaid"">منصرف رواتب</span></td>
         <td class=""left"" style=""color:#b91c1c;"">-{effectiveSalaries:0.00}</td>
         <td>الراتب الأساسي + العمولات المستحقة على أوامر الشغل</td>
@@ -1092,7 +1111,7 @@ public class ReportsPdfController : ControllerBase
     </tbody>
   </table>
 
-  <div class=""section-title"">مؤشرات التقويم التشغيلي وسير العمل بالورشة</div>
+  <div class=""section-title"">مؤشرات التقويم التشغيلي وسير العمل بالصالون</div>
   <div class=""ops-grid"">
     <div class=""ops-item"">
       <span>أيام العمل الفعلية</span>
@@ -1108,7 +1127,7 @@ public class ReportsPdfController : ControllerBase
     </div>
     <div class=""ops-item"">
       <span>إجمالي الحجوزات المسجلة</span>
-      <strong>{bookings.Count} حجز بالورشة</strong>
+      <strong>{bookings.Count} حجز بالصالون</strong>
     </div>
     <div class=""ops-item"">
       <span>أوامر الشغل المنجزة</span>
@@ -1130,10 +1149,10 @@ public class ReportsPdfController : ControllerBase
 
   <div class=""signatures"">
     <div class=""sig-box""><div class=""sig-line"">مسؤول الخزينة والحسابات</div></div>
-    <div class=""sig-box""><div class=""sig-line"">مدير تشغيل الورشة</div></div>
+    <div class=""sig-box""><div class=""sig-line"">مدير الصالون</div></div>
     <div class=""sig-box""><div class=""sig-line"">اعتماد الإدارة العامة</div></div>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 1 من 4</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة الصالون — صفحة 1 من 4</div>
 </div>");
 
         // PAGE 2: كشف وتتبع الوارد والتحصيلات خطوة بخطوة
@@ -1152,8 +1171,8 @@ public class ReportsPdfController : ControllerBase
   </div>
 
   <div class=""section-title"">
-    <span>1. مقبوضات وتحصيلات أوامر الشغل وفواتير الصيانة ({jobs.Count} أمر)</span>
-    <span style=""font-size:11px; color:#15803d; font-family:monospace; font-weight:800;"">المحصل الفعلي: {jobsCollected:0.00} {curr}</span>
+    <span>1. مقبوضات وتحصيلات أوامر الشغل والفواتير ({jobs.Count} أمر)</span>
+    <span style=""font-size:11px; color:#15803d; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-weight:800;"">المحصل الفعلي: {jobsCollected:0.00} {curr}</span>
   </div>
   <table>
     <thead>
@@ -1162,7 +1181,7 @@ public class ReportsPdfController : ControllerBase
         <th>رقم الأمر</th>
         <th>التاريخ</th>
         <th>العميل والهاتف</th>
-        <th>السيارة واللوحة</th>
+        <th>ملاحظات</th>
         <th class=""left"">الإجمالي</th>
         <th class=""left"">المدفوع</th>
         <th class=""left"">المتبقي</th>
@@ -1182,7 +1201,7 @@ public class ReportsPdfController : ControllerBase
   <td><strong>{System.Net.WebUtility.HtmlEncode(j.JobNumber)}</strong></td>
   <td style=""font-size:9.5px;"">{j.InsertDate:yyyy/MM/dd}</td>
   <td>{System.Net.WebUtility.HtmlEncode(j.CustomerName)} <span style=""color:#64748b; font-size:9px;"">({System.Net.WebUtility.HtmlEncode(j.CustomerPhone ?? "—")})</span></td>
-  <td>{System.Net.WebUtility.HtmlEncode(j.CarPlate ?? "—")} {System.Net.WebUtility.HtmlEncode(j.CarModel ?? "")}</td>
+  <td>{System.Net.WebUtility.HtmlEncode(j.Notes ?? "—")}</td>
   <td class=""left"">{j.TotalAmount:0.00}</td>
   <td class=""left"" style=""color:#15803d; font-weight:700;"">{j.PaidAmount:0.00}</td>
   <td class=""left"" style=""color:{(j.RemainingBalance > 0 ? "#b91c1c" : "#64748b")};"">{j.RemainingBalance:0.00}</td>
@@ -1203,7 +1222,7 @@ public class ReportsPdfController : ControllerBase
 
   <div class=""section-title"">
     <span>2. مبيعات نقطة البيع المباشرة POS ({posInvoices.Count} فاتورة)</span>
-    <span style=""font-size:11px; color:#15803d; font-family:monospace; font-weight:800;"">المحصل الفعلي: {posCollected:0.00} {curr}</span>
+    <span style=""font-size:11px; color:#15803d; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-weight:800;"">المحصل الفعلي: {posCollected:0.00} {curr}</span>
   </div>
   <table>
     <thead>
@@ -1286,9 +1305,9 @@ public class ReportsPdfController : ControllerBase
 
   <div style=""background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 14px; margin-top:12px; display:flex; justify-content:space-between; align-items:center;"">
     <strong style=""color:#166534; font-size:12px;"">إجمالي التدفقات الواردة المحصلة (الصفحة 2):</strong>
-    <span style=""font-family:monospace; font-size:16px; font-weight:800; color:#15803d;"">{totalInflows:0.00} {curr}</span>
+    <span style=""font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-size:16px; font-weight:800; color:#15803d;"">{totalInflows:0.00} {curr}</span>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 2 من 4</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة الصالون — صفحة 2 من 4</div>
 </div>");
 
         // PAGE 3: كشف وتتبع المنصرف والمشتريات والمصروفات والتوالف
@@ -1307,8 +1326,8 @@ public class ReportsPdfController : ControllerBase
   </div>
 
   <div class=""section-title"">
-    <span>1. فواتير مشتريات وتوريد قطع الغيار والبضاعة ({purchases.Count} فاتورة)</span>
-    <span style=""font-size:11px; color:#b91c1c; font-family:monospace; font-weight:800;"">إجمالي المشتريات: {totalPurchases:0.00} {curr}</span>
+    <span>1. فواتير مشتريات وتوريد المنتجات والمستلزمات ({purchases.Count} فاتورة)</span>
+    <span style=""font-size:11px; color:#b91c1c; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-weight:800;"">إجمالي المشتريات: {totalPurchases:0.00} {curr}</span>
   </div>
   <table>
     <thead>
@@ -1346,7 +1365,7 @@ public class ReportsPdfController : ControllerBase
 
   <div class=""section-title"">
     <span>2. المصروفات العامة والتشغيلية والفواتير الدورية ({expenses.Count(e => e.ExpenseType != ExpenseType.Salaries && e.ExpenseType != ExpenseType.SupplierPurchase)} بند)</span>
-    <span style=""font-size:11px; color:#b91c1c; font-family:monospace; font-weight:800;"">إجمالي المصروفات: {operatingExpenses:0.00} {curr}</span>
+    <span style=""font-size:11px; color:#b91c1c; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-weight:800;"">إجمالي المصروفات: {operatingExpenses:0.00} {curr}</span>
   </div>
   <table>
     <thead>
@@ -1371,9 +1390,9 @@ public class ReportsPdfController : ControllerBase
                 {
                     ExpenseType.Water => "فواتير المياه",
                     ExpenseType.Electricity => "فواتير الكهرباء",
-                    ExpenseType.Rent => "إيجار مقر الورشة",
+                    ExpenseType.Rent => "إيجار الصالون",
                     ExpenseType.Internet => "الإنترنت والاتصالات",
-                    ExpenseType.Maintenance => "صيانة معدات الورشة",
+                    ExpenseType.Maintenance => "صيانة الأجهزة والمعدات",
                     _ => "مصروفات عامة ونثريات"
                 };
                 sb.Append($@"<tr>
@@ -1437,9 +1456,9 @@ public class ReportsPdfController : ControllerBase
 
   <div style=""background:#fff1f2; border:1px solid #fecdd3; border-radius:8px; padding:10px 14px; margin-top:12px; display:flex; justify-content:space-between; align-items:center;"">
     <strong style=""color:#9f1239; font-size:12px;"">إجمالي التدفقات المنصرفة والمشتريات (الصفحة 3):</strong>
-    <span style=""font-family:monospace; font-size:16px; font-weight:800; color:#b91c1c;"">-{totalOutflows:0.00} {curr}</span>
+    <span style=""font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-size:16px; font-weight:800; color:#b91c1c;"">-{totalOutflows:0.00} {curr}</span>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 3 من 4</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة الصالون — صفحة 3 من 4</div>
 </div>");
 
         // PAGE 4: كشف إنتاجية وتقييم أداء ورواتب العاملين والفنيين
@@ -1448,18 +1467,18 @@ public class ReportsPdfController : ControllerBase
     <div class=""header-brand"">
       <div>
         <h1 class=""header-title"">{branchName}</h1>
-        <div class=""header-sub"">كشف إنتاجية وتقييم أداء ورواتب ومستحقات العاملين والفنيين</div>
+        <div class=""header-sub"">كشف إنتاجية وتقييم أداء ورواتب ومستحقات العاملين</div>
       </div>
     </div>
     <div style=""text-align:left;"">
-      <div class=""header-badge"" style=""background:#4338ca;"">كشف الموظفين والفنيين</div>
+      <div class=""header-badge"" style=""background:#4338ca;"">كشف الموظفين</div>
       <div class=""header-meta"">شهر: {month:D2}/{year}</div>
     </div>
   </div>
 
   <div class=""section-title"">
     <span>1. كشف رواتب وتقييم أداء فريق العمل لشهر {month:D2}/{year}</span>
-    <span style=""font-size:11px; color:#4338ca; font-family:monospace; font-weight:800;"">إجمالي مسير الرواتب: {effectiveSalaries:0.00} {curr}</span>
+    <span style=""font-size:11px; color:#4338ca; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-weight:800;"">إجمالي مسير الرواتب: {effectiveSalaries:0.00} {curr}</span>
   </div>
   <table>
     <thead>
@@ -1469,7 +1488,7 @@ public class ReportsPdfController : ControllerBase
         <th>المسمى الوظيفي</th>
         <th class=""center"">الحضور</th>
         <th class=""center"">أوامر منجزة</th>
-        <th class=""left"">إيراد المصنعية</th>
+        <th class=""left"">إيراد الخدمات</th>
         <th class=""left"">الراتب الأساسي</th>
         <th class=""left"">العمولات المستحقة</th>
         <th class=""left"">إجمالي المستحق</th>
@@ -1512,23 +1531,23 @@ public class ReportsPdfController : ControllerBase
         }
         else
         {
-            sb.Append(@"<tr><td colspan=""10"" class=""center"" style=""color:#94a3b8;"">لا يوجد موظفون أو فنيون مسجلون.</td></tr>");
+            sb.Append(@"<tr><td colspan=""10"" class=""center"" style=""color:#94a3b8;"">لا يوجد موظفون مسجلون.</td></tr>");
         }
         sb.Append($@"</tbody>
   </table>
 
-  <div class=""section-title"">2. بيان تفصيلي بأوامر الشغل والسيارات المنجزة بواسطة الفنيين خلال الشهر</div>
+  <div class=""section-title"">2. بيان تفصيلي بالخدمات المنجزة بواسطة الحلاقين خلال الشهر</div>
   <table>
     <thead>
       <tr>
         <th style=""width:25px;"" class=""center"">#</th>
-        <th>اسم الفني</th>
+        <th>الحلاق / المختص</th>
         <th>رقم أمر الشغل</th>
         <th>التاريخ</th>
-        <th>العميل والسيارة</th>
-        <th>الخدمة / المصنعية المنفذة</th>
-        <th class=""left"">قيمة المصنعية</th>
-        <th class=""left"">عمولة الفني</th>
+        <th>الزبون</th>
+        <th>الخدمة المنفذة</th>
+        <th class=""left"">قيمة الخدمة</th>
+        <th class=""left"">العمولة</th>
       </tr>
     </thead>
     <tbody>");
@@ -1541,10 +1560,10 @@ public class ReportsPdfController : ControllerBase
                 var jc = s.JobCard;
                 sb.Append($@"<tr>
   <td class=""center"">{idx++}</td>
-  <td><strong>{System.Net.WebUtility.HtmlEncode(tech?.Name ?? "فني ورشة")}</strong></td>
+  <td><strong>{System.Net.WebUtility.HtmlEncode(tech?.Name ?? "غير محدد")}</strong></td>
   <td><strong>{System.Net.WebUtility.HtmlEncode(jc?.JobNumber ?? "—")}</strong></td>
   <td>{jc?.InsertDate:yyyy/MM/dd}</td>
-  <td>{System.Net.WebUtility.HtmlEncode(jc?.CustomerName ?? "—")} ({System.Net.WebUtility.HtmlEncode(jc?.CarPlate ?? "—")})</td>
+  <td>{System.Net.WebUtility.HtmlEncode(jc?.CustomerName ?? "—")}</td>
   <td>{System.Net.WebUtility.HtmlEncode(s.ServiceName)}</td>
   <td class=""left"">{s.Price:0.00}</td>
   <td class=""left"" style=""color:#15803d; font-weight:700;"">+{s.CommissionAmount:0.00}</td>
@@ -1552,12 +1571,12 @@ public class ReportsPdfController : ControllerBase
             }
             if (jobServices.Count > 25)
             {
-                sb.Append($@"<tr><td colspan=""8"" class=""center"" style=""color:#64748b; font-style:italic;"">... وتم تسجيل عدد {jobServices.Count - 25} خدمة إضافية مدرجة ضمن إجمالي عمولات الفنيين</td></tr>");
+                sb.Append($@"<tr><td colspan=""8"" class=""center"" style=""color:#64748b; font-style:italic;"">... وتم تسجيل عدد {jobServices.Count - 25} خدمة إضافية مدرجة ضمن إجمالي العمولات</td></tr>");
             }
         }
         else
         {
-            sb.Append(@"<tr><td colspan=""8"" class=""center"" style=""color:#94a3b8;"">لا توجد خدمات صيانة منجزة مسجلة باسم فنيين لهذا الشهر.</td></tr>");
+            sb.Append(@"<tr><td colspan=""8"" class=""center"" style=""color:#94a3b8;"">لا توجد خدمات منجزة مسجلة باسم موظفين لهذا الشهر.</td></tr>");
         }
         sb.Append($@"</tbody>
   </table>
@@ -1567,7 +1586,7 @@ public class ReportsPdfController : ControllerBase
       <strong style=""color:#1e293b; font-size:11.5px;"">حالة صرف الرواتب لشهر {month:D2}/{year}:</strong>
       <span style=""font-size:10.5px; color:#64748b; margin-right:8px;"">المنصرف فعلياً: {paidSalaries:0.00} {curr} | المتبقي للصرف: {Math.Max(0, dueSalaries - paidSalaries):0.00} {curr}</span>
     </div>
-    <span style=""font-family:monospace; font-size:14px; font-weight:800; color:#4338ca;"">إجمالي الاستحقاق: {dueSalaries:0.00} {curr}</span>
+    <span style=""font-variant-numeric: tabular-nums; unicode-bidi: plaintext; font-size:14px; font-weight:800; color:#4338ca;"">إجمالي الاستحقاق: {dueSalaries:0.00} {curr}</span>
   </div>
 
   <div class=""signatures"">
@@ -1575,7 +1594,7 @@ public class ReportsPdfController : ControllerBase
     <div class=""sig-box""><div class=""sig-line"">المحاسب المالي</div></div>
     <div class=""sig-box""><div class=""sig-line"">اعتماد المدير العام</div></div>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 4 من 4 (نهاية التقرير)</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة الصالون — صفحة 4 من 4 (نهاية التقرير)</div>
 </div>");
 
         sb.Append("</body></html>");
@@ -1603,7 +1622,7 @@ public class ReportsPdfController : ControllerBase
   @page {{ size: A4 portrait; margin: 10mm; }}
   * {{ box-sizing: border-box; }}
   body {{
-    font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, 'Noto Sans Arabic', 'Noto Naskh Arabic', 'DejaVu Sans', Arial, sans-serif;
     color: #0f172a;
     margin: 0;
     padding: 0;
@@ -1649,7 +1668,7 @@ public class ReportsPdfController : ControllerBase
     border-color: #e9d5ff;
   }}
   .kpi-card span {{ font-size: 10px; color: #64748b; display: block; }}
-  .kpi-card strong {{ font-size: 16px; font-weight: 800; color: #4338ca; font-family: monospace; display: block; margin-top: 3px; }}
+  .kpi-card strong {{ font-size: 16px; font-weight: 800; color: #4338ca; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; display: block; margin-top: 3px; }}
 
   table {{ width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 10px; }}
   th {{ background: {color}; color: #fff; padding: 6px 8px; text-align: right; border: 1px solid {color}; }}
@@ -1657,7 +1676,7 @@ public class ReportsPdfController : ControllerBase
   th.left {{ text-align: left; }}
   td {{ border: 1px solid #e2e8f0; padding: 5px 8px; vertical-align: middle; }}
   td.center {{ text-align: center; }}
-  td.left {{ text-align: left; font-family: monospace; }}
+  td.left {{ text-align: left; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }}
   tr:nth-child(even) td {{ background: #f8fafc; }}
 
   .sigs {{ display: flex; justify-content: space-around; margin-top: 30px; border-top: 1px dashed #cbd5e1; padding-top: 10px; }}
@@ -1668,7 +1687,7 @@ public class ReportsPdfController : ControllerBase
   <div class=""header"">
     <div>
       <h1 class=""title"">{branchName}</h1>
-      <div style=""font-size:10px; color:#64748b;"">ملف أعمال وإنجازات الفني / الموظف</div>
+      <div style=""font-size:10px; color:#64748b;"">ملف أعمال وإنجازات الموظف</div>
     </div>
     <div style=""text-align:left;"">
       <div class=""badge"">كشف أوامر الشغل المنجزة</div>
@@ -1677,10 +1696,10 @@ public class ReportsPdfController : ControllerBase
   </div>
 
   <div class=""emp-box"">
-    <div><span>اسم الموظف / الفني:</span><strong>{System.Net.WebUtility.HtmlEncode(emp.Name)}</strong></div>
+    <div><span>اسم الموظف:</span><strong>{System.Net.WebUtility.HtmlEncode(emp.Name)}</strong></div>
     <div><span>المسمى الوظيفي:</span><strong>{System.Net.WebUtility.HtmlEncode(emp.JobTitle)}</strong></div>
     <div><span>الهاتف:</span><strong>{System.Net.WebUtility.HtmlEncode(emp.Phone ?? "—")}</strong></div>
-    <div><span>الراتب الأساسي:</span><strong style=""font-family:monospace;"">{emp.BaseSalary:0.00} {curr}</strong></div>
+    <div><span>الراتب الأساسي:</span><strong style=""font-variant-numeric: tabular-nums; unicode-bidi: plaintext;"">{emp.BaseSalary:0.00} {curr}</strong></div>
   </div>
 
   <div class=""kpi-row"">
@@ -1689,7 +1708,7 @@ public class ReportsPdfController : ControllerBase
       <strong>{totalJobs} أمر شغل</strong>
     </div>
     <div class=""kpi-card"">
-      <span>إجمالي قيمة أعمال المصنعية</span>
+      <span>إجمالي قيمة الخدمات المنفذة</span>
       <strong>{totalLabor:0.00} {curr}</strong>
     </div>
     <div class=""kpi-card"" style=""background:#f0fdf4; border-color:#bbf7d0;"">
@@ -1704,9 +1723,9 @@ public class ReportsPdfController : ControllerBase
         <th style=""width:25px;"" class=""center"">#</th>
         <th>رقم الأمر</th>
         <th>التاريخ</th>
-        <th>العميل والسيارة</th>
+        <th>الزبون</th>
         <th>الخدمات المنفذة</th>
-        <th class=""left"">المصنعية</th>
+        <th class=""left"">قيمة الخدمة</th>
         <th class=""left"">العمولة</th>
       </tr>
     </thead>
@@ -1725,7 +1744,7 @@ public class ReportsPdfController : ControllerBase
   <td class=""center"">{idx++}</td>
   <td><strong>{System.Net.WebUtility.HtmlEncode(jc?.JobNumber ?? "—")}</strong></td>
   <td>{jc?.InsertDate:yyyy/MM/dd}</td>
-  <td>{System.Net.WebUtility.HtmlEncode(jc?.CustomerName ?? "—")} ({System.Net.WebUtility.HtmlEncode(jc?.CarPlate ?? "—")})</td>
+  <td>{System.Net.WebUtility.HtmlEncode(jc?.CustomerName ?? "—")}</td>
   <td>{System.Net.WebUtility.HtmlEncode(servicesStr)}</td>
   <td class=""left"">{laborSum:0.00}</td>
   <td class=""left"" style=""color:#15803d; font-weight:700;"">+{commSum:0.00}</td>
@@ -1734,14 +1753,14 @@ public class ReportsPdfController : ControllerBase
         }
         else
         {
-            sb.Append(@"<tr><td colspan=""7"" class=""center"" style=""color:#94a3b8;"">لا توجد أوامر شغل منجزة مسجلة لهذا الفني في هذه الفترة.</td></tr>");
+            sb.Append(@"<tr><td colspan=""7"" class=""center"" style=""color:#94a3b8;"">لا توجد أوامر شغل منجزة مسجلة لهذا الموظف في هذه الفترة.</td></tr>");
         }
         sb.Append($@"</tbody>
   </table>
 
   <div class=""sigs"">
-    <div class=""sig-col"">توقيع الفني / الموظف</div>
-    <div class=""sig-col"">مهندس الورشة المسؤول</div>
+    <div class=""sig-col"">توقيع الموظف</div>
+    <div class=""sig-col"">مدير الصالون</div>
     <div class=""sig-col"">اعتماد الإدارة</div>
   </div>
 </body></html>");
@@ -1764,7 +1783,7 @@ public class ReportsPdfController : ControllerBase
         {
             DocTitle = "سند إتلاف / تكهين مخزون",
             DocNumber = doc.DocumentNumber,
-            DocDate = doc.DamageDate.ToString("yyyy-MM-dd HH:mm"),
+            DocDate = (await _clock.ToLocalAsync(branch.Id, doc.DamageDate)).ToString("yyyy-MM-dd HH:mm"),
             MetaPairs = new()
             {
                 new("السبب", doc.Reason.ToString()),
@@ -1828,7 +1847,7 @@ public class ReportsPdfController : ControllerBase
     {
         int branchId = GetBranchId();
         var branch = await GetBranchAsync(branchId);
-        string branchName = branch.Name ?? "مركز الصيانة والخدمة";
+        string branchName = branch.Name ?? "الصالون";
         string curr = branch.Currency ?? "EGP";
 
         var query = _context.Products
@@ -1865,7 +1884,7 @@ public class ReportsPdfController : ControllerBase
   @page {{ size: {sizeRule}; margin: 8mm; }}
   * {{ box-sizing: border-box; }}
   body {{
-    font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
+    font-family: 'Cairo', 'Segoe UI', Tahoma, 'Noto Sans Arabic', 'Noto Naskh Arabic', 'DejaVu Sans', Arial, sans-serif;
     color: #0f172a;
     margin: 0;
     padding: 0;
@@ -1903,7 +1922,7 @@ public class ReportsPdfController : ControllerBase
   th.left {{ text-align: left; }}
   td {{ border: 1px solid #cbd5e1; padding: 5px 6px; vertical-align: middle; }}
   td.center {{ text-align: center; }}
-  td.left {{ text-align: left; font-family: monospace; }}
+  td.left {{ text-align: left; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }}
   tr:nth-child(even) td {{ background: #f8fafc; }}
 
   .blank-box {{
@@ -1912,7 +1931,7 @@ public class ReportsPdfController : ControllerBase
     background: #fff;
     border-radius: 3px;
     text-align: center;
-    font-family: monospace;
+    font-variant-numeric: tabular-nums; unicode-bidi: plaintext;
     font-size: 11px;
     font-weight: bold;
     padding: 2px;
@@ -1966,7 +1985,7 @@ public class ReportsPdfController : ControllerBase
   <td class=""left font-mono""><strong>{System.Net.WebUtility.HtmlEncode(p.SKU)}</strong></td>
   <td>
     <strong>{System.Net.WebUtility.HtmlEncode(p.Name)}</strong>
-    {(string.IsNullOrWhiteSpace(p.Barcode) ? "" : $"<div style=\"font-size:8px; color:#64748b; font-family:monospace;\">باركوود: {System.Net.WebUtility.HtmlEncode(p.Barcode)}</div>")}
+    {(string.IsNullOrWhiteSpace(p.Barcode) ? "" : $"<div style=\"font-size:8px; color:#64748b; font-variant-numeric: tabular-nums; unicode-bidi: plaintext;\">باركوود: {System.Net.WebUtility.HtmlEncode(p.Barcode)}</div>")}
   </td>
   <td>{System.Net.WebUtility.HtmlEncode(p.Category?.Name ?? "عام")}</td>
   <td>{System.Net.WebUtility.HtmlEncode(p.DefaultShelfLocation ?? "—")}</td>
@@ -1983,7 +2002,7 @@ public class ReportsPdfController : ControllerBase
 
   <div class=""sigs"">
     <div class=""sig-col"">توقيع وإقرار أمين المخزن<br/><span style=""font-size:8.5px; color:#64748b; font-weight:normal;"">أقر بصحة الأرصدة الفعلية أعلاه</span></div>
-    <div class=""sig-col"">توقيع مدقق / لجنة الجرد<br/><span style=""font-size:8.5px; color:#64748b; font-weight:normal;"">تم العد الفعلي والمطابقة بالورشة</span></div>
+    <div class=""sig-col"">توقيع مدقق / لجنة الجرد<br/><span style=""font-size:8.5px; color:#64748b; font-weight:normal;"">تم العد الفعلي والمطابقة بالصالون</span></div>
     <div class=""sig-col"">اعتماد الإدارة / مدير المركز<br/><span style=""font-size:8.5px; color:#64748b; font-weight:normal;"">الموافقة على نتائج الجرد والتسوية</span></div>
   </div>
 </body></html>");

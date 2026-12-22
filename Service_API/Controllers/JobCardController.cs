@@ -53,6 +53,67 @@ public class JobCardController : ControllerBase
         return 1;
     }
 
+    /// <summary>
+    /// Creates the hidden walk-in booking for a job card opened directly (no appointment).
+    /// Finds or creates the client by phone, and uses the first active chair (or creates one).
+    /// </summary>
+    private async Task<int> CreateWalkInBookingAsync(int branchId, JobCardCreateDto dto)
+    {
+        var name = dto.CustomerName.Trim();
+        var phone = dto.CustomerPhone?.Trim() ?? "";
+
+        Client? client = null;
+        if (dto.ClientId.HasValue && dto.ClientId.Value > 0)
+            client = await _context.Clients.FirstOrDefaultAsync(c => c.Id == dto.ClientId.Value && c.BranchId == branchId && !c.IsDeleted);
+        if (client == null && phone.Length > 0)
+            client = await _context.Clients.FirstOrDefaultAsync(c => c.Phone == phone && c.BranchId == branchId && !c.IsDeleted);
+        if (client == null)
+        {
+            client = new Client { BranchId = branchId, Name = name, Phone = phone, Type = ClientType.Individual, InsertDate = _clock.UtcNow };
+            await _context.Clients.AddAsync(client);
+            await _context.SaveChangesAsync();
+        }
+        dto.ClientId = client.Id;
+
+        var bay = await _context.Bays.Where(b => b.BranchId == branchId && b.IsActive && !b.IsDeleted)
+            .OrderBy(b => b.SortOrder).ThenBy(b => b.Id).FirstOrDefaultAsync();
+        if (bay == null)
+        {
+            bay = new Bay { BranchId = branchId, Name = "كرسي 1", IsActive = true, SortOrder = 1, InsertDate = _clock.UtcNow };
+            await _context.Bays.AddAsync(bay);
+            await _context.SaveChangesAsync();
+        }
+
+        var localNow = await _clock.GetLocalNowAsync(branchId);
+        var prefix = $"WALK-{localNow:yyMMdd}";
+        var seq = await _context.Bookings.IgnoreQueryFilters().CountAsync(b => b.BookingNumber.StartsWith(prefix));
+        var bookingNumber = $"{prefix}-{(seq + 1):D4}";
+        while (await _context.Bookings.IgnoreQueryFilters().AnyAsync(b => b.BookingNumber == bookingNumber))
+            bookingNumber = $"{prefix}-{(++seq + 1):D4}";
+
+        var techId = dto.Services?.FirstOrDefault(s => s.TechnicianId.HasValue)?.TechnicianId;
+        var booking = new Booking
+        {
+            BookingNumber = bookingNumber,
+            BranchId = branchId,
+            ClientId = client.Id,
+            BayId = bay.Id,
+            TechnicianEmployeeId = techId,
+            BookingDate = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Utc),
+            StartTime = localNow.TimeOfDay,
+            // keep within the same day: a "time" column cannot hold 24:00 or more
+            EndTime = TimeSpan.FromMinutes(Math.Min(localNow.TimeOfDay.TotalMinutes + 30, 23 * 60 + 59)),
+            DurationMinutes = 30,
+            Source = BookingSource.WalkIn,
+            Status = BookingStatus.InProgress,
+            Notes = "زبون بدون حجز (Walk-in)",
+            InsertDate = _clock.UtcNow
+        };
+        await _context.Bookings.AddAsync(booking);
+        await _context.SaveChangesAsync();
+        return booking.Id;
+    }
+
     private async Task<string?> GetUnavailableTechnicianMessage(int branchId, DateTime date, List<int> employeeIds)
     {
         if (employeeIds.Count == 0) return null;
@@ -153,19 +214,19 @@ public class JobCardController : ControllerBase
         if (!resolvedBranchId.HasValue)
             return Forbid();
         var branchId = resolvedBranchId.Value;
-        if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
+        if (string.IsNullOrWhiteSpace(dto.CustomerName))
         {
             return BadRequest(new SingleObjectResponseModel
             {
                 IsDone = false,
-                ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان."
+                ReturnMessage = "اسم العميل مطلوب."
             });
         }
 
         if (string.IsNullOrWhiteSpace(dto.Reason) ||
             dto.CustomerName.Trim().Length > 150 ||
             (dto.CustomerPhone?.Trim().Length ?? 0) > 50 ||
-            dto.CarPlate.Trim().Length > 50 ||
+            (dto.CarPlate?.Trim().Length ?? 0) > 50 ||
             (dto.CarModel?.Trim().Length ?? 0) > 100 ||
             dto.Reason.Trim().Length > 500 ||
             dto.Odometer < 0)
@@ -196,7 +257,7 @@ public class JobCardController : ControllerBase
 
         job.CustomerName = dto.CustomerName.Trim();
         job.CustomerPhone = dto.CustomerPhone?.Trim() ?? string.Empty;
-        job.CarPlate = dto.CarPlate.Trim();
+        job.CarPlate = dto.CarPlate?.Trim() ?? "";
         job.CarModel = dto.CarModel?.Trim() ?? string.Empty;
         job.Odometer = dto.Odometer;
         job.LastUpdate = _clock.UtcNow;
@@ -232,17 +293,24 @@ public class JobCardController : ControllerBase
     public async Task<IActionResult> Create([FromBody] JobCardCreateDto dto)
     {
         var currentBranchId = GetBranchId();
-        if (dto.BookingId <= 0)
-        {
-            return BadRequest(new SingleObjectResponseModel
-            {
-                IsDone = false,
-                ReturnMessage = "لا يمكن إنشاء أمر عمل إلا عبر 'بدء أمر العمل' من حجز مسبق في النظام."
-            });
-        }
+
+        if (string.IsNullOrWhiteSpace(dto.CustomerName))
+            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل مطلوب." });
 
         try
         {
+            // Salon walk-in: most customers arrive without an appointment. When no booking is
+            // given, create a "walk-in" booking behind the scenes so every report that links
+            // job cards to bookings keeps working.
+            if (dto.BookingId <= 0)
+            {
+                var gate = await _operations.CheckPostingGateAsync(currentBranchId, requiresDrawer: true, cancellationToken: HttpContext.RequestAborted);
+                if (gate != null)
+                    return Conflict(new { code = gate.Code, message = gate.Message, redirectTo = gate.RedirectTo });
+
+                dto.BookingId = await CreateWalkInBookingAsync(currentBranchId, dto);
+            }
+
             var booking = await _context.Bookings.FirstOrDefaultAsync(
                 b => b.Id == dto.BookingId && b.BranchId == currentBranchId && !b.IsDeleted);
         if (booking == null)
@@ -273,9 +341,6 @@ public class JobCardController : ControllerBase
         if (createGate != null)
             return Conflict(new { code = createGate.Code, message = createGate.Message, redirectTo = createGate.RedirectTo });
 
-        if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
-            return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان." });
-
         var userName = User.Identity?.Name ?? "Admin";
         var (effectiveBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(
             _context,
@@ -304,7 +369,7 @@ public class JobCardController : ControllerBase
             VehicleId = dto.VehicleId,
             CustomerName = dto.CustomerName.Trim(),
             CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
-            CarPlate = dto.CarPlate.Trim(),
+            CarPlate = dto.CarPlate?.Trim() ?? "",
             CarModel = dto.CarModel?.Trim() ?? "",
             Odometer = dto.Odometer,
             Notes = dto.Notes,
@@ -380,10 +445,7 @@ public class JobCardController : ControllerBase
                 InsertDate = _clock.UtcNow
             });
 
-            if (job.RemainingBalance == 0)
-            {
-                job.Status = JobCardStatus.Paid;
-            }
+            // Fully paid at the counter: completed below, after saving, so stock is deducted first.
         }
         else
         {
@@ -501,7 +563,8 @@ public class JobCardController : ControllerBase
                         BalanceAfter = account.CurrentBalance,
                         TransactionDate = effectiveBusinessUtc,
                         Reference = $"تحصيل دفعة أولى لأمر الشغل #{job.JobNumber}",
-                        JobCardId = job.Id,
+                        // job is not saved yet (Id == 0); link through the navigation so EF fills the FK.
+                        JobCard = job,
                         Notes = $"طريقة الدفع: {split.Method} - العميل: {job.CustomerName}",
                         UserName = userName,
                         InsertDate = _clock.UtcNow
@@ -538,10 +601,34 @@ public class JobCardController : ControllerBase
         booking.Status = BookingStatus.InProgress;
         await _context.SaveChangesAsync();
 
+        // Paid in full when opened (normal salon flow: the customer pays and leaves): finish the job now.
+        // Jumping straight to "Paid" without this used to skip the stock deduction, so sold products and the
+        // supplies a service uses never left the stock and the month profit was overstated.
+        string? stockWarning = null;
+        if (job.TotalAmount > 0 && job.RemainingBalance == 0)
+        {
+            var alloc = await DeductStockForJobCardAsync(job);
+            if (alloc.Success)
+            {
+                job.IsStockDeducted = true;
+                job.ClosedDate = _clock.UtcNow;
+                job.Status = JobCardStatus.Paid;
+                booking.Status = BookingStatus.Completed;
+                await CreateServiceRemindersForJobCardAsync(job);
+            }
+            else
+            {
+                stockWarning = alloc.ErrorMessage ?? "تعذر صرف المنتجات من المخزون.";
+            }
+            await _context.SaveChangesAsync();
+        }
+
         return Ok(new SingleObjectResponseModel<JobCardDto>
         {
             IsDone = true,
-            ReturnMessage = $"تم إنشاء أمر الشغل بنجاح برقم {job.JobNumber}",
+            ReturnMessage = stockWarning == null
+                ? $"تم إنشاء أمر الشغل بنجاح برقم {job.JobNumber}"
+                : $"تم إنشاء أمر الشغل برقم {job.JobNumber} لكنه بقي مفتوحاً: {stockWarning}",
             SingleObject = MapToDto(job)
         });
     }
@@ -598,7 +685,7 @@ public class JobCardController : ControllerBase
 
             job.CustomerName = dto.CustomerName.Trim();
             job.CustomerPhone = dto.CustomerPhone?.Trim() ?? "";
-            job.CarPlate = dto.CarPlate.Trim();
+            job.CarPlate = dto.CarPlate?.Trim() ?? "";
             job.CarModel = dto.CarModel?.Trim() ?? "";
             job.Odometer = dto.Odometer;
             job.Notes = dto.Notes;
@@ -940,7 +1027,7 @@ public class JobCardController : ControllerBase
 
         job.CustomerName = dto.CustomerName.Trim();
         job.CustomerPhone = dto.CustomerPhone?.Trim() ?? "";
-        job.CarPlate = dto.CarPlate.Trim();
+        job.CarPlate = dto.CarPlate?.Trim() ?? "";
         job.CarModel = dto.CarModel?.Trim() ?? "";
         job.Odometer = dto.Odometer;
         job.Notes = dto.Notes;

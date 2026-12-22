@@ -72,7 +72,7 @@ public class PdfRenderService
   }}
   * {{ box-sizing: border-box; }}
   body {{
-    font-family: 'Cairo', 'Segoe UI', 'Tahoma', 'Arial', sans-serif;
+    font-family: 'Cairo', 'Segoe UI', 'Tahoma', 'Noto Sans Arabic', 'Noto Naskh Arabic', 'DejaVu Sans', 'Arial', sans-serif;
     color: #0f172a;
     margin: 0;
     padding: 0;
@@ -106,6 +106,7 @@ public class PdfRenderService
     margin-bottom: 12px;
   }}
   .meta-item span {{ color: #64748b; font-size: {(isThermal ? "9px" : "10px")}; display: block; }}
+  .meta-item strong, td, .tot-line span {{ unicode-bidi: plaintext; }}
   .meta-item strong {{ font-size: {(isThermal ? "10px" : "11.5px")}; }}
   table {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; }}
   thead {{ display: table-header-group; }}
@@ -191,7 +192,7 @@ public class PdfRenderService
     <div class=""doc-box"">
       <div class=""doc-badge"">{title}</div>
       {(profile.ShowDocNumber ? $@"<div style=""font-family: monospace; font-weight: 800; margin-top: 4px;"">{WebUtility.HtmlEncode(doc.DocNumber)}</div>" : "")}
-      {(profile.ShowDocDate ? $@"<div class=""muted"">{WebUtility.HtmlEncode(doc.DocDate)}</div>" : "")}
+      {(profile.ShowDocDate ? $@"<div class=""muted"" dir=""ltr"">{WebUtility.HtmlEncode(doc.DocDate)}</div>" : "")}
     </div>
   </div>");
 
@@ -246,7 +247,7 @@ public class PdfRenderService
             sb.Append(@"<div class=""totals"">");
             foreach (var t in totals)
             {
-                sb.Append($@"<div class=""tot-line""><span>{WebUtility.HtmlEncode(t.Key)}</span><span style=""font-family:monospace"">{WebUtility.HtmlEncode(t.Value)}</span></div>");
+                sb.Append($@"<div class=""tot-line""><span>{WebUtility.HtmlEncode(t.Key)}</span><span style=""font-variant-numeric: tabular-nums"">{WebUtility.HtmlEncode(t.Value)}</span></div>");
             }
             sb.Append("</div>");
         }
@@ -360,7 +361,7 @@ public class PdfRenderService
             PrintBackground = true,
             DisplayHeaderFooter = showPageNumbers,
             HeaderTemplate = "<div></div>",
-            FooterTemplate = @"<div style=""font-size:8px; width:100%; text-align:center; color:#64748b;"">صفحة <span class=""pageNumber""></span> من <span class=""totalPages""></span></div>",
+            FooterTemplate = @"<div dir=""rtl"" style=""font-family:Tahoma,'Noto Sans Arabic',Arial,sans-serif; font-size:8px; width:100%; text-align:center; color:#64748b;"">صفحة <span class=""pageNumber""></span> من <span class=""totalPages""></span></div>",
             MarginOptions = new MarginOptions { Top = "12mm", Bottom = "16mm", Left = "10mm", Right = "10mm" }
         });
     }
@@ -378,7 +379,7 @@ public class PdfRenderService
             PrintBackground = true,
             DisplayHeaderFooter = true,
             HeaderTemplate = "<div></div>",
-            FooterTemplate = @"<div style=""font-size:8px; width:100%; text-align:center; color:#64748b;"">صفحة <span class=""pageNumber""></span> من <span class=""totalPages""></span></div>",
+            FooterTemplate = @"<div dir=""rtl"" style=""font-family:Tahoma,'Noto Sans Arabic',Arial,sans-serif; font-size:8px; width:100%; text-align:center; color:#64748b;"">صفحة <span class=""pageNumber""></span> من <span class=""totalPages""></span></div>",
             MarginOptions = new MarginOptions { Top = "10mm", Bottom = "12mm", Left = "10mm", Right = "10mm" }
         });
     }

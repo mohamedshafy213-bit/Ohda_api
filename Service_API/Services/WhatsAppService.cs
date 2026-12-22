@@ -284,7 +284,7 @@ public class WhatsAppService : IWhatsAppService
 
         var workshopName = branch.Name;
         var currency = branch.Currency ?? "ج.م";
-        var thankYou = !string.IsNullOrWhiteSpace(branch.ThankYouMessage) ? branch.ThankYouMessage : "شكراً لثقتكم واختياركم لمركزنا!";
+        var thankYou = !string.IsNullOrWhiteSpace(branch.ThankYouMessage) ? branch.ThankYouMessage : "شكراً لزيارتكم، نتشرف بخدمتكم دائماً!";
         var branchPhone = branch.ContactPhone ?? branch.Name;
         var dateStr = (jc.ClosedDate ?? jc.InsertDate ?? DateTime.UtcNow).ToString("yyyy/MM/dd");
 

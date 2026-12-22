@@ -45,7 +45,7 @@ public class Branch : BaseTable
     public bool ShowNotes { get; set; } = true;
     public string? FooterText { get; set; }
     public string? WarrantyTermsText { get; set; }
-    public string? ThankYouMessage { get; set; } = "شكراً لثقتكم واختياركم لمركزنا!";
+    public string? ThankYouMessage { get; set; } = "شكراً لزيارتكم، نتشرف بخدمتكم دائماً!";
     public string PrimaryColor { get; set; } = "#7C3AED";
     public string NumberingPrefix { get; set; } = "INV";
     public string InvoiceLanguage { get; set; } = "ar";

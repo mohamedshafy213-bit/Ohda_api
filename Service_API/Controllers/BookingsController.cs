@@ -873,12 +873,12 @@ public class BookingsController : ControllerBase
         var (businessDateUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId, HttpContext.RequestAborted);
         var userCode = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "Admin";
 
-        if (string.IsNullOrWhiteSpace(dto.CustomerName) || string.IsNullOrWhiteSpace(dto.CarPlate))
+        if (string.IsNullOrWhiteSpace(dto.CustomerName))
         {
             return BadRequest(new SingleObjectResponseModel
             {
                 IsDone = false,
-                ReturnMessage = "اسم العميل ورقم اللوحة مطلوبان للحجز الفوري."
+                ReturnMessage = "اسم العميل مطلوب."
             });
         }
 
@@ -1098,7 +1098,7 @@ public class BookingsController : ControllerBase
                 VehicleId = booking.VehicleId,
                 CustomerName = dto.CustomerName.Trim(),
                 CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
-                CarPlate = dto.CarPlate.Trim(),
+                CarPlate = dto.CarPlate?.Trim() ?? "",
                 CarModel = dto.CarModel?.Trim() ?? "",
                 Odometer = dto.Odometer,
                 Status = JobCardStatus.Open,

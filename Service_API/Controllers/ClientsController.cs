@@ -424,7 +424,7 @@ public class ClientsController : ControllerBase
                 NationalId = dto.NationalId?.Trim(),
                 Address = dto.Address?.Trim(),
                 Notes = dto.Notes?.Trim(),
-                Type = dto.Type,
+                Type = ClientType.Individual, // salon: individuals only, no companies
                 CreditLimit = dto.CreditLimit,
                 SourceLookupId = dto.SourceLookupId > 0 ? dto.SourceLookupId : null,
                 PreferredContactMethod = dto.PreferredContactMethod ?? "phone",
@@ -559,7 +559,7 @@ public class ClientsController : ControllerBase
         client.NationalId = dto.NationalId?.Trim();
         client.Address = dto.Address?.Trim();
         client.Notes = dto.Notes?.Trim();
-        client.Type = dto.Type;
+        client.Type = ClientType.Individual;
         client.CreditLimit = dto.CreditLimit;
         client.SourceLookupId = dto.SourceLookupId;
         client.PreferredContactMethod = dto.PreferredContactMethod ?? client.PreferredContactMethod;

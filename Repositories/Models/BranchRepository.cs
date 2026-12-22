@@ -284,7 +284,7 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
             {
                 Name = dto.Name.Trim(),
                 Code = cleanCode,
-                IndustryTemplate = string.IsNullOrWhiteSpace(dto.IndustryTemplate) ? "General" : dto.IndustryTemplate.Trim(),
+                IndustryTemplate = string.IsNullOrWhiteSpace(dto.IndustryTemplate) ? "Hairdresser" : dto.IndustryTemplate.Trim(),
                 DefaultLanguage = string.IsNullOrWhiteSpace(dto.DefaultLanguage) ? "ar" : dto.DefaultLanguage.Trim(),
                 Currency = string.IsNullOrWhiteSpace(dto.Currency) ? "EGP" : dto.Currency.Trim(),
                 TimeZone = string.IsNullOrWhiteSpace(dto.TimeZone) ? "Africa/Cairo" : dto.TimeZone.Trim(),
@@ -422,6 +422,15 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
         // Standard categories based on template
         var categories = template.ToLower() switch
         {
+            "hairdresser" or "salon" or "barber" => new List<Category>
+            {
+                new() { BranchId = branchId, Name = "شامبو وبلسم", Description = "شامبو وبلسم للاستخدام في الصالون أو للبيع", ExpiryAlertDays = 60 },
+                new() { BranchId = branchId, Name = "كريمات وجل وزيوت", Description = "كريم حلاقة، جل، واكس، زيوت شعر ولحية", ExpiryAlertDays = 60 },
+                new() { BranchId = branchId, Name = "صبغات وعناية بالشعر", Description = "صبغات، بروتين، كيراتين، ماسكات", ExpiryAlertDays = 60 },
+                new() { BranchId = branchId, Name = "أمواس وشفرات ومستهلكات", Description = "أمواس، شفرات، فوط، مناديل، قفازات" },
+                new() { BranchId = branchId, Name = "أجهزة ومعدات", Description = "سشوار، ماكينات حلاقة، مكواة شعر، مقصات" },
+                new() { BranchId = branchId, Name = "منتجات للبيع", Description = "منتجات تباع للزبائن" }
+            },
             "clinic" or "healthcare" => new List<Category>
             {
                 new() { BranchId = branchId, Name = "أجهزة ومعدات تشخيصية", Description = "أجهزة السونار والضغط والتخطيط" },
@@ -442,6 +451,9 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
             }
         };
         await RepositoryContext.Categories.AddRangeAsync(categories);
+
+        if (template.ToLower() is "hairdresser" or "salon" or "barber")
+            await SeedHairdresserDefaultsAsync(branchId);
 
         // Standard warehouse bins
         var defaultDept = new Department
@@ -465,6 +477,38 @@ public class BranchRepository : RepositoryBase<Branch, BranchDto, BranchCreateDt
         };
         await RepositoryContext.WarehouseBins.AddAsync(bin);
         await RepositoryContext.SaveChangesAsync();
+    }
+
+    /// <summary>Starter services and chairs so a new salon can open its first job card right away.</summary>
+    private async Task SeedHairdresserDefaultsAsync(int branchId)
+    {
+        var services = new (string Name, string Category, decimal Price, int Minutes)[]
+        {
+            ("قص شعر", "شعر", 100, 30),
+            ("حلاقة ذقن", "ذقن", 50, 15),
+            ("قص شعر + ذقن", "شعر", 140, 45),
+            ("تحديد ذقن", "ذقن", 40, 15),
+            ("قص شعر أطفال", "شعر", 70, 20),
+            ("سشوار وتصفيف", "شعر", 60, 20),
+            ("صبغة شعر", "صبغة", 250, 60),
+            ("بروتين / كيراتين", "علاج شعر", 600, 120),
+            ("تنظيف بشرة", "بشرة", 200, 40),
+            ("ماسك وجه", "بشرة", 80, 20),
+            ("فتلة / شمع", "بشرة", 50, 15)
+        };
+        await RepositoryContext.WorkshopServices.AddRangeAsync(services.Select(s => new WorkshopService
+        {
+            BranchId = branchId,
+            Name = s.Name,
+            Category = s.Category,
+            Price = s.Price,
+            EstimatedDurationMinutes = s.Minutes,
+            IsActive = true
+        }));
+
+        await RepositoryContext.Bays.AddRangeAsync(
+            new Bay { BranchId = branchId, Name = "كرسي 1", IsActive = true, SortOrder = 1 },
+            new Bay { BranchId = branchId, Name = "كرسي 2", IsActive = true, SortOrder = 2 });
     }
 
     public async Task<int> GetActiveUserCountAsync(int branchId)
