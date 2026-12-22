@@ -624,6 +624,7 @@ public class EmployeeController : ControllerBase
                 {
                     BranchId = branchId,
                     AccountId = account.Id,
+                    Expense = expense,
                     TransactionType = FinancialTransactionType.Expense,
                     Amount = split.Amount,
                     BalanceBefore = balBefore,
@@ -1018,7 +1019,7 @@ public class EmployeeController : ControllerBase
             TransactionDate = when, Reference = $"سلفة موظف #{id}", Notes = "سلفة موظف (ذمم موظفين - ليست مصروفاً)", UserName = User.Identity?.Name, InsertDate = _clock.UtcNow });
         _context.Expenses.Add(new Expense { BranchId = branchId, ExpenseType = ExpenseType.Other, Amount = dto.Amount,
             ExpenseDate = when, PaymentMethod = dto.PaymentMethod, UserName = User.Identity?.Name,
-            Notes = $"سلفة موظف #{id} (ذمة على الموظف، ليست تكلفة تشغيلية) - {dto.Reason?.Trim()}" });
+            Notes = $"EMPLOYEE_LOAN_ADVANCE | Employee loan #{id} - {dto.Reason?.Trim()}" });
         if (accountType == FinancialAccountType.CashBox && drawer != null) { drawer.TotalCashOut += dto.Amount; drawer.ExpectedCash -= dto.Amount; }
         await _context.SaveChangesAsync();
         await tx.CommitAsync();

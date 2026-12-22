@@ -357,6 +357,7 @@ public class FinanceController : ControllerBase
             UserName = userName,
             InsertDate = _clock.UtcNow
         };
+        tx.Reference = $"MANUAL_DEPOSIT | {tx.Reference}";
         await _context.FinancialTransactions.AddAsync(tx);
 
         // Keep open cash drawer session channel totals in sync when depositing funds
@@ -537,9 +538,20 @@ public class FinanceController : ControllerBase
             .Where(i => !i.IsDeleted && i.BranchId == branchId && i.InsertDate >= fromDate && i.InsertDate <= toDate)
             .ToListAsync();
 
-        var cashFromPos = posInvoices.Where(i => i.PaymentMethod == PaymentMethod.Cash).Sum(i => i.PaidAmount);
-        var visaFromPos = posInvoices.Where(i => i.PaymentMethod == PaymentMethod.Card || i.PaymentMethod == PaymentMethod.BankTransfer).Sum(i => i.PaidAmount);
-        var instaPayFromPos = posInvoices.Where(i => i.PaymentMethod == PaymentMethod.InstaPay).Sum(i => i.PaidAmount);
+        // POS may split one invoice across cash and bank. Use its ledger postings
+        // so each received portion is assigned to the account that actually received it.
+        var posInvoiceNumbers = posInvoices.Select(i => i.InvoiceNumber).ToHashSet();
+        var posTransactions = await _context.FinancialTransactions
+            .Include(t => t.Account)
+            .Where(t => !t.IsDeleted && t.BranchId == branchId
+                && t.TransactionType == FinancialTransactionType.Income
+                && t.TransactionDate >= fromDate && t.TransactionDate <= toDate
+                && t.Notes != null && t.Notes.Contains("POS"))
+            .ToListAsync();
+        posTransactions = posTransactions.Where(t => posInvoiceNumbers.Contains(t.Reference)).ToList();
+        var cashFromPos = posTransactions.Where(t => t.Account?.AccountType == FinancialAccountType.CashBox).Sum(t => t.Amount);
+        var visaFromPos = posTransactions.Where(t => t.Account?.AccountType == FinancialAccountType.BankAccount).Sum(t => t.Amount);
+        var instaPayFromPos = posTransactions.Where(t => t.Account?.AccountType is FinancialAccountType.InstaPay or FinancialAccountType.DigitalWallet).Sum(t => t.Amount);
 
         // 4. Supplier Returns (Cash refund received into workshop)
         var supplierRefunds = await _context.ProductReturns
@@ -551,9 +563,43 @@ public class FinanceController : ControllerBase
             .Where(e => !e.IsDeleted && e.BranchId == branchId && ((e.InsertDate >= fromDate && e.InsertDate <= toDate) || (e.ExpenseDate >= fromDate && e.ExpenseDate <= toDate)))
             .ToListAsync();
 
-        var cashExpenses = expenses.Where(e => e.PaymentMethod == PaymentMethod.Cash).Sum(e => e.Amount);
-        var visaExpenses = expenses.Where(e => e.PaymentMethod == PaymentMethod.Card || e.PaymentMethod == PaymentMethod.BankTransfer).Sum(e => e.Amount);
-        var instaPayExpenses = expenses.Where(e => e.PaymentMethod == PaymentMethod.InstaPay).Sum(e => e.Amount);
+        var loanAdvanceExpenses = expenses
+            .Where(e => e.Notes != null && e.Notes.StartsWith("EMPLOYEE_LOAN_ADVANCE | "))
+            .ToList();
+        var expenseIds = expenses.Select(e => e.Id).ToHashSet();
+        var expenseTransactions = await _context.FinancialTransactions
+            .Include(t => t.Account)
+            .Where(t => !t.IsDeleted && t.BranchId == branchId && t.TransactionType == FinancialTransactionType.Expense
+                && t.ExpenseId.HasValue && expenseIds.Contains(t.ExpenseId.Value)
+                && t.TransactionDate >= fromDate && t.TransactionDate <= toDate)
+            .ToListAsync();
+        var linkedExpenseIds = expenseTransactions.Where(t => t.ExpenseId.HasValue).Select(t => t.ExpenseId!.Value).ToHashSet();
+        var legacyExpenses = expenses
+            .Except(loanAdvanceExpenses)
+            .Where(e => !linkedExpenseIds.Contains(e.Id))
+            .ToList();
+        var cashExpenses = expenseTransactions.Where(t => t.Account?.AccountType == FinancialAccountType.CashBox).Sum(t => t.Amount)
+            + legacyExpenses.Where(e => e.PaymentMethod == PaymentMethod.Cash).Sum(e => e.Amount);
+        var visaExpenses = expenseTransactions.Where(t => t.Account?.AccountType == FinancialAccountType.BankAccount).Sum(t => t.Amount)
+            + legacyExpenses.Where(e => e.PaymentMethod == PaymentMethod.Card || e.PaymentMethod == PaymentMethod.BankTransfer).Sum(e => e.Amount);
+        var instaPayExpenses = expenseTransactions.Where(t => t.Account?.AccountType is FinancialAccountType.InstaPay or FinancialAccountType.DigitalWallet).Sum(t => t.Amount)
+            + legacyExpenses.Where(e => e.PaymentMethod == PaymentMethod.InstaPay).Sum(e => e.Amount);
+
+        // Supplier balance payments are stored separately from Expenses. Include
+        // these actual disbursements by their recorded payment channel.
+        var supplierPayments = await _context.SupplierPayments
+            .Include(p => p.FinancialAccount)
+            .Where(p => !p.IsDeleted && p.BranchId == branchId && p.PaymentDate >= fromDate && p.PaymentDate <= toDate)
+            .ToListAsync();
+        FinancialAccountType? SupplierChannel(SupplierPayment payment) => payment.FinancialAccount?.AccountType
+            ?? (payment.PaymentMethod is PaymentMethod.Card or PaymentMethod.BankTransfer
+                ? FinancialAccountType.BankAccount
+                : payment.PaymentMethod == PaymentMethod.InstaPay
+                    ? FinancialAccountType.InstaPay
+                    : payment.PaymentMethod == PaymentMethod.Cash ? FinancialAccountType.CashBox : null);
+        var supplierCashOut = supplierPayments.Where(p => SupplierChannel(p) == FinancialAccountType.CashBox).Sum(p => p.Amount);
+        var supplierVisaOut = supplierPayments.Where(p => SupplierChannel(p) == FinancialAccountType.BankAccount).Sum(p => p.Amount);
+        var supplierInstaPayOut = supplierPayments.Where(p => SupplierChannel(p) is FinancialAccountType.InstaPay or FinancialAccountType.DigitalWallet).Sum(p => p.Amount);
 
         // 6. Customer Returns (Refund paid back to client)
         var customerRefunds = await _context.ProductReturns
@@ -566,39 +612,120 @@ public class FinanceController : ControllerBase
             .ToListAsync();
 
         var salaryExpensesRecorded = expenses.Where(e => e.ExpenseType == ExpenseType.Salaries).Sum(e => e.Amount);
-        var directPayrollSum = payrolls.Sum(p => p.NetSalary);
+        var directPayrollSum = payrolls.Where(p => !p.ExpenseId.HasValue).Sum(p => p.PaidAmount);
         var unrecordedPayrollCash = 0m;
+        var unrecordedPayrollVisa = 0m;
+        var unrecordedPayrollInstaPay = 0m;
         if (directPayrollSum > salaryExpensesRecorded)
         {
-            var diffPayroll = directPayrollSum - salaryExpensesRecorded;
-            unrecordedPayrollCash = payrolls.Where(p => p.PaymentMethod == PaymentMethod.Cash || p.PaymentMethod == null).Sum(p => p.NetSalary);
-            if (unrecordedPayrollCash > diffPayroll) unrecordedPayrollCash = diffPayroll;
+            var remainingPayroll = directPayrollSum - salaryExpensesRecorded;
+            var cashPayroll = payrolls.Where(p => !p.ExpenseId.HasValue
+                && (p.PaymentMethod == PaymentMethod.Cash || p.PaymentMethod == null)).Sum(p => p.PaidAmount);
+            unrecordedPayrollCash = Math.Min(cashPayroll, remainingPayroll);
+            remainingPayroll -= unrecordedPayrollCash;
+            var visaPayroll = payrolls.Where(p => !p.ExpenseId.HasValue
+                && (p.PaymentMethod == PaymentMethod.Card || p.PaymentMethod == PaymentMethod.BankTransfer)).Sum(p => p.PaidAmount);
+            unrecordedPayrollVisa = Math.Min(visaPayroll, remainingPayroll);
+            remainingPayroll -= unrecordedPayrollVisa;
+            var instaPayroll = payrolls.Where(p => !p.ExpenseId.HasValue && p.PaymentMethod == PaymentMethod.InstaPay).Sum(p => p.PaidAmount);
+            unrecordedPayrollInstaPay = Math.Min(instaPayroll, remainingPayroll);
         }
 
-        var totalCashIn = cashFromJobs + cashFromClients + cashFromPos + supplierRefunds;
-        var totalCashOut = cashExpenses + customerRefunds + unrecordedPayrollCash;
+        // Account transfers are balance movements, not income or expenses. Include
+        // both legs in their respective channels so a cash-to-bank exchange reduces
+        // drawer cash and increases the bank balance without changing total funds.
+        var transfers = await _context.FinancialTransactions
+            .Include(t => t.Account)
+            .Where(t => !t.IsDeleted && t.BranchId == branchId
+                && t.TransactionType == FinancialTransactionType.Transfer
+                && t.TransactionDate >= fromDate && t.TransactionDate <= toDate)
+            .ToListAsync();
+        decimal transferCashIn = 0m, transferCashOut = 0m;
+        decimal transferVisaIn = 0m, transferVisaOut = 0m;
+        decimal transferInstaPayIn = 0m, transferInstaPayOut = 0m;
+        foreach (var transfer in transfers)
+        {
+            var isIncoming = transfer.BalanceAfter > transfer.BalanceBefore;
+            var accountType = transfer.Account?.AccountType;
+            if (accountType == FinancialAccountType.CashBox)
+            {
+                if (isIncoming) transferCashIn += transfer.Amount; else transferCashOut += transfer.Amount;
+            }
+            else if (accountType == FinancialAccountType.BankAccount)
+            {
+                if (isIncoming) transferVisaIn += transfer.Amount; else transferVisaOut += transfer.Amount;
+            }
+            else if (accountType is FinancialAccountType.InstaPay or FinancialAccountType.DigitalWallet)
+            {
+                if (isIncoming) transferInstaPayIn += transfer.Amount; else transferInstaPayOut += transfer.Amount;
+            }
+        }
 
-        var totalVisaIn = visaFromJobs + visaFromClients + visaFromPos;
-        var totalVisaOut = visaExpenses;
+        // Employee loan advances are already recorded as expenses. Repayments are
+        // separate installment records and must be added back to the receiving channel.
+        var loanRepayments = await _context.EmployeeLoanInstallments
+            .Where(i => !i.IsDeleted && i.BranchId == branchId && i.Type == "Repayment"
+                && i.InstallmentDate >= fromDate && i.InstallmentDate <= toDate)
+            .ToListAsync();
+        var loanRepaymentsCash = loanRepayments.Where(i => i.PaymentMethod == PaymentMethod.Cash).Sum(i => i.Amount);
+        var loanRepaymentsInstaPay = loanRepayments.Where(i => i.PaymentMethod == PaymentMethod.InstaPay).Sum(i => i.Amount);
 
-        var totalInstaPayIn = instaPayFromJobs + instaPayFromClients + instaPayFromPos;
-        var totalInstaPayOut = instaPayExpenses;
+        var employeeLoans = await _context.EmployeeLoans
+            .Where(l => !l.IsDeleted && l.BranchId == branchId && l.LoanDate >= fromDate && l.LoanDate <= toDate)
+            .ToListAsync();
+        var loanAdvancesCash = employeeLoans.Where(l => l.PaymentMethod == PaymentMethod.Cash).Sum(l => l.Amount);
+        var loanAdvancesInstaPay = employeeLoans.Where(l => l.PaymentMethod == PaymentMethod.InstaPay).Sum(l => l.Amount);
+        var outstandingEmployeeLoanBalance = await _context.EmployeeLoans
+            .Where(l => !l.IsDeleted && l.BranchId == branchId && l.Status == "Active")
+            .SumAsync(l => (decimal?)l.RemainingBalance) ?? 0m;
+
+        var manualDeposits = await _context.FinancialTransactions
+            .Include(t => t.Account)
+            .Where(t => !t.IsDeleted && t.BranchId == branchId
+                && t.TransactionType == FinancialTransactionType.Income
+                && t.Reference.StartsWith("MANUAL_DEPOSIT | ")
+                && t.TransactionDate >= fromDate && t.TransactionDate <= toDate)
+            .ToListAsync();
+        var depositCash = manualDeposits.Where(t => t.Account?.AccountType == FinancialAccountType.CashBox).Sum(t => t.Amount);
+        var depositVisa = manualDeposits.Where(t => t.Account?.AccountType == FinancialAccountType.BankAccount).Sum(t => t.Amount);
+        var depositInstaPay = manualDeposits.Where(t => t.Account?.AccountType is FinancialAccountType.InstaPay or FinancialAccountType.DigitalWallet).Sum(t => t.Amount);
+
+        var totalCashIn = cashFromJobs + cashFromClients + cashFromPos + supplierRefunds + loanRepaymentsCash + depositCash + transferCashIn;
+        var totalCashOut = cashExpenses + loanAdvancesCash + supplierCashOut + customerRefunds + unrecordedPayrollCash + transferCashOut;
+
+        var totalVisaIn = visaFromJobs + visaFromClients + visaFromPos + depositVisa + transferVisaIn;
+        var totalVisaOut = visaExpenses + unrecordedPayrollVisa + supplierVisaOut + transferVisaOut;
+
+        var totalInstaPayIn = instaPayFromJobs + instaPayFromClients + instaPayFromPos + loanRepaymentsInstaPay + depositInstaPay + transferInstaPayIn;
+        var totalInstaPayOut = instaPayExpenses + unrecordedPayrollInstaPay + loanAdvancesInstaPay + supplierInstaPayOut + transferInstaPayOut;
 
         var details = new
         {
+            EmployeeLoanSummary = new
+            {
+                AdvancesToday = loanAdvancesCash + loanAdvancesInstaPay,
+                RepaymentsToday = loanRepaymentsCash + loanRepaymentsInstaPay,
+                OutstandingEmployeeLoanBalance = outstandingEmployeeLoanBalance
+            },
             CashInBreakdown = new
             {
                 JobCards = cashFromJobs,
                 ClientPayments = cashFromClients,
                 PosSales = cashFromPos,
                 SupplierRefunds = supplierRefunds,
+                EmployeeLoanRepayments = loanRepaymentsCash,
+                ManualDeposits = depositCash,
+                AccountTransfersIn = transferCashIn,
                 Total = totalCashIn
             },
             CashOutBreakdown = new
             {
                 ExpensesAndPurchases = cashExpenses,
+                SupplierPayments = supplierCashOut,
                 CustomerRefunds = customerRefunds,
-                Salaries = unrecordedPayrollCash + expenses.Where(e => e.ExpenseType == ExpenseType.Salaries && e.PaymentMethod == PaymentMethod.Cash).Sum(e => e.Amount),
+                EmployeeLoanAdvances = loanAdvancesCash,
+                PayrollNotCapturedAsExpense = unrecordedPayrollCash,
+                AccountTransfersOut = transferCashOut,
                 Total = totalCashOut
             },
             VisaInBreakdown = new
@@ -606,11 +733,16 @@ public class FinanceController : ControllerBase
                 JobCards = visaFromJobs,
                 ClientPayments = visaFromClients,
                 PosSales = visaFromPos,
+                ManualDeposits = depositVisa,
+                AccountTransfersIn = transferVisaIn,
                 Total = totalVisaIn
             },
             VisaOutBreakdown = new
             {
                 ExpensesAndPurchases = visaExpenses,
+                PayrollNotCapturedAsExpense = unrecordedPayrollVisa,
+                SupplierPayments = supplierVisaOut,
+                AccountTransfersOut = transferVisaOut,
                 Total = totalVisaOut
             },
             InstaPayInBreakdown = new
@@ -618,11 +750,18 @@ public class FinanceController : ControllerBase
                 JobCards = instaPayFromJobs,
                 ClientPayments = instaPayFromClients,
                 PosSales = instaPayFromPos,
+                EmployeeLoanRepayments = loanRepaymentsInstaPay,
+                ManualDeposits = depositInstaPay,
+                AccountTransfersIn = transferInstaPayIn,
                 Total = totalInstaPayIn
             },
             InstaPayOutBreakdown = new
             {
                 ExpensesAndPurchases = instaPayExpenses,
+                PayrollNotCapturedAsExpense = unrecordedPayrollInstaPay,
+                SupplierPayments = supplierInstaPayOut,
+                EmployeeLoanAdvances = loanAdvancesInstaPay,
+                AccountTransfersOut = transferInstaPayOut,
                 Total = totalInstaPayOut
             }
         };
@@ -669,7 +808,8 @@ public class FinanceController : ControllerBase
         {
             (fromDate, toDate) = await ResolveSessionWindowUtcAsync(branchId, activeSession, localToday);
             closingDate = activeSession.ClosingDate.Date;
-            openingCash = activeSession.OpeningCash > 0 ? activeSession.OpeningCash : activeSession.OpeningBalance;
+            openingCash = activeSession.OpeningCash != 0 || activeSession.OpeningVisa != 0 || activeSession.OpeningInstaPay != 0
+                ? activeSession.OpeningCash : activeSession.OpeningBalance;
             openingVisa = activeSession.OpeningVisa;
             openingInstaPay = activeSession.OpeningInstaPay;
         }
@@ -678,13 +818,15 @@ public class FinanceController : ControllerBase
             closingDate = date?.Date ?? localToday;
             (fromDate, toDate) = await BusinessDateHelper.GetLocalDayBoundsUtcAsync(_clock, branchId, closingDate);
 
-            var cashAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted);
-            var bankAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted);
-            var instaAcc = await _context.FinancialAccounts.FirstOrDefaultAsync(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.InstaPay && !a.IsDeleted);
-
-            openingCash = cashAcc?.CurrentBalance ?? 0m;
-            openingVisa = bankAcc?.CurrentBalance ?? 0m;
-            openingInstaPay = instaAcc?.CurrentBalance ?? 0m;
+            openingCash = await _context.FinancialAccounts
+                .Where(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.CashBox && !a.IsDeleted)
+                .SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m;
+            openingVisa = await _context.FinancialAccounts
+                .Where(a => a.BranchId == branchId && a.AccountType == FinancialAccountType.BankAccount && !a.IsDeleted)
+                .SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m;
+            openingInstaPay = await _context.FinancialAccounts
+                .Where(a => a.BranchId == branchId && (a.AccountType == FinancialAccountType.InstaPay || a.AccountType == FinancialAccountType.DigitalWallet) && !a.IsDeleted)
+                .SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m;
         }
 
         var m = await CalculateChannelMovementsAsync(branchId, fromDate, toDate);
@@ -844,7 +986,7 @@ public class FinanceController : ControllerBase
                 ActualCash = c.ActualCash,
                 Difference = c.Difference,
 
-                OpeningCash = c.OpeningCash > 0 ? c.OpeningCash : c.OpeningBalance,
+                OpeningCash = c.OpeningCash != 0 || c.OpeningVisa != 0 || c.OpeningInstaPay != 0 ? c.OpeningCash : c.OpeningBalance,
                 OpeningVisa = c.OpeningVisa,
                 OpeningInstaPay = c.OpeningInstaPay,
 
@@ -901,20 +1043,14 @@ public class FinanceController : ControllerBase
             .ThenByDescending(c => c.OpenedAt)
             .FirstOrDefaultAsync();
 
-        var defaultAccount = await _context.FinancialAccounts
-            .Where(a => a.BranchId == branchId && !a.IsDeleted && a.AccountType == FinancialAccountType.CashBox)
-            .FirstOrDefaultAsync()
-            ?? await _context.FinancialAccounts
-            .Where(a => !a.IsDeleted && a.AccountType == FinancialAccountType.CashBox)
-            .FirstOrDefaultAsync();
-
-        var bankAccount = await _context.FinancialAccounts
-            .Where(a => a.BranchId == branchId && !a.IsDeleted && a.AccountType == FinancialAccountType.BankAccount)
-            .FirstOrDefaultAsync();
-
-        var instaPayAccount = await _context.FinancialAccounts
-            .Where(a => a.BranchId == branchId && !a.IsDeleted && (a.AccountType == FinancialAccountType.InstaPay || a.AccountType == FinancialAccountType.DigitalWallet))
-            .FirstOrDefaultAsync();
+        var cashAccounts = _context.FinancialAccounts
+            .Where(a => a.BranchId == branchId && !a.IsDeleted && a.AccountType == FinancialAccountType.CashBox);
+        var bankAccounts = _context.FinancialAccounts
+            .Where(a => a.BranchId == branchId && !a.IsDeleted && a.AccountType == FinancialAccountType.BankAccount);
+        var digitalAccounts = _context.FinancialAccounts
+            .Where(a => a.BranchId == branchId && !a.IsDeleted
+                && (a.AccountType == FinancialAccountType.InstaPay || a.AccountType == FinancialAccountType.DigitalWallet));
+        var defaultAccount = await cashAccounts.OrderBy(a => a.Id).FirstOrDefaultAsync();
 
         if (session == null)
         {
@@ -930,17 +1066,20 @@ public class FinanceController : ControllerBase
                     DefaultAccountId = defaultAccount?.Id ?? 1,
                     DefaultAccountName = defaultAccount?.Name ?? "درج الكاش والخزينة الرئيسية",
                     CurrentAccountBalance = defaultAccount?.CurrentBalance ?? 0,
-                    CashBalance = defaultAccount?.CurrentBalance ?? 0,
-                    BankBalance = bankAccount?.CurrentBalance ?? 0,
-                    InstaPayBalance = instaPayAccount?.CurrentBalance ?? 0,
-                    TotalBalance = (defaultAccount?.CurrentBalance ?? 0) + (bankAccount?.CurrentBalance ?? 0) + (instaPayAccount?.CurrentBalance ?? 0)
+                    CashBalance = await cashAccounts.SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m,
+                    BankBalance = await bankAccounts.SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m,
+                    InstaPayBalance = await digitalAccounts.SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m,
+                    TotalBalance = (await cashAccounts.SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m)
+                        + (await bankAccounts.SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m)
+                        + (await digitalAccounts.SumAsync(a => (decimal?)a.CurrentBalance) ?? 0m)
                 }
             });
         }
 
         var (fromDate, toDate) = await ResolveSessionWindowUtcAsync(branchId, session, localToday);
 
-        var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
+        var openingCash = session.OpeningCash != 0 || session.OpeningVisa != 0 || session.OpeningInstaPay != 0
+            ? session.OpeningCash : session.OpeningBalance;
         var openingVisa = session.OpeningVisa;
         var openingInstaPay = session.OpeningInstaPay;
 
@@ -1266,7 +1405,8 @@ public class FinanceController : ControllerBase
                 && item.Status == CashDrawerStatus.Closed && item.ClosingDate.Date < targetDate)
             .OrderByDescending(item => item.ClosingDate)
             .FirstOrDefaultAsync();
-        var requestedOpeningCash = dto.OpeningCash > 0 ? dto.OpeningCash : dto.OpeningBalance;
+        var requestedOpeningCash = dto.OpeningCash != 0 || dto.OpeningVisa != 0 || dto.OpeningInstaPay != 0
+            ? dto.OpeningCash : dto.OpeningBalance;
         if (targetDate == localToday && previousClosed != null && requestedOpeningCash != previousClosed.ActualCash
             && string.IsNullOrWhiteSpace(dto.OpeningDifferenceReason))
         {
@@ -1300,7 +1440,8 @@ public class FinanceController : ControllerBase
             });
         }
 
-        var openingCash = dto.OpeningCash > 0 ? dto.OpeningCash : dto.OpeningBalance;
+        var openingCash = dto.OpeningCash != 0 || dto.OpeningVisa != 0 || dto.OpeningInstaPay != 0
+            ? dto.OpeningCash : dto.OpeningBalance;
         var openingVisa = dto.OpeningVisa;
         var openingInstaPay = dto.OpeningInstaPay;
         var totalOpening = openingCash + openingVisa + openingInstaPay;
@@ -1452,7 +1593,8 @@ public class FinanceController : ControllerBase
         var (fromDate, toDate) = await ResolveSessionWindowUtcAsync(branchId, session, localToday);
         var (effectiveBusinessUtc, _, _, _) = await BusinessDateHelper.ResolveActiveBusinessDateAsync(_context, _clock, branchId);
 
-        var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
+        var openingCash = session.OpeningCash != 0 || session.OpeningVisa != 0 || session.OpeningInstaPay != 0
+            ? session.OpeningCash : session.OpeningBalance;
         var openingVisa = session.OpeningVisa;
         var openingInstaPay = session.OpeningInstaPay;
 
@@ -1707,7 +1849,7 @@ public class FinanceController : ControllerBase
                 ActualCash = c.ActualCash,
                 Difference = c.Difference,
 
-                OpeningCash = c.OpeningCash > 0 ? c.OpeningCash : c.OpeningBalance,
+                OpeningCash = c.OpeningCash != 0 || c.OpeningVisa != 0 || c.OpeningInstaPay != 0 ? c.OpeningCash : c.OpeningBalance,
                 OpeningVisa = c.OpeningVisa,
                 OpeningInstaPay = c.OpeningInstaPay,
 
@@ -1778,7 +1920,8 @@ public class FinanceController : ControllerBase
 
         var branch = await _context.Branches.FirstOrDefaultAsync(b => b.Id == branchId);
         var branchName = branch?.Name ?? "الفرع الرئيسي";
-        var openingCash = session.OpeningCash > 0 ? session.OpeningCash : session.OpeningBalance;
+        var openingCash = session.OpeningCash != 0 || session.OpeningVisa != 0 || session.OpeningInstaPay != 0
+            ? session.OpeningCash : session.OpeningBalance;
 
         var fallbackReport = new
         {

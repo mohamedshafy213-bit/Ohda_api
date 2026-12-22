@@ -181,6 +181,7 @@ public class ExpenseController : ControllerBase
                     {
                         BranchId = branchId,
                         AccountId = account.Id,
+                        Expense = expense,
                         TransactionType = FinancialTransactionType.Expense,
                         Amount = split.Amount,
                         BalanceBefore = balBefore,
