@@ -32,15 +32,13 @@ public class ProductController : BaseController<Product, ProductDto, ProductCrea
         if (!int.TryParse(id, out var productId))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "معرف المنتج غير صالح." });
 
-        var existingProduct = await _context.Products.IgnoreQueryFilters().FirstOrDefaultAsync(p => p.Id == productId);
+        // The filter is off only to recognise products that are already deleted, so the branch is checked here.
+        var existingProduct = await _context.Products.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(p => p.Id == productId && p.BranchId == _context.BranchFilterId);
         if (existingProduct == null)
         {
             _repositoryWrapper.Products.InvalidateCache();
-            return Ok(new SingleObjectResponseModel
-            {
-                IsDone = true,
-                ReturnMessage = "تم حذف الصنف وتحديث القائمة بنجاح."
-            });
+            return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "الصنف غير موجود." });
         }
 
         if (existingProduct.IsDeleted)

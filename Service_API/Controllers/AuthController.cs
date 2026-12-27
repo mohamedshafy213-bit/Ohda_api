@@ -20,6 +20,7 @@ namespace Service_API.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize]
 public class AuthController : BaseController<User, UserDto, UserCreateDto, UserUpdateDto>
 {
     private readonly IRepositoryWrapper _repositoryWrapper;
@@ -222,7 +223,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     }
 
     [HttpGet]
-    [Authorize]
+    [Authorize(Roles = "SuperAdmin,Admin")]
     public override async Task<IActionResult> GetAll([FromQuery] int? pageNumber = null, [FromQuery] int? pageSize = null)
     {
         try
@@ -260,8 +261,16 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
         }
     }
 
+    /// <summary>
+    /// Not an endpoint. The inherited generic create would copy Role, BranchId and PasswordHash straight from the request;
+    /// accounts are created only through <see cref="Register"/>.
+    /// </summary>
+    [NonAction]
+    public override Task<IActionResult> Create(UserCreateDto createDto) =>
+        Task.FromResult<IActionResult>(NotFound());
+
     [HttpPost("register")]
-    [AllowAnonymous]
+    [Authorize(Roles = "SuperAdmin,Admin")]
     public async Task<IActionResult> Register([FromBody] UserCreateDto registerDto)
     {
         try
@@ -275,6 +284,20 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 var checkDigits = p.StartsWith("+") ? p[1..] : p;
                 if (!checkDigits.All(char.IsDigit) || checkDigits.Length < 7 || checkDigits.Length > 15)
                     return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
+            }
+
+            var roleClaim = User.FindFirst(ClaimTypes.Role)?.Value;
+            bool isSuperAdmin = roleClaim == "SuperAdmin" || User.IsInRole("SuperAdmin");
+            var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
+            int? userBranchId = int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : null;
+
+            // A branch Admin adds staff to their own branch only, and never another Admin.
+            if (!isSuperAdmin)
+            {
+                if (userBranchId == null)
+                    return StatusCode(StatusCodes.Status403Forbidden, new SingleObjectResponseModel { IsDone = false, ReturnMessage = "حسابك غير مرتبط بفرع، لا يمكنك إضافة مستخدمين." });
+                if (registerDto.Role is UserRole.SuperAdmin or UserRole.Admin)
+                    return StatusCode(StatusCodes.Status403Forbidden, new SingleObjectResponseModel { IsDone = false, ReturnMessage = "إنشاء حساب مدير فرع متاح لمدير المنصة (SuperAdmin) فقط." });
             }
 
             var existingUser = await _repositoryWrapper.Users.GetUserForLoginAsync(registerDto.Username.Trim());
@@ -300,24 +323,9 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 }
             }
 
-            var roleClaim = User.FindFirst(ClaimTypes.Role)?.Value;
-            bool isSuperAdmin = roleClaim == "SuperAdmin" || User.IsInRole("SuperAdmin");
-            var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
-            int? userBranchId = int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : null;
-
-            int targetBranchId;
-            if (isSuperAdmin)
-            {
-                targetBranchId = (registerDto.BranchId.HasValue && registerDto.BranchId.Value > 0) ? registerDto.BranchId.Value : 1;
-            }
-            else
-            {
-                targetBranchId = userBranchId ?? (registerDto.BranchId.HasValue && registerDto.BranchId.Value > 0 ? registerDto.BranchId.Value : 1);
-                if (registerDto.Role == UserRole.SuperAdmin)
-                {
-                    registerDto.Role = UserRole.Employee;
-                }
-            }
+            int targetBranchId = isSuperAdmin
+                ? (registerDto.BranchId.HasValue && registerDto.BranchId.Value > 0 ? registerDto.BranchId.Value : 1)
+                : userBranchId!.Value;
 
             // Enforce MaxUsers quota configured by SuperAdmin
             var branch = await _repositoryWrapper.Branches.GetByIdAsync(targetBranchId);
@@ -344,6 +352,10 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             int? validUserGroupId = (registerDto.UserGroupId.HasValue && registerDto.UserGroupId.Value > 0)
                 ? registerDto.UserGroupId.Value
                 : null;
+            // Filter off so SuperAdmin can pick a group of any branch; the branch is checked explicitly.
+            if (validUserGroupId.HasValue && !await _context.UserGroups.IgnoreQueryFilters()
+                    .AnyAsync(g => g.Id == validUserGroupId.Value && g.BranchId == targetBranchId && !g.IsDeleted))
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مجموعة الصلاحيات المحددة غير موجودة في هذا الفرع." });
 
             string rawPassword = string.IsNullOrWhiteSpace(registerDto.Password) ? "123456" : registerDto.Password;
             var tempUser = new User { Username = registerDto.Username, Id = targetUserId };
@@ -422,7 +434,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     }
 
     [HttpPut("{id}")]
-    [Authorize]
+    [Authorize(Roles = "SuperAdmin,Admin")]
     public override async Task<IActionResult> Update([FromRoute] string id, [FromBody] UserUpdateDto updateDto)
     {
         try
@@ -439,12 +451,24 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
             if (existingUser == null)
                 return NotFound(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المستخدم غير موجود" });
 
-            if (!isSuperAdmin && existingUser.BranchId != userBranchId)
+            if (!isSuperAdmin && (userBranchId == null || existingUser.BranchId != userBranchId))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new SingleObjectResponseModel
                 {
                     IsDone = false,
                     ReturnMessage = "لا تملك صلاحية تعديل بيانات مستخدمين تابعين لفروع أخرى"
+                });
+            }
+
+            // A branch Admin manages staff and their own account, never another Admin, and never hands out the Admin role.
+            bool isSelf = existingUser.Id == User.UserId();
+            if (!isSuperAdmin && !isSelf
+                && (existingUser.Role is UserRole.SuperAdmin or UserRole.Admin || updateDto.Role == UserRole.Admin))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = "تعديل حسابات المديرين أو منح دور مدير الفرع متاح لمدير المنصة (SuperAdmin) فقط."
                 });
             }
 
@@ -456,22 +480,25 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                     return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "رقم الهاتف غير صالح. يجب أن يتكون من أرقام فقط (7 إلى 15 رقماً)." });
             }
 
+            int? targetBranchId = isSuperAdmin && updateDto.BranchId is > 0 ? updateDto.BranchId : existingUser.BranchId;
+            int? newGroupId = updateDto.UserGroupId is > 0 ? updateDto.UserGroupId : null;
+            bool groupOrBranchChanged = newGroupId != existingUser.UserGroupId || targetBranchId != existingUser.BranchId;
+            // Filter off so SuperAdmin can pick a group of any branch; the branch is checked explicitly.
+            if (newGroupId.HasValue && targetBranchId.HasValue && groupOrBranchChanged
+                && !await _context.UserGroups.IgnoreQueryFilters()
+                    .AnyAsync(g => g.Id == newGroupId.Value && g.BranchId == targetBranchId.Value && !g.IsDeleted))
+                return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "مجموعة الصلاحيات المحددة غير موجودة في هذا الفرع." });
+
             existingUser.Username = updateDto.Username.Trim();
             existingUser.Email = !string.IsNullOrWhiteSpace(updateDto.Email) ? updateDto.Email.Trim() : null;
             existingUser.PersonName = updateDto.PersonName?.Trim();
             existingUser.PhoneNumber = updateDto.PhoneNumber?.Trim();
             existingUser.JobTitle = updateDto.JobTitle?.Trim();
-            existingUser.Role = (!isSuperAdmin && updateDto.Role == UserRole.SuperAdmin) ? existingUser.Role : (updateDto.Role != 0 ? updateDto.Role : existingUser.Role);
-            existingUser.UserGroupId = (updateDto.UserGroupId.HasValue && updateDto.UserGroupId.Value > 0) ? updateDto.UserGroupId.Value : null;
-
-            if (isSuperAdmin && updateDto.BranchId.HasValue && updateDto.BranchId.Value > 0)
-            {
-                existingUser.BranchId = updateDto.BranchId.Value;
-            }
-            else if (!isSuperAdmin && userBranchId.HasValue)
-            {
-                existingUser.BranchId = userBranchId.Value;
-            }
+            // 0 means "not sent": the role stays as it is. A branch Admin cannot change their own role.
+            if (updateDto.Role != 0 && (isSuperAdmin || !isSelf))
+                existingUser.Role = updateDto.Role;
+            existingUser.UserGroupId = newGroupId;
+            existingUser.BranchId = targetBranchId;
 
             if (!string.IsNullOrWhiteSpace(updateDto.Password))
             {
@@ -525,7 +552,7 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
     }
 
     [HttpDelete("{id}")]
-    [Authorize]
+    [Authorize(Roles = "SuperAdmin,Admin")]
     public override async Task<IActionResult> Delete([FromRoute] string id)
     {
         try
@@ -551,12 +578,21 @@ public class AuthController : BaseController<User, UserDto, UserCreateDto, UserU
                 });
             }
 
-            if (!isSuperAdmin && existingUser.BranchId != userBranchId)
+            if (!isSuperAdmin && (userBranchId == null || existingUser.BranchId != userBranchId))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new SingleObjectResponseModel
                 {
                     IsDone = false,
                     ReturnMessage = "لا تملك صلاحية حذف مستخدمين تابعين لفروع أخرى"
+                });
+            }
+
+            if (!isSuperAdmin && existingUser.Role == UserRole.Admin)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new SingleObjectResponseModel
+                {
+                    IsDone = false,
+                    ReturnMessage = "حذف حساب مدير الفرع متاح لمدير المنصة (SuperAdmin) فقط."
                 });
             }
 

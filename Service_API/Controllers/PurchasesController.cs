@@ -57,12 +57,11 @@ public class PurchasesController : ControllerBase
 
     private int GetUserBranchId()
     {
-        if (HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
-            return hId;
+        // CurrentBranchId already honours X-Branch-Id for SuperAdmin only. Without a branch nothing matches: never fall back to branch 1.
         if (_context.CurrentBranchId.HasValue && _context.CurrentBranchId.Value > 0)
             return _context.CurrentBranchId.Value;
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value ?? User.FindFirst("branchId")?.Value;
-        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 1;
+        return int.TryParse(branchClaim, out var bId) && bId > 0 ? bId : 0;
     }
 
     [HttpGet("check-duplicate")]
@@ -181,8 +180,8 @@ public class PurchasesController : ControllerBase
         var branchId = GetUserBranchId();
         var currentUserName = User.Identity?.Name ?? "Admin";
 
-        var supplier = await _context.Suppliers.IgnoreQueryFilters()
-            .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && (s.BranchId == branchId || s.BranchId == 0 || s.BranchId == 1) && !s.IsDeleted);
+        var supplier = await _context.Suppliers
+            .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && s.BranchId == branchId && !s.IsDeleted);
         if (supplier == null)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد المحدد غير موجود." });
 
@@ -321,8 +320,8 @@ public class PurchasesController : ControllerBase
         if (dto == null || dto.Items == null || !dto.Items.Any())
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "بيانات المسودة غير مكتملة." });
 
-        var supplier = await _context.Suppliers.IgnoreQueryFilters()
-            .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && !s.IsDeleted);
+        var supplier = await _context.Suppliers
+            .FirstOrDefaultAsync(s => s.Id == dto.SupplierId && s.BranchId == branchId && !s.IsDeleted);
         if (supplier == null)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد غير موجود." });
 
@@ -404,7 +403,7 @@ public class PurchasesController : ControllerBase
         if (request.Purchase.SupplierId <= 0 || request.Purchase.Items == null || request.Purchase.Items.Count == 0 || request.Purchase.Items.Any(i => i.Quantity <= 0 || i.UnitCost < 0))
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "أكمل المورد وبنداً واحداً صالحاً على الأقل." });
 
-        var supplier = await _context.Suppliers.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == request.Purchase.SupplierId && !s.IsDeleted && (s.BranchId == branchId || s.BranchId == 0 || s.BranchId == 1));
+        var supplier = await _context.Suppliers.FirstOrDefaultAsync(s => s.Id == request.Purchase.SupplierId && s.BranchId == branchId && !s.IsDeleted);
         if (supplier == null)
             return BadRequest(new SingleObjectResponseModel { IsDone = false, ReturnMessage = "المورد المحدد غير موجود." });
 
@@ -689,8 +688,8 @@ public class PurchasesController : ControllerBase
 
                 if (item.ProductId.HasValue && item.ProductId.Value > 0)
                 {
-                    product = await _context.Products.IgnoreQueryFilters()
-                        .FirstOrDefaultAsync(p => p.Id == item.ProductId.Value && (p.BranchId == branchId || p.BranchId == 0 || p.BranchId == 1) && !p.IsDeleted);
+                    product = await _context.Products
+                        .FirstOrDefaultAsync(p => p.Id == item.ProductId.Value && p.BranchId == branchId && !p.IsDeleted);
                 }
                 else if (!string.IsNullOrWhiteSpace(item.NewProductName))
                 {

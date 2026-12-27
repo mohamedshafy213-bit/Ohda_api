@@ -6,6 +6,7 @@ using Entities.Models.Tables;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Service_API.BaseControllers;
+using Service_API.Helpers;
 
 using Entities.Models.Databases;
 using Microsoft.EntityFrameworkCore;
@@ -28,7 +29,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public override async Task<IActionResult> GetAll([FromQuery] int? pageNumber = null, [FromQuery] int? pageSize = null)
     {
         var response = await _repositoryWrapper.Branches.FindAll(pageNumber, pageSize);
@@ -48,19 +49,24 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         return HandleResponse(response);
     }
 
+    [HttpPost]
+    [Authorize(Roles = "SuperAdmin")]
+    public override Task<IActionResult> Create([FromBody] BranchCreateDto createDto) => base.Create(createDto);
+
     [HttpGet("my-quota")]
     public async Task<IActionResult> GetMyBranchQuota([FromQuery] int? branchId = null)
     {
         int targetBranchId = 0;
+        bool isSuperAdmin = User.IsSuperAdmin();
 
-        // 1. Explicit query parameter
-        if (branchId.HasValue && branchId.Value > 0)
+        // 1. Explicit query parameter (SuperAdmin only; everyone else gets their own branch)
+        if (isSuperAdmin && branchId.HasValue && branchId.Value > 0)
         {
             targetBranchId = branchId.Value;
         }
 
-        // 2. Request header
-        if (targetBranchId <= 0 && HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
+        // 2. Request header (SuperAdmin only)
+        if (isSuperAdmin && targetBranchId <= 0 && HttpContext.Request.Headers.TryGetValue("X-Branch-Id", out var hVal) && int.TryParse(hVal, out var hId) && hId > 0)
         {
             targetBranchId = hId;
         }
@@ -87,6 +93,16 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
             branch = await _context.Branches.FirstOrDefaultAsync(b => b.Id == targetBranchId && !b.IsDeleted);
         }
 
+        if (branch == null && !isSuperAdmin)
+        {
+            return NotFound(new SingleObjectResponseModel
+            {
+                ErrorCode = ErrorCatalog.ObjectNotFound,
+                IsDone = false,
+                ReturnMessage = "Branch not found"
+            });
+        }
+
         // 5. Fallback to first available active branch in the system
         if (branch == null)
         {
@@ -96,10 +112,6 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
         // 6. If no branch exists in the database at all (fresh/empty database)
         if (branch == null)
         {
-            bool isSuperAdmin = User.IsInRole("SuperAdmin")
-                || string.Equals(User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value, "SuperAdmin", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(User.FindFirst("role")?.Value, "SuperAdmin", StringComparison.OrdinalIgnoreCase);
-
             return Ok(new SingleObjectResponseModel<object>
             {
                 ErrorCode = ErrorCatalog.noError,
@@ -108,7 +120,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
                 SingleObject = new
                 {
                     BranchId = 1,
-                    BranchName = isSuperAdmin ? "منصة الإدارة المركزية" : "الفرع الرئيسي",
+                    BranchName = "منصة الإدارة المركزية",
                     BranchCode = "MAIN",
                     MaxUsers = 999999,
                     CurrentUserCount = 0,
@@ -148,7 +160,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet("stats")]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public async Task<IActionResult> GetAllBranchStats()
     {
         var result = await _repositoryWrapper.Branches.GetAllBranchStatsAsync();
@@ -156,7 +168,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpGet("analytics")]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public async Task<IActionResult> GetBranchesAnalytics()
     {
         var branches = await _context.Branches
@@ -221,7 +233,9 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
-        var branch = await _repositoryWrapper.Branches.GetByIdAsync(id);
+        var branch = User.IsSuperAdmin() || User.OwnBranchId() == id
+            ? await _repositoryWrapper.Branches.GetByIdAsync(id)
+            : null;
         if (branch == null)
         {
             return NotFound(new SingleObjectResponseModel
@@ -371,7 +385,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpPost("create-branch")]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public async Task<IActionResult> CreateBranch([FromBody] BranchCreateDto dto)
     {
         if (!ModelState.IsValid)
@@ -389,7 +403,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     {
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
         int.TryParse(branchClaim, out var userBranchId);
-        if (userBranchId <= 0)
+        if (userBranchId <= 0 && User.IsSuperAdmin())
         {
             userBranchId = 1;
         }
@@ -416,11 +430,12 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
 
     [HttpPost("settings")]
     [HttpPut("save-settings")]
+    [Authorize(Roles = "SuperAdmin,Admin")]
     public async Task<IActionResult> UpdateSettings([FromBody] BranchSettingsDto dto)
     {
         var branchClaim = User.FindFirst("branch_id")?.Value ?? User.FindFirst("BranchId")?.Value;
         int.TryParse(branchClaim, out var userBranchId);
-        if (userBranchId <= 0)
+        if (userBranchId <= 0 && User.IsSuperAdmin())
         {
             userBranchId = 1;
         }
@@ -550,14 +565,14 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public override async Task<IActionResult> Update([FromRoute] string id, [FromBody] BranchUpdateDto updateDto)
     {
         return await base.Update(id, updateDto);
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public override async Task<IActionResult> Delete([FromRoute] string id)
     {
         if (!int.TryParse(id, out var branchId))
@@ -583,7 +598,7 @@ public class BranchesController : BaseController<Branch, BranchDto, BranchCreate
     }
 
     [HttpPost("{id}/toggle-status")]
-    [Authorize(Roles = "SuperAdmin,0,Admin,1")]
+    [Authorize(Roles = "SuperAdmin")]
     public async Task<IActionResult> ToggleBranchStatus(int id)
     {
         var branch = await _repositoryWrapper.Branches.GetByIdAsync(id);

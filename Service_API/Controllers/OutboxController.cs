@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Contracts.DTOs.Outbox;
 using Contracts.Responses;
 using Entities.Models.Databases;
@@ -9,6 +10,7 @@ namespace Service_API.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[AllowAnonymous] // every action checks the API key or the login itself
 public class OutboxController : ControllerBase
 {
     private readonly RepositoryContext _context;

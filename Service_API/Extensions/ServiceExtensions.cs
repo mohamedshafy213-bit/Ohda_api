@@ -23,10 +23,6 @@ public static class ServiceExtensions
 {
     public static void ConfigureAutoMapper(this IServiceCollection services)
     {
-        TypeAdapterConfig<Contracts.DTOs.User.UserCreateDto, Entities.Models.Tables.User>
-            .NewConfig()
-            .Map(dest => dest.PasswordHash, src => src.Password);
-
         TypeAdapterConfig<Entities.Models.Tables.User, Contracts.DTOs.User.UserDto>
             .NewConfig()
             .Map(dest => dest.UserGroupName, src => src.UserGroup != null ? src.UserGroup.Name : null);
@@ -226,6 +222,8 @@ public static class ServiceExtensions
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser()
                 .Build();
+            // An endpoint without [Authorize] still needs a login unless it says [AllowAnonymous].
+            options.FallbackPolicy = options.DefaultPolicy;
         });
     }
 

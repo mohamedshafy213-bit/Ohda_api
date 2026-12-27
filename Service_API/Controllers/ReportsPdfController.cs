@@ -1133,7 +1133,7 @@ public class ReportsPdfController : ControllerBase
     <div class=""sig-box""><div class=""sig-line"">مدير تشغيل الورشة</div></div>
     <div class=""sig-box""><div class=""sig-line"">اعتماد الإدارة العامة</div></div>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 1 من 4</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة منظومة شغال لإدارة مراكز السيارات — صفحة 1 من 4</div>
 </div>");
 
         // PAGE 2: كشف وتتبع الوارد والتحصيلات خطوة بخطوة
@@ -1288,7 +1288,7 @@ public class ReportsPdfController : ControllerBase
     <strong style=""color:#166534; font-size:12px;"">إجمالي التدفقات الواردة المحصلة (الصفحة 2):</strong>
     <span style=""font-family:monospace; font-size:16px; font-weight:800; color:#15803d;"">{totalInflows:0.00} {curr}</span>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 2 من 4</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة منظومة شغال لإدارة مراكز السيارات — صفحة 2 من 4</div>
 </div>");
 
         // PAGE 3: كشف وتتبع المنصرف والمشتريات والمصروفات والتوالف
@@ -1439,7 +1439,7 @@ public class ReportsPdfController : ControllerBase
     <strong style=""color:#9f1239; font-size:12px;"">إجمالي التدفقات المنصرفة والمشتريات (الصفحة 3):</strong>
     <span style=""font-family:monospace; font-size:16px; font-weight:800; color:#b91c1c;"">-{totalOutflows:0.00} {curr}</span>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 3 من 4</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة منظومة شغال لإدارة مراكز السيارات — صفحة 3 من 4</div>
 </div>");
 
         // PAGE 4: كشف إنتاجية وتقييم أداء ورواتب العاملين والفنيين
@@ -1575,7 +1575,7 @@ public class ReportsPdfController : ControllerBase
     <div class=""sig-box""><div class=""sig-line"">المحاسب المالي</div></div>
     <div class=""sig-box""><div class=""sig-line"">اعتماد المدير العام</div></div>
   </div>
-  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة نظام إدارة العهدة وورش الصيانة — صفحة 4 من 4 (نهاية التقرير)</div>
+  <div class=""page-footer-note"">تم إنشاء التقرير آلياً بواسطة منظومة شغال لإدارة مراكز السيارات — صفحة 4 من 4 (نهاية التقرير)</div>
 </div>");
 
         sb.Append("</body></html>");
