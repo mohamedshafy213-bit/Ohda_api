@@ -94,6 +94,15 @@ public class AttendanceBatchDto
     public List<AttendanceItemDto> Records { get; set; } = new();
 }
 
+public class AttendanceScanDto
+{
+    public string Type { get; set; } = "";
+    public int Version { get; set; }
+    public string Kind { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string Action { get; set; } = "";
+}
+
 public class AttendanceItemDto
 {
     public int EmployeeId { get; set; }

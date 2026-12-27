@@ -272,8 +272,8 @@ public class EmployeeController : ControllerBase
                 JobTitle = e.JobTitle,
                 AttendanceDate = targetDate,
                 Status = att?.Status ?? AttendanceStatus.Present,
-                CheckInTime = att?.CheckInTime ?? "09:00",
-                CheckOutTime = att?.CheckOutTime ?? "18:00",
+                CheckInTime = att == null ? "09:00" : att.CheckInTime,
+                CheckOutTime = att == null ? "18:00" : att.CheckOutTime,
                 Notes = att?.Notes,
                 LateMinutes = att?.LateMinutes ?? 0,
                 EarlyLeaveMinutes = att?.EarlyLeaveMinutes ?? 0,
@@ -288,6 +288,71 @@ public class EmployeeController : ControllerBase
             IsDone = true,
             ReturnMessage = "تم جلب كشف الحضور بنجاح",
             Objects = result
+        });
+    }
+
+    [HttpPost("attendance/scan")]
+    public async Task<IActionResult> ScanAttendance([FromBody] AttendanceScanDto dto)
+    {
+        if (dto.Type != "ohda-person" || dto.Version != 1 ||
+            (dto.Kind != "employee" && dto.Kind != "user") ||
+            !long.TryParse(dto.Id, out var personId) || personId <= 0 ||
+            (dto.Action != "checkIn" && dto.Action != "checkOut"))
+            return BadRequest(new { isDone = false, returnMessage = "رمز QR أو نوع الحركة غير صالح" });
+
+        // Use the resolved tenant, not an unverified branch supplied by a scan.
+        var branchId = _context.CurrentBranchId;
+        if (!branchId.HasValue || branchId.Value <= 0) return Forbid();
+        var matches = await _context.Employees.Where(e => e.BranchId == branchId.Value &&
+            !e.IsDeleted && e.IsActive && (dto.Kind == "employee" ? e.Id == personId : e.UserId == personId))
+            .Take(2).ToListAsync();
+        if (matches.Count != 1)
+            return BadRequest(new { isDone = false, returnMessage = "البطاقة غير مرتبطة بموظف نشط واحد في الفرع الحالي" });
+        var employee = matches[0];
+        var now = await _clock.GetLocalNowAsync(branchId.Value);
+        var day = now.Date;
+
+        return await _context.Database.CreateExecutionStrategy().ExecuteAsync<IActionResult>(async () =>
+        {
+            _context.ChangeTracker.Clear();
+            // Serializable isolation prevents concurrent scans from inserting or
+            // updating the same daily attendance independently.
+            await using var transaction = _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable)
+                : null;
+            var attendance = await _context.EmployeeAttendances.FirstOrDefaultAsync(a =>
+                a.BranchId == branchId.Value && a.EmployeeId == employee.Id && a.AttendanceDate == day && !a.IsDeleted);
+            if (attendance != null && attendance.Status is not (AttendanceStatus.Present or AttendanceStatus.Late))
+                return Conflict(new { isDone = false, returnMessage = "يوجد غياب أو إجازة مسجلة. راجع مسؤول الحضور أولاً" });
+            var duplicate = dto.Action == "checkIn"
+                ? !string.IsNullOrWhiteSpace(attendance?.CheckInTime)
+                : !string.IsNullOrWhiteSpace(attendance?.CheckOutTime);
+            if (!duplicate)
+            {
+                if (dto.Action == "checkOut" &&
+                    (attendance == null || !TimeSpan.TryParse(attendance.CheckInTime, out var start) || now.TimeOfDay <= start))
+                    return Conflict(new { isDone = false, returnMessage = "يجب تسجيل الحضور أولاً قبل الانصراف في نفس اليوم" });
+                if (attendance == null)
+                {
+                    attendance = new EmployeeAttendance { EmployeeId = employee.Id, BranchId = branchId.Value, AttendanceDate = day };
+                    _context.EmployeeAttendances.Add(attendance);
+                }
+                if (dto.Action == "checkIn") attendance.CheckInTime = now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                else attendance.CheckOutTime = now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                attendance.EnteredBy = User.Identity?.Name;
+                attendance.LastUpdate = _clock.UtcNow;
+                ApplyAttendanceMetrics(attendance);
+                attendance.Status = attendance.LateMinutes > 0 ? AttendanceStatus.Late : AttendanceStatus.Present;
+                await _context.SaveChangesAsync();
+            }
+            if (transaction != null) await transaction.CommitAsync();
+            return Ok(new {
+                isDone = true,
+                returnMessage = duplicate ? "تم تسجيل هذه الحركة من قبل" : "تم تسجيل الحركة بنجاح",
+                singleObject = new { employeeId = employee.Id, employeeName = employee.Name,
+                    date = day.ToString("yyyy-MM-dd"), duplicate, action = dto.Action,
+                    checkInTime = attendance!.CheckInTime, checkOutTime = attendance.CheckOutTime }
+            });
         });
     }
 
