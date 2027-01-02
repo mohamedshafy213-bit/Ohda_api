@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Service_API.Filters;
+using Service_API.Helpers;
 using Service_API.Services;
 
 namespace Service_API.Controllers;
@@ -743,15 +744,16 @@ public class ClientsController : ControllerBase
 
         vehicle.PlateNumber = dto.PlateNumber.Trim();
         vehicle.NormalizedPlate = HistoricalCashbookParser.NormalizePlate(dto.PlateNumber);
-        vehicle.Brand = dto.Brand?.Trim();
+        // The form sends only the lookup ids, so the stored names are kept unless the choice itself changed.
+        if (dto.Brand != null || dto.BrandLookupId != vehicle.BrandLookupId) vehicle.Brand = dto.Brand?.Trim();
         vehicle.BrandLookupId = dto.BrandLookupId;
         vehicle.Model = dto.Model?.Trim();
         vehicle.Year = dto.Year;
-        vehicle.Color = dto.Color?.Trim();
+        if (dto.Color != null || dto.ColorLookupId != vehicle.ColorLookupId) vehicle.Color = dto.Color?.Trim();
         vehicle.ColorLookupId = dto.ColorLookupId;
         vehicle.VIN = dto.VIN?.Trim();
         vehicle.CurrentMileage = dto.CurrentMileage;
-        vehicle.FuelType = dto.FuelType?.Trim();
+        if (dto.FuelType != null || dto.FuelTypeLookupId != vehicle.FuelTypeLookupId) vehicle.FuelType = dto.FuelType?.Trim();
         vehicle.FuelTypeLookupId = dto.FuelTypeLookupId;
         vehicle.Notes = dto.Notes?.Trim();
         vehicle.IsActive = dto.IsActive;
@@ -851,7 +853,7 @@ public class ClientsController : ControllerBase
             },
             totalVisits = historyItems.Count,
             totalSpent = historyItems.Sum(h => h.Amount),
-            lastRecordedMileage = historyItems.Where(h => h.Odometer.HasValue).Select(h => h.Odometer!.Value).DefaultIfEmpty(vehicle.CurrentMileage ?? 0).Max(),
+            lastRecordedMileage = VehicleMileage.Last(vehicle, jobs) ?? 0,
             history = historyItems
         };
 
@@ -898,7 +900,7 @@ public class ClientsController : ControllerBase
                 .Include(j => j.Products)
                 .Where(j => j.BranchId == branchId && !j.IsDeleted &&
                     ((vId.HasValue && j.VehicleId == vId.Value) ||
-                     (cId.HasValue && j.ClientId == cId.Value) ||
+                     (!vId.HasValue && cId.HasValue && j.ClientId == cId.Value) ||
                      j.CarPlate == cleanPlate ||
                      (normPlate != "" && j.CarPlate != null && j.CarPlate.Replace(" ", "").ToLower() == normPlate)))
                 .OrderByDescending(j => j.ClosedDate ?? j.InsertDate)
@@ -919,8 +921,7 @@ public class ClientsController : ControllerBase
             Notes = j.Notes
         }).ToList();
 
-        int? maxKm = recentVisits.Where(v => v.Odometer.HasValue).Select(v => v.Odometer!.Value).DefaultIfEmpty(vehicle?.CurrentMileage ?? 0).Max();
-        if (maxKm == 0 && (vehicle?.CurrentMileage ?? 0) > 0) maxKm = vehicle?.CurrentMileage;
+        int? lastKm = VehicleMileage.Last(vehicle, lastJobs);
 
         return Ok(new SingleObjectResponseModel<object>
         {
@@ -947,7 +948,7 @@ public class ClientsController : ControllerBase
                     client.CarPlate,
                     client.CarModel
                 } : null,
-                lastOdometer = maxKm,
+                lastOdometer = lastKm,
                 lastVisits = recentVisits
             }
         });

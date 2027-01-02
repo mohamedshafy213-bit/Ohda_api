@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Contracts.Interfaces.Services;
 
+using Service_API.Helpers;
 using Service_API.Services;
 
 namespace Service_API.Controllers;
@@ -33,6 +34,14 @@ public class BookingsController : ControllerBase
         _whatsAppService = whatsAppService;
         _clock = clock ?? new BranchClock(context);
         _operations = operations ?? new BranchOperationsService(context, _clock, new MemoryCache(new MemoryCacheOptions()));
+    }
+
+    /// <summary>The car the user means: when the typed plate is not the selected car's plate, it is a different (maybe new) car.</summary>
+    private async Task<Vehicle?> FindVehicleAsync(int branchId, int? vehicleId, string? plate)
+    {
+        var vehicle = await VehicleMileage.FindAsync(_context, branchId, vehicleId, plate);
+        return vehicle == null || string.IsNullOrWhiteSpace(plate)
+            || HistoricalCashbookParser.NormalizePlate(vehicle.PlateNumber) == HistoricalCashbookParser.NormalizePlate(plate) ? vehicle : null;
     }
 
     private int GetUserBranchId()
@@ -403,18 +412,15 @@ public class BookingsController : ControllerBase
             }
 
             // 2. Resolve or Create Vehicle
-            int? vehicleId = dto.VehicleId;
-            if (!vehicleId.HasValue && !string.IsNullOrWhiteSpace(dto.NewVehiclePlate))
+            int? vehicleId = null;
+            var bookedVehicle = await FindVehicleAsync(branchId, dto.VehicleId, dto.NewVehiclePlate);
+            if (bookedVehicle != null)
+            {
+                vehicleId = bookedVehicle.Id;
+            }
+            else if (!string.IsNullOrWhiteSpace(dto.NewVehiclePlate))
             {
                 var plate = dto.NewVehiclePlate.Trim().ToUpper();
-                var existingVehicle = await _context.Vehicles
-                    .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted && v.PlateNumber == plate);
-
-                if (existingVehicle != null)
-                {
-                    vehicleId = existingVehicle.Id;
-                }
-                else
                 {
                     var newVehicle = new Vehicle
                     {
@@ -436,22 +442,10 @@ public class BookingsController : ControllerBase
                 }
             }
 
-            if (vehicleId.HasValue && vehicleId.Value > 0 && dto.Odometer.HasValue && dto.Odometer.Value > 0)
+            if (bookedVehicle != null)
             {
-                var targetVehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.Id == vehicleId.Value && v.BranchId == branchId && !v.IsDeleted);
-                if (targetVehicle != null)
-                {
-                    if (targetVehicle.CurrentMileage.HasValue && dto.Odometer.Value < targetVehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
-                    {
-                        return BadRequest(new SingleObjectResponseModel
-                        {
-                            IsDone = false,
-                            ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({targetVehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
-                        });
-                    }
-                    targetVehicle.CurrentMileage = Math.Max(targetVehicle.CurrentMileage ?? 0, dto.Odometer.Value);
-                    targetVehicle.LastUpdate = DateTime.UtcNow;
-                }
+                var confirmation = VehicleMileage.Record(bookedVehicle, dto.Odometer, dto.ConfirmLowerMileage, DateTime.UtcNow);
+                if (confirmation != null) return BadRequest(confirmation);
             }
 
             // 3. Resolve Bay (Auto-fallback to first active bay if not specified or 0)
@@ -546,6 +540,7 @@ public class BookingsController : ControllerBase
                 Source = dto.Source,
                 Notes = dto.Notes,
                 CustomerNotes = dto.CustomerNotes,
+                Odometer = dto.Odometer > 0 ? dto.Odometer : null,
                 BranchId = branchId,
                 InsertDate = DateTime.UtcNow,
                 InsertUserCode = userCode
@@ -766,6 +761,7 @@ public class BookingsController : ControllerBase
             CarPlate = vehiclePlate,
             CarModel = vehicleModel,
             VehicleId = validVehicleId,
+            Odometer = booking.Odometer,
             Status = JobCardStatus.Open,
             BranchId = branchId,
             SubTotal = 0,
@@ -947,38 +943,18 @@ public class BookingsController : ControllerBase
             }
 
             // 3. Resolve or Create Vehicle
-            int? vehicleId = dto.VehicleId > 0 ? dto.VehicleId : null;
-            if (vehicleId.HasValue && vehicleId.Value > 0)
+            int? vehicleId = null;
+            var knownVehicle = await FindVehicleAsync(branchId, dto.VehicleId, dto.CarPlate);
+            if (knownVehicle != null)
             {
-                var exists = await _context.Vehicles.AnyAsync(v => v.Id == vehicleId.Value && v.BranchId == branchId && !v.IsDeleted);
-                if (!exists) vehicleId = null;
+                vehicleId = knownVehicle.Id;
+                var confirmation = VehicleMileage.Record(knownVehicle, dto.Odometer, dto.ConfirmLowerMileage, DateTime.UtcNow);
+                if (confirmation != null) return BadRequest(confirmation);
             }
-
-            if (!vehicleId.HasValue && !string.IsNullOrWhiteSpace(dto.CarPlate))
+            else if (!string.IsNullOrWhiteSpace(dto.CarPlate))
             {
                 var plate = dto.CarPlate.Trim().ToUpper();
                 if (plate.Length > 50) plate = plate.Substring(0, 50);
-
-                var existingVehicle = await _context.Vehicles
-                    .FirstOrDefaultAsync(v => v.BranchId == branchId && !v.IsDeleted && v.PlateNumber == plate);
-                if (existingVehicle != null)
-                {
-                    vehicleId = existingVehicle.Id;
-                    if (dto.Odometer.HasValue && dto.Odometer.Value > 0)
-                    {
-                        if (existingVehicle.CurrentMileage.HasValue && dto.Odometer.Value < existingVehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
-                        {
-                            return BadRequest(new SingleObjectResponseModel
-                            {
-                                IsDone = false,
-                                ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({existingVehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
-                            });
-                        }
-                        existingVehicle.CurrentMileage = Math.Max(existingVehicle.CurrentMileage ?? 0, dto.Odometer.Value);
-                        existingVehicle.LastUpdate = DateTime.UtcNow;
-                    }
-                }
-                else
                 {
                     var modelStr = dto.CarModel?.Trim() ?? "";
                     if (modelStr.Length > 100) modelStr = modelStr.Substring(0, 100);
@@ -1046,6 +1022,7 @@ public class BookingsController : ControllerBase
                 Source = BookingSource.WalkIn,
                 Status = BookingStatus.InProgress,
                 Notes = dto.Notes,
+                Odometer = dto.Odometer > 0 ? dto.Odometer : null,
                 InsertDate = DateTime.UtcNow,
                 InsertUserCode = userCode
             };
@@ -1337,6 +1314,7 @@ public class BookingsController : ControllerBase
             SourceName = GetSourceName(b.Source),
             Notes = b.Notes,
             CustomerNotes = b.CustomerNotes,
+            Odometer = b.Odometer ?? b.ConvertedJobCard?.Odometer,
             ConvertedJobCardId = b.ConvertedJobCardId,
             ConvertedJobCardNumber = b.ConvertedJobCard?.JobNumber,
             TotalEstimatedPrice = b.Services?.Sum(s => s.Price) ?? 0,

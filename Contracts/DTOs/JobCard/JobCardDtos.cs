@@ -194,5 +194,6 @@ public class JobCardCustomerDetailsUpdateDto
     public string CarPlate { get; set; } = string.Empty;
     public string CarModel { get; set; } = string.Empty;
     public int? Odometer { get; set; }
+    public bool ConfirmLowerMileage { get; set; }
     public string Reason { get; set; } = string.Empty;
 }

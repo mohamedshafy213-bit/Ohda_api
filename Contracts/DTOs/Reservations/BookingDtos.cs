@@ -35,6 +35,8 @@ public class BookingDto
     public string? Notes { get; set; }
     public string? CustomerNotes { get; set; }
 
+    public int? Odometer { get; set; }
+
     public int? ConvertedJobCardId { get; set; }
     public string? ConvertedJobCardNumber { get; set; }
 

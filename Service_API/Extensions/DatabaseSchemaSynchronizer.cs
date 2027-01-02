@@ -1095,6 +1095,24 @@ public static class DatabaseSchemaSynchronizer
             await ExecuteSqlSafeAsync(context, tableSql, $"Create table {tableName}");
         }
 
+        // bookings.odometer arrives with the mileage fix. The first start that adds it also repairs cars whose
+        // latest visit was never copied to them. It runs once, so later manual corrections are never undone.
+        await ExecuteSqlSafeAsync(context, @"
+            DO $$
+            BEGIN
+                IF to_regclass('bookings') IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema() AND table_name = 'bookings' AND column_name = 'odometer') THEN
+                    ALTER TABLE bookings ADD COLUMN odometer integer;
+                    UPDATE vehicles v SET current_mileage = latest.odometer
+                    FROM (SELECT DISTINCT ON (vehicle_id) vehicle_id, odometer
+                          FROM job_cards
+                          WHERE vehicle_id IS NOT NULL AND odometer > 0 AND COALESCE(is_deleted, false) = false
+                          ORDER BY vehicle_id, COALESCE(closed_date, insert_date) DESC, id DESC) latest
+                    WHERE latest.vehicle_id = v.id AND latest.odometer > COALESCE(v.current_mileage, 0);
+                END IF;
+            END $$;", "Booking odometer and one-time mileage repair");
+
         // 3. Ensure all columns exist on tables (one by one, isolated)
         var columnAlterations = new[]
         {

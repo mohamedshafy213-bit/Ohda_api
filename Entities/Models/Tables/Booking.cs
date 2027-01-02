@@ -70,6 +70,10 @@ public class Booking : TenantBaseTable
     [Column("customer_notes")]
     public string? CustomerNotes { get; set; }
 
+    /// <summary>The odometer reading given with the reservation; it becomes the job card's reading.</summary>
+    [Column("odometer")]
+    public int? Odometer { get; set; }
+
     [Column("converted_job_card_id")]
     public int? ConvertedJobCardId { get; set; }
 

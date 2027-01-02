@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Service_API.Helpers;
 using Service_API.Services;
 using Contracts.Interfaces.Services;
 using Service_API.Filters;
@@ -194,11 +195,13 @@ public class JobCardController : ControllerBase
             job.Odometer
         };
 
+        var mileageConfirmation = await VehicleMileage.RecordJobAsync(_context, job, dto.CarPlate, dto.Odometer, dto.ConfirmLowerMileage, _clock.UtcNow);
+        if (mileageConfirmation != null) return BadRequest(mileageConfirmation);
+
         job.CustomerName = dto.CustomerName.Trim();
         job.CustomerPhone = dto.CustomerPhone?.Trim() ?? string.Empty;
         job.CarPlate = dto.CarPlate.Trim();
         job.CarModel = dto.CarModel?.Trim() ?? string.Empty;
-        job.Odometer = dto.Odometer;
         job.LastUpdate = _clock.UtcNow;
 
         _auditTrail.Record(
@@ -306,7 +309,7 @@ public class JobCardController : ControllerBase
             CustomerPhone = dto.CustomerPhone?.Trim() ?? "",
             CarPlate = dto.CarPlate.Trim(),
             CarModel = dto.CarModel?.Trim() ?? "",
-            Odometer = dto.Odometer,
+            Odometer = dto.Odometer ?? booking.Odometer,
             Notes = dto.Notes,
             Status = JobCardStatus.Open,
             Discount = dto.Discount,
@@ -443,19 +446,8 @@ public class JobCardController : ControllerBase
         if (vehicle != null)
         {
             job.VehicleId = vehicle.Id;
-            if (dto.Odometer.HasValue && dto.Odometer.Value > 0)
-            {
-                if (vehicle.CurrentMileage.HasValue && dto.Odometer.Value < vehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
-                {
-                    return BadRequest(new SingleObjectResponseModel
-                    {
-                        IsDone = false,
-                        ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({vehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
-                    });
-                }
-                vehicle.CurrentMileage = Math.Max(vehicle.CurrentMileage ?? 0, dto.Odometer.Value);
-                vehicle.LastUpdate = _clock.UtcNow;
-            }
+            var confirmation = VehicleMileage.Record(vehicle, job.Odometer, dto.ConfirmLowerMileage, _clock.UtcNow);
+            if (confirmation != null) return BadRequest(confirmation);
         }
 
         // Handle financial income if initial payment made
@@ -596,43 +588,17 @@ public class JobCardController : ControllerBase
                 return await UpdatePostedRevisionAsync(job, dto);
             }
 
+            var mileageConfirmation = await VehicleMileage.RecordJobAsync(_context, job, dto.CarPlate, dto.Odometer, dto.ConfirmLowerMileage, _clock.UtcNow);
+            if (mileageConfirmation != null) return BadRequest(mileageConfirmation);
+
             job.CustomerName = dto.CustomerName.Trim();
             job.CustomerPhone = dto.CustomerPhone?.Trim() ?? "";
             job.CarPlate = dto.CarPlate.Trim();
             job.CarModel = dto.CarModel?.Trim() ?? "";
-            job.Odometer = dto.Odometer;
             job.Notes = dto.Notes;
             job.Discount = dto.Discount;
             job.Tax = dto.Tax;
             job.LastUpdate = _clock.UtcNow;
-
-            if (dto.Odometer.HasValue && dto.Odometer.Value > 0)
-            {
-                var vId = job.VehicleId ?? dto.VehicleId;
-                var vehicle = vId.HasValue ? await _context.Vehicles.FirstOrDefaultAsync(v => v.Id == vId.Value && !v.IsDeleted) : null;
-                if (vehicle == null && !string.IsNullOrWhiteSpace(job.CarPlate))
-                {
-                    string cleanPlate = job.CarPlate.Trim();
-                    string normPlate = HistoricalCashbookParser.NormalizePlate(cleanPlate);
-                    vehicle = await _context.Vehicles.FirstOrDefaultAsync(v => v.BranchId == job.BranchId && !v.IsDeleted &&
-                        (v.PlateNumber == cleanPlate || (v.NormalizedPlate != null && v.NormalizedPlate == normPlate)));
-                }
-
-                if (vehicle != null)
-                {
-                    job.VehicleId = vehicle.Id;
-                    if (vehicle.CurrentMileage.HasValue && dto.Odometer.Value < vehicle.CurrentMileage.Value && !dto.ConfirmLowerMileage)
-                    {
-                        return BadRequest(new SingleObjectResponseModel
-                        {
-                            IsDone = false,
-                            ReturnMessage = $"تنبيه: قراءة العداد المدخلة ({dto.Odometer.Value:N0} كم) أقل من آخر قراءة مسجلة للسيارة ({vehicle.CurrentMileage.Value:N0} كم). يرجى التأكيد للمتابعة."
-                        });
-                    }
-                    vehicle.CurrentMileage = Math.Max(vehicle.CurrentMileage ?? 0, dto.Odometer.Value);
-                    vehicle.LastUpdate = _clock.UtcNow;
-                }
-            }
 
             // Replace Services
             if (dto.Services != null)
@@ -910,12 +876,40 @@ public class JobCardController : ControllerBase
             });
         }
 
-        if (addedServices.Count == 0 && addedProducts.Count == 0)
+        var noItemChanges = addedServices.Count == 0 && addedProducts.Count == 0;
+        if (noItemChanges && dto.Odometer == job.Odometer)
         {
             return Conflict(new SingleObjectResponseModel
             {
                 IsDone = false,
                 ReturnMessage = "لم يتم تغيير أي بند في الفاتورة."
+            });
+        }
+
+        var previousOdometer = job.Odometer;
+        var mileageConfirmation = await VehicleMileage.RecordJobAsync(_context, job, job.CarPlate, dto.Odometer, dto.ConfirmLowerMileage, _clock.UtcNow);
+        if (mileageConfirmation != null) return BadRequest(mileageConfirmation);
+
+        if (noItemChanges)
+        {
+            // Only the odometer changed: save it without touching stock, totals or payments.
+            job.LastUpdate = _clock.UtcNow;
+            _auditTrail.Record(
+                job.BranchId,
+                "JobCard.OdometerEdited",
+                dto.RevisionReason.Trim(),
+                new { Odometer = previousOdometer },
+                new { job.Odometer },
+                null,
+                User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+                User.Identity?.Name,
+                HttpContext.Connection.RemoteIpAddress?.ToString());
+            await _context.SaveChangesAsync(HttpContext.RequestAborted);
+            return Ok(new SingleObjectResponseModel<JobCardDto>
+            {
+                IsDone = true,
+                ReturnMessage = "تم حفظ قراءة العداد بنجاح.",
+                SingleObject = MapToDto(job)
             });
         }
 
@@ -942,7 +936,6 @@ public class JobCardController : ControllerBase
         job.CustomerPhone = dto.CustomerPhone?.Trim() ?? "";
         job.CarPlate = dto.CarPlate.Trim();
         job.CarModel = dto.CarModel?.Trim() ?? "";
-        job.Odometer = dto.Odometer;
         job.Notes = dto.Notes;
 
         foreach (var service in addedServices)
